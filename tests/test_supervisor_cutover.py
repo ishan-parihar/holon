@@ -127,8 +127,7 @@ class PerAutomationBlocked(unittest.TestCase):
         sd = Path(tempfile.mkdtemp())
         home = Path(tempfile.mkdtemp())
         rc = install.main(["--home", str(home), "--bin-dir", str(Path(tempfile.mkdtemp())),
-                           "--systemd", "--supervisor", "--no-start", "--systemd-dir", str(sd),
-                           "--no-notion"])
+                           "--systemd", "--supervisor", "--no-start", "--systemd-dir", str(sd)])
         self.assertEqual(rc, 0)
         names = {p.name for p in sd.glob("*.service")} | {p.name for p in sd.glob("*.timer")}
         self.assertIn("holon.service", names, names)

@@ -1025,10 +1025,10 @@ class ChairChannels(KernelCase):
     may run Chair commands only for one of these; the broker still forbids agents every Chair
     command, so the list is read by runtimes, never by agent-reachable code paths."""
 
-    config = '[chair]\nchannels = ["telegram:123456", "notion:user-7"]\n'
+    config = '[chair]\nchannels = ["telegram:123456", "web:user-7"]\n'
 
     def test_channel_identities_come_from_config(self):
-        self.assertEqual(self.k.chair_channels(), {"telegram:123456", "notion:user-7"})
+        self.assertEqual(self.k.chair_channels(), {"telegram:123456", "web:user-7"})
         self.home.config_file.write_text(self.pipeline + "\n")
         self.k.close()
         from holon.execution.service import Kernel
@@ -1061,7 +1061,7 @@ class ChairChannels(KernelCase):
         auth = Auth(self.k.wconn, self.home)
         # the mechanism a channel front-end needs: given the identity a message came from, who is this?
         self.assertEqual(auth.channel_principal("telegram:123456").actor, "chair")
-        self.assertEqual(auth.channel_principal("notion:user-7").actor, "chair")
+        self.assertEqual(auth.channel_principal("web:user-7").actor, "chair")
         # fail-closed, every arm: unlisted, empty, malformed, and a config that will not parse
         self.assertNotEqual(auth.channel_principal("telegram:999999").actor, "chair")
         self.assertEqual(auth.channel_principal("telegram:999999").kind, "anonymous")

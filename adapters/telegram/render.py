@@ -835,8 +835,14 @@ def _screen_incidents(rows: list[dict], page: int, kw: dict):
         example = _clip(_row_subject(g["rows"][0]), 60) if g["rows"] else ""
         label = g["class"].replace("_", " ")
         lines.append(f"• {label} · {len(g['rows'])}" + (f" — {example}" if example else ""))
-    keyboard = [[_button(f"Open · {len(g['rows'])}", f"open:incidents:{g['class']}")]
-                for g in page_rows]
+    keyboard = []
+    for g in page_rows:
+        # Open reads the group; Triage batch-cancels its aged members through `ux act
+        # triage` — a mutation, so the adapter's two-tap gate stands between the tap and
+        # the cancel. The class name is the same derivation `digest.incident_cause` uses,
+        # so the button's target is the inbox's `cause` verbatim.
+        keyboard.append([_button(f"Open · {len(g['rows'])}", f"open:incidents:{g['class']}"),
+                         _button("🧹 Triage", f"act:triage:{g['class']}")])
     # A group with FEW members also offers its rows directly. A class of 200 needs the group
     # (nobody taps through 200); a class of one or two must not hide its only row behind a
     # second screen, and an UNKNOWN kind lands here -- it has no group page of its own, so
@@ -893,6 +899,16 @@ def _screen_item(rows: list[dict], page: int, kw: dict):
     if kind == DECISION:
         keyboard.append([_button("✅ Approve", f"act:approve:{rid}"),
                          _button("✖ Reject", f"act:reject:{rid}")])
+    # The item's own verbs, offered only where they can act: Answer on a question the
+    # planner is waiting on, Retry on a failure, Cancel on live work. Each is a mutation
+    # (or an answer prompt), so the adapter's two-tap/input gate decides what a tap costs.
+    can = kw.get("can") or {}
+    if can.get("answer"):
+        keyboard.append([_button("💬 Answer", f"act:answer:{rid}")])
+    if can.get("retry"):
+        keyboard.append([_button("🔁 Retry", f"act:retry:{rid}")])
+    if can.get("cancel"):
+        keyboard.append([_button("🗑 Cancel", f"act:cancelwork:{rid}")])
     keyboard.append(_back_row())
     return text, _with_nav("item", keyboard, 0, 1)
 

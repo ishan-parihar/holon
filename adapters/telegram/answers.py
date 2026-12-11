@@ -104,6 +104,54 @@ def _board(text: str) -> Intent:
     return Intent("holon_task_list", args, note="the ready stages")
 
 
+# The UX Wave-1 projections answer the questions the older single-door tools could not:
+# "what needs my decision" is the grouped inbox (approvals + questions + unacked chair
+# messages + cause-grouped incidents), "why is <dept> failing" is the scorecard's real
+# failure rate, and "what evolved" is the same evolution view-model `observe` reports.
+# They sit ahead of `_approvals`/`_dept`/`_doctor`/`_incidents` because those patterns
+# would otherwise claim the sentence first (`needs my` -> plan queue, `failing` -> doctor,
+# `failure` -> blocked tasks) and answer a narrower question than the one asked.
+
+
+@_on(r"\b(needs? (my|your|the chair'?s) decisions?|needs? you\b|my inbox|"
+     r"what needs me|decisions? (right )?now|waiting on (my|your) decision)\b")
+def _ux_inbox(_text: str) -> Intent:
+    return Intent("holon_ux", {"action": "inbox"},
+                  note="the unified decision & attention queue")
+
+
+# Words that can sit next to "department" without being its name.
+_DEPT_STOP = {"the", "a", "an", "is", "are", "was", "were", "be", "been", "doing", "on", "at",
+              "in", "for", "of", "to", "and", "or", "with", "vs", "per", "how", "what", "why",
+              "status", "health", "fail", "fails", "failing", "failure", "failures", "outcome",
+              "outcomes", "performance", "scorecard", "going", "run", "runs", "running",
+              "dept", "department", "team", "teams", "depts", "departments"}
+
+
+@_on(r"\b(scorecard|per[- ]dept|"
+     r"(dept|department|team)\w*[^.?!]*\b(fail|fails|failing|failure|failures|outcomes?|"
+     r"performance|health|scorecard)\b|"
+     r"why (is|are|'?s) [a-z][\w-]*\s+fail)")
+def _ux_scorecard(text: str) -> Intent:
+    args = {"action": "dept-scorecard"}
+    # The slug sits on either side of the word: "research department" or
+    # "department career-pipeline". Every candidate is tried; the first that is not
+    # a stopword wins, so "the department doing" cannot scope to "doing".
+    cands = (re.findall(r"\b([a-z][a-z0-9-]*)\s+(?:dept|department|team)\b", text, re.I)
+             + re.findall(r"\b(?:dept|department|team)[\s-]+([a-z][a-z0-9-]*)", text, re.I))
+    for cand in cands:
+        if cand.lower() not in _DEPT_STOP:
+            args["dept"] = cand
+            break
+    return Intent("holon_ux", args, note="per-department outcomes")
+
+
+@_on(r"\b(evolv|healed|healing|autonomous|self-heal|upgrades?|graduat|roi|rollbacks?)\b")
+def _ux_evolution(_text: str) -> Intent:
+    return Intent("holon_ux", {"action": "evolution"},
+                  note="the last 7 days of autonomous ROI")
+
+
 @_on(r"\b(approv|waiting (on|for) (me|you)|needs? (me|you|my))\b")
 def _approvals(_text: str) -> Intent:
     return Intent("holon_plan_queue", note="every plan awaiting a decision")
@@ -251,6 +299,14 @@ class AnswerWorker:
         except (ValueError, TypeError):
             return (out or "").strip()[:2000] or "The kernel answered nothing."
 
+        # The ux projections already own a human rendering (`views.*_text`,
+        # `diagnostics.observe_evolution_text`/`trace_text`) — the same text the
+        # CLI prints, so the phone and the terminal cannot drift apart.
+        if intent.tool == "holon_ux":
+            text = self._ux_text(intent, data)
+            if text:
+                return text[:4000]
+
         lines: list[str] = []
 
         def walk(value, prefix: str, depth: int) -> None:
@@ -313,3 +369,19 @@ class AnswerWorker:
             walk(data, "", 0)
             body = "\n".join(lines).strip()
         return body[:2000] if body else "The kernel answered nothing."
+
+    def _ux_text(self, intent: Intent, data) -> str:
+        """The ux family's own renderers, keyed by the action the intent named."""
+        from holon.ux import views
+        from holon.execution import diagnostics
+        action = (intent.args or {}).get("action")
+        fn = {"pulse": views.pulse_text,
+              "inbox": views.inbox_text,
+              "dept-scorecard": views.dept_scorecard_text,
+              "evolution": diagnostics.observe_evolution_text}.get(action)
+        if fn is None:
+            return ""
+        try:
+            return fn(data)
+        except Exception:
+            return ""

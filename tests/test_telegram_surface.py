@@ -216,10 +216,12 @@ class TheTelegramSurface(unittest.TestCase):
     def test_a_delivery_carries_the_buttons(self):
         """The digest arrives as a message with a keyboard, not as prose.
 
-        And not as prose PLUS the render: `deliver` used to send `f"{message}\\n\\n{text}"`, so the
-        kernel's unfiltered narrative preceded the renderer's filtered view and the operator read
-        every item twice, in two formats. The prose is for the no-rows path, where the renderer
-        has nothing to show.
+        UX Wave 1 inverted the old rule on purpose: `deliver` used to send the renderer's
+        row dump whenever `rows` was non-empty and THROW AWAY `briefing.synthesize()` —
+        the executive briefing the kernel composed reached nobody. Now the synthesized
+        prose IS the body, with a compact nav keyboard into the interactive views; the
+        paginated per-item lists stay pull-only. The renderer's text+buttons remain the
+        fallback for a caller that sends rows with no prose.
         """
         api = FakeApi()
         k = Holon(home="/tmp/does-not-matter", api=api)
@@ -230,12 +232,18 @@ class TheTelegramSurface(unittest.TestCase):
         self.assertEqual(len(sends), 1)
         self.assertEqual(sends[0]["chat_id"], "123456789")
         self.assertIn("reply_markup", sends[0], "the message carries a keyboard")
-        self.assertIn("Inbox", sends[0]["text"])
-        self.assertNotIn("Holon needs you:", sends[0]["text"],
-                         "the kernel's prose was prepended to the renderer's view; the reader "
-                         "gets every item twice, in two formats")
-        # an empty digest renders nothing, so the prose is the whole message there (escaped for
-        # the wire, like every other body -- the trailing full stop comes back on the phone)
+        self.assertIn("Inbox", sends[0]["text"] + json.dumps(sends[0].get("reply_markup")),
+                      "the keyboard navigates into the interactive inbox")
+        # the synthesized briefing is the body — escaped for the wire like every kernel text
+        self.assertIn(_escape_markdown("Holon needs you:"), sends[0]["text"])
+        # rows with NO prose still render the list fallback
+        api.sent.clear()
+        bot.deliver("", json.dumps(ROWS))
+        fallback = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertEqual(len(fallback), 1)
+        self.assertIn("Inbox", fallback[0]["text"],
+                      "a prose-less row digest still renders the list")
+        # an empty digest with prose sends the prose (escaped for the wire)
         api.sent.clear()
         bot.deliver("Nothing needs you.", "[]")
         empty = [p for m, p in api.sent if m == "sendMessage"]
@@ -2556,8 +2564,9 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
       1. the mode is the one the escape set belongs to (MarkdownV2),
       2. every backslash on the wire is an escape UNDER THAT MODE -- a backslash before a dash,
          a bracket or a full stop is content under legacy Markdown or under no mode at all,
-      3. the body is the renderer's view, not the kernel's prose with the renderer's view
-         appended (the reader got every item twice, in two formats),
+      3. the body is the kernel's SYNTHESIZED briefing (UX Wave 1: `deliver` no longer throws
+         `briefing.synthesize()` away when rows exist), with a compact nav keyboard into the
+         interactive views — the per-item lists stay pull-only,
       4. every keyboard is an ARRAY OF ROWS, `_nav_row()` included.
 
     And it pins the heading restore at the only place it can be checked on the wire: an UNPAIRED
@@ -2572,8 +2581,8 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
     # OTHER character is a literal backslash the operator can read
     LEGACY_SPECIAL = set("_*`[")
 
-    PROSE = ("KERNEL PROSE, which the kernel sends unfiltered: 3 incidents and a stale "
-             "backup. This sentence must not reach the phone.")
+    PROSE = ("KERNEL PROSE, which is the synthesized briefing the kernel sends: 3 incidents "
+             "and a stale backup. This sentence MUST reach the phone — it is the message.")
     ROWS = [
         {"text": "approve? Operation: code-1 (see docs/a-b.md) at 3:00! "
                  "(holon plan approve tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
@@ -2615,11 +2624,13 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
             self.assertEqual(literal, [],
                              f"these escapes are literal content under parse_mode={mode!r}, so "
                              f"the operator reads them: {literal}")
-            # 3. the renderer's view, not the kernel's prose in front of it
-            self.assertNotIn("KERNEL PROSE", text,
-                             "the kernel's prose was prepended to the renderer's filtered view; "
-                             "the reader gets every item twice, in two formats")
-            self.assertIn("Inbox", text, "the renderer's own screen did not reach the phone")
+            # 3. the synthesized briefing IS the body now (UX Wave 1), and the keyboard is the
+            #    compact nav into the interactive views — Inbox lives on a button, not in prose
+            self.assertIn("KERNEL PROSE", text,
+                          "the synthesized briefing must reach the phone — it is the message")
+            nav = json.dumps((payload.get("reply_markup") or {}).get("inline_keyboard"))
+            self.assertIn("nav:inbox", nav,
+                          "the briefing's keyboard does not navigate into the inbox")
             # the escaper puts the renderer's own `*heading*` markers back; under V2 each one is
             # half of a bold pair, and an unpaired one is the same "can't parse entities" 400
             live = len(re.findall(r"(?<!\\)\*", text))
@@ -5182,3 +5193,135 @@ class TheThreadCanBeRepointedAtAnotherAgent(unittest.TestCase):
                          "/as left a session cached under the thread it moved")
         self.assertIn("88:emp_rook", client._sessions,
                       "/as dropped another thread's session")
+
+
+class TheAnswerButtonRoutesByTheIdsKind(unittest.TestCase):
+    """UX Wave 1. `act:answer` arms ONE prompt for every owed row; the typed answer used to
+    run `msg reply` unconditionally, so the Answer button on a `tsk_*` work question failed
+    with "no message tsk_…" — the exact defect the recon measured live. The id prefix is the
+    router now: `msg_*` replies in its thread, everything else answers the work."""
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        self.calls = []
+        k.run = lambda *a: self.calls.append(a) or "RAN"
+        k.json = lambda *a: []
+        return Bot(api, k, _scratch("answer-route")), api
+
+    def test_a_tsk_id_answers_the_work_not_a_message(self):
+        bot, _api = self._bot()
+        bot.pending[(1, None)] = {"mode": "input", "verb": "answer",
+                                  "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y"}
+        bot._second_tap(1, "eu-west")
+        self.assertEqual([("task", "answer", "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "eu-west")],
+                         [c[:4] for c in self.calls],
+                         "a work id must run `task answer`, which flips needs_input -> open")
+        self.assertFalse([c for c in self.calls if c[:2] == ("msg", "reply")],
+                         "msg reply on a tsk_ id is the 'no message tsk_…' defect")
+
+    def test_a_msg_id_replies_in_its_thread(self):
+        bot, _api = self._bot()
+        bot.pending[(1, None)] = {"mode": "input", "verb": "answer", "id": "msg_01M5Q"}
+        bot._second_tap(1, "the staging key")
+        self.assertEqual([("msg", "reply", "msg_01M5Q", "the staging key")],
+                         [c[:4] for c in self.calls],
+                         "a message id keeps the thread reply it always had")
+
+
+class TheItemScreenOffersTheVerbsThatApply(KernelCase):
+    """UX Wave 1: the item screen used to offer Approve/Reject or nothing. It now carries
+    the verbs the work's own status makes meaningful — Answer on needs_input, Retry on
+    failed, Cancel on live work — computed by the adapter (which holds the row) and drawn
+    by the renderer (which never restates a status word)."""
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home=str(self.home.root), api=api)
+        k.actor = lambda i: vocab.CHAIR
+        return Bot(api, k, _scratch("item-verbs")), api
+
+    def _buttons(self, api):
+        return [b["callback_data"] for m, p in api.sent if m == "sendMessage"
+                for row in ((p.get("reply_markup") or {}).get("inline_keyboard") or [])
+                for b in row]
+
+    def test_a_needs_input_item_offers_answer(self):
+        w = self.add(title="Pick one", dept="eng")
+        c = self.k.claim("plan", self.hod, task_id=w["id"])
+        self.k.submit(c.run["id"], {"kind": "needs_input", "question": "which?"})
+        bot, api = self._bot()
+        bot._item_screen(w["id"])
+        # _item_screen returns (body, keys); drive it directly for the keyboard
+        _body, keys = bot._item_screen(w["id"])
+        flat = [b["callback_data"] for row in keys for b in row]
+        self.assertIn(f"act:answer:{w['id']}", flat,
+                      "a needs_input work offers no Answer button")
+
+    def test_a_failed_item_offers_retry_and_cancel(self):
+        w = self.add(title="Broke", dept="eng")
+        self.k.work._set(w["id"], "failed", "crashed", "kernel")
+        bot, _api = self._bot()
+        _body, keys = bot._item_screen(w["id"])
+        flat = [b["callback_data"] for row in keys for b in row]
+        self.assertIn(f"act:retry:{w['id']}", flat, "a failed work offers no Retry")
+        self.assertNotIn(f"act:cancelwork:{w['id']}", flat,
+                         "a failed work is not live: Cancel would be a lie")
+
+    def test_a_live_item_offers_cancel_but_not_retry(self):
+        w = self.add(title="Live", dept="eng")
+        bot, _api = self._bot()
+        _body, keys = bot._item_screen(w["id"])
+        flat = [b["callback_data"] for row in keys for b in row]
+        self.assertIn(f"act:cancelwork:{w['id']}", flat, "live work offers no Cancel")
+        self.assertNotIn(f"act:retry:{w['id']}", flat,
+                         "live work offers Retry, which only failed work can take")
+
+
+class ThePollLoopDoesNotSpamTheJournal(unittest.TestCase):
+    """UX Wave 1: a connection reset every poll cycle used to write one stderr line per
+    cycle — thousands of identical journal entries a day, which is how a real fault gets
+    lost. `serve` now speaks when the failure signature CHANGES and once every 20 repeats;
+    the pulse file still records every beat, so nothing is hidden."""
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: "chair"
+        return Bot(api, k, _scratch("pollerr"))
+
+    def test_identical_poll_failures_log_once(self):
+        bot = self._bot()
+        calls = {"n": 0}
+
+        def _boom():
+            calls["n"] += 1
+            if calls["n"] > 3:
+                raise KeyboardInterrupt
+            raise OSError("connection reset by peer")
+
+        bot.poll_once = _boom
+        err = io.StringIO()
+        with mock.patch("time.sleep"), contextlib.redirect_stderr(err):
+            bot.serve()
+        lines = [l for l in err.getvalue().splitlines() if "connection reset" in l]
+        self.assertEqual(len(lines), 1,
+                         f"three identical failures must log once, got: {err.getvalue()!r}")
+        self.assertIn("poll failing", lines[0])
+
+    def test_a_new_failure_signature_logs_again(self):
+        bot = self._bot()
+        sigs = iter([OSError("connection reset by peer"), OSError("connection reset by peer"),
+                     TimeoutError("timed out"), KeyboardInterrupt()])
+
+        def _boom():
+            raise next(sigs)
+
+        bot.poll_once = _boom
+        err = io.StringIO()
+        with mock.patch("time.sleep"), contextlib.redirect_stderr(err):
+            bot.serve()
+        out = err.getvalue()
+        self.assertEqual(out.count("connection reset"), 1)
+        self.assertIn("timed out", out, "a DIFFERENT failure is a new incident: it must log")

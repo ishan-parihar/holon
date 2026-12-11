@@ -1312,108 +1312,6 @@ def _telegram_one_surface(k, add, surface: str, unit: str, adapter, subprocess) 
         pass            # no /proc, no systemd, or no serve process: covered above
 
 
-def _notion_mirror(k, add) -> None:
-    """The Chair's Notion mirror: is it running, and is it succeeding?
-
-    The mirror is a long-running service in its own right (`adapters/notion/holon_notion.py`),
-    and until this check it had no liveness at all — the broker has one (`isolation.broker`
-    connects to it), the mirror had none. Measured live on 2026-11-07: it had logged an error on
-    **every one of its 4,355 passes since 2026-10-13** (a 404 on a data source the instance's
-    `notion.json` names), and no check, no incident and no message said so. Twenty-five days of
-    a broken mirror, invisible.
-
-    Two findings, because they are two different problems: a mirror that has STOPPED (its
-    liveness stamp is stale) and a mirror that RUNS AND FAILS (its recent log rows are all
-    errors). The stamp is the kernel's own `.clock/last_tick` pattern, so the mirror proves it
-    is alive the way the heartbeat does; the log is the mirror's own record of how it went.
-    """
-    cfg = k.home.root / "adapters" / "notion" / "notion.json"
-    db = k.home.root / "adapters" / "notion" / "sync.db"
-    if not cfg.exists():
-        return   # Notion is not configured on this instance: nothing to report
-    stamp = k.home.root / "adapters" / "notion" / ".clock" / "last_tick"
-    if stamp.exists():
-        try:
-            age_min = (time.time() - int(stamp.read_text().strip())) / 60
-        except (ValueError, OSError):
-            age_min = None
-        if age_min is None:
-            add("warning", "notion.mirror",
-                "the Notion mirror's liveness stamp (adapters/notion/.clock/last_tick) is unreadable: it "
-                "should hold one integer, the unix seconds of the mirror's last pass")
-        elif age_min > 15:
-            add("warning", "notion.mirror",
-                f"the Notion mirror's last pass was {int(age_min)} minutes ago: it is not running, so the "
-                "Chair's page is not being kept in step with the organization")
-    elif not db.exists():
-        add("warning", "notion.mirror",
-            "Notion is configured but the mirror has never run (no adapters/notion/sync.db, no liveness stamp)")
-    # **NO STAMP IS NOT THE SAME AS NO MIRROR.** The two branches above left one state unexamined:
-    # the config exists, the sync db exists, and no liveness stamp was ever written. Nothing fired
-    # -- so a mirror that DIED (process gone, stamp never written) read exactly like one that is
-    # running and erroring, and the Chair was told "fix the 404" while the truth was "this service
-    # has not run since Sunday". Measured 2026-11-16 on the live instance: notion.json present,
-    # sync.db present with 44,145 log rows, `.clock/` absent, newest log row 4 days old -- and the
-    # only finding was the error-rate one below. The log the function opens three lines further
-    # down already carries the answer, so ask it rather than adding a second clock.
-    else:
-        try:
-            conn = connect(db, readonly=True)
-            newest = conn.execute("SELECT max(ts) FROM log").fetchone()
-            conn.close()
-        except sqlite3.Error:
-            newest = None          # the log block below reports the unreadable case with detail
-        ts = (newest[0] if newest else None)
-        if ts:
-            try:
-                stamp_at = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-                if stamp_at.tzinfo is None:
-                    stamp_at = stamp_at.replace(tzinfo=timezone.utc)
-                age_min = (datetime.now(timezone.utc) - stamp_at).total_seconds() / 60
-            except ValueError:
-                age_min = None   # an unparseable stamp is the log block's business, not this one
-            if age_min is not None and age_min > 15:
-                add("warning", "notion.mirror",
-                    f"the Notion mirror has not run since {ts} ({int(age_min)} minutes ago) and wrote no "
-                    "liveness stamp: the last pass is old, so the Chair's page is not being kept in step "
-                    "with the organization")
-    if not db.exists():
-        return
-    try:
-        conn = connect(db, readonly=True)
-        rows = conn.execute("SELECT ts, kind, detail FROM log ORDER BY ts DESC LIMIT 20").fetchall()
-        conn.close()
-    except sqlite3.Error as e:
-        add("warning", "notion.mirror", f"the Notion mirror's log could not be read ({e}); the mirror's health "
-            "is unknown")
-        return
-    if not rows:
-        add("warning", "notion.mirror", "the Notion mirror has logged nothing: it is not running")
-        return
-    errors = [r for r in rows if r["kind"] == "error"]
-    if errors and len(errors) == len(rows):
-        # An ERROR, not a warning. The heal loop opens an incident only on `severity ==
-        # "error"`, so a mirror failing every pass as a warning was invisible to the one
-        # surface that reaches the Chair: measured 2026-11-20, the notion unit had
-        # crash-looped 7,000+ times over eight days and never once opened an incident -- the
-        # only trace was item #41 of 93 on the health screen. The "has not run since" branch
-        # above stays a warning (a quiet mirror is not yet a failing one).
-        # SAY WHEN, NOT ONLY THAT. MEASURED LIVE 2026-11-23: the mirror's newest log row was
-        # 2026-11-12 -- ELEVEN DAYS old -- and this message read "is failing on every pass", present
-        # tense, as though it were failing now. A reader checking the unit finds it stopped, then has
-        # to reconcile "failing" with "not running", and the reconciliation is the whole diagnosis.
-        # The 20 rows are a HISTORY of one outage, not a live signal, and the sentence has to say
-        # which it is looking at. `age_min` is already computed above for the liveness branch.
-        _last = str(errors[0]["ts"] or "")
-        add("error", "notion.mirror",
-            f"the Notion mirror is failing on every pass: {len(errors)} errors in its last {len(rows)} log "
-            f"rows"
-            + (f", newest {age_min:.0f} minutes ago ({_last[:19]}) -- this is the log of a STOPPED "
-               f"mirror, not a live one; the liveness stamp above says whether it is running"
-               if age_min is not None else "")
-            + f" — {errors[0]['detail'][:180]}")
-
-
 def cold_start(k) -> list[dict]:
     """Is this instance actually stood up, or merely installed?
 
@@ -1855,7 +1753,6 @@ def run(k) -> list[dict]:
     _mark("lifecycle")
     _smoke_findings(k, add)
     _mark("smoke")
-    _notion_mirror(k, add)
     _telegram_surface(k, add)
     _mark("surfaces")
     _approve_age(k, add)

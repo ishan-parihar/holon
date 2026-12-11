@@ -1919,5 +1919,51 @@ class ThePlanDeniesWhatItGrantsLastCase(KernelCase):
 
 
 
+class TheProbeSkipsGitMetadata(KernelCase):
+    """UX Wave 1 regression: `.git` is VCS metadata, not operational reach.
+
+    `reach()` deliberately grants a scope root's OWNING repository so history-reading checks
+    work — the grant is measured and stays. But `probe()` asks the runner whether the agent can
+    read/write EVERY path in that reach, and a skills store checked out as a repo puts its `.git`
+    under a read root whether or not any body runs git there. Measured live: a canonical skills
+    checkout's `.git` sat in the read reach unreadable, and doctor reported a permanent
+    `isolation.reach` error for metadata no work item touches. The probe now skips `.git`
+    components; every operational path is still asked about by name.
+    """
+
+    def _probe_with(self, reads, writes):
+        from unittest import mock
+        k = types.SimpleNamespace(isolation={"runner": "runner", "agent_user": "agent"})
+        cmds = []
+
+        def fake_run(runner, script, cwd, env, timeout):
+            cmds.append(script)
+            return (0, "agent\n", "") if script == "id -un" else (0, "", "")
+
+        with mock.patch.object(isolation, "reach",
+                               return_value={"reads": reads, "writes": writes}), \
+             mock.patch.object(isolation, "secrets", return_value=[]), \
+             mock.patch.object(isolation, "run", side_effect=fake_run):
+            return isolation.probe(k), cmds
+
+    def test_git_dirs_are_not_probed_but_working_trees_are(self):
+        _p, cmds = self._probe_with(
+            reads=["/store/skills", "/store/.git", "/store/skill/.git"],
+            writes=["/dept/tree", "/dept/.git"])
+        blob = "\n".join(cmds)
+        self.assertIn("/store/skills", blob, "the skills tree must still be probed")
+        self.assertIn("/dept/tree", blob, "the write tree must still be probed")
+        self.assertNotIn(".git", blob,
+                         "no `.git` component may reach the runner: VCS metadata is not reach")
+        self.assertEqual(_p["unreadable"], [])
+        self.assertEqual(_p["unwritable"], [])
+
+    def test_a_gitignore_is_not_git_metadata(self):
+        """The filter names the `.git` COMPONENT, not the prefix: `.gitignore` is a file a
+        skills tree legitimately carries and must still be probed like any other path."""
+        _p, cmds = self._probe_with(reads=["/store/.gitignore"], writes=[])
+        self.assertIn(".gitignore", "\n".join(cmds))
+
+
 if __name__ == "__main__":
     unittest.main()

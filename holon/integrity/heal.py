@@ -39,7 +39,7 @@ CHAIR_CHECKS = {"audit.chain", "graph.approval_stale", "isolation.secrets", "sec
 AGENT_CHECKS = {"unit.dead_path", "unit.failed", "launcher.dead", "schedule.dead",
                 "schedule.stalled", "schedule.unstaffed", "schedule.nowake", "smoke.critical",
                 "isolation.reach", "isolation.broker", "isolation.broker_stale",
-                "isolation.runner", "notion.mirror",
+                "isolation.runner",
                 "telegram.serve", "telegram.contract", "breaker.unreleasable",
                 "lifecycle.coverage", "artifacts.dangling", "bylaws.stale", "bylaws.registry"}
 

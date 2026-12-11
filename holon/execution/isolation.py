@@ -1371,7 +1371,7 @@ systemctl restart {unit}
     # THE SECRETS GET THE LAST WORD, AND THIS PLAN IS WHY THAT HAS TO BE EXPLICIT. MEASURED LIVE
     # 2026-11-23: `community-loo` declares `.config/holon` as a scope ROOT -- it needs `loo.env`,
     # so it named the whole directory -- and a root is granted RECURSIVELY (`setfacl -R`), which
-    # handed the agent read on `telegram.json`, `model.key`, `notion.token`, `classifier*.key` and
+    # handed the agent read on `telegram.json`, `model.key`, `classifier*.key` and
     # every other credential beside it. `holon isolation apply` then re-applied that grant and the
     # doctor's `isolation.secrets` rule reported TEN files the agent could read -- a boundary the
     # same plan had just opened. The plan's own docstring says why a deny elsewhere is not enough:
@@ -1429,14 +1429,13 @@ def secrets(k) -> list[str]:
 
     So the declaration wins. `[isolation] reads` is the operator's explicit statement that the agent
     may read a path; a file named there is a shared credential, not the Chair's. Everything else in
-    the config dir stays denied -- the Chair's bot token, the provider keys, the Notion token.
+    the config dir stays denied -- the Chair's bot token, the provider keys, the classifier keys.
     """
     key = k.auth.chair_key_path()
     out = {key, k.home.work_db, k.home.memory_db, k.home.config_file}
     for d in {key.parent, key.parent.parent}:
         if d.is_dir():
             out |= {p for p in d.iterdir() if p.is_file()}
-    out |= set(k.home.root.glob("adapters/notion/*.json"))
     declared = [str(x).rstrip("/") for x in (k.config.get("isolation", {}).get("reads") or [])]
     return sorted(str(p) for p in out if p.exists()
                   and not any(str(p) == d or str(p).startswith(d + "/") for d in declared))
@@ -1457,9 +1456,21 @@ def probe(k) -> dict:
             out += [x for x in o.splitlines() if x]
         return out
     code, user, err = run(iso["runner"], "id -un", "/", {}, 30)
+    # `.git` IS VCS METADATA, NOT OPERATIONAL REACH. The reach grants a scope root's owning
+    # repository so history-reading checks work (the tests above measure that grant), but the
+    # probe's job is narrower: prove the agent can reach what its WORK needs — skills, scripts,
+    # trees. A `.git` dir is reached only by git itself, and a skills store checked out as a
+    # repo puts its `.git` under a read root whether or not any body ever runs git there. Measured
+    # live: a canonical skills checkout's `.git` sat in the read reach, the runner could not
+    # read it, and doctor reported a permanent `isolation.reach` error for metadata no work
+    # item touches. The grant stays (history checks still need it where they run); the PROBE
+    # stops demanding it everywhere else.
+    def operational(paths):
+        return [p for p in paths if ".git" not in Path(str(p)).parts]
     return {"user": user.strip(), "error": err.strip() if code else "",
-            "readable_secrets": ask("-r", secrets(k), "&&"), "unwritable": ask("-w", r["writes"], "||"),
-            "unreadable": ask("-r", r["reads"], "||")}
+            "readable_secrets": ask("-r", secrets(k), "&&"),
+            "unwritable": ask("-w", operational(r["writes"]), "||"),
+            "unreadable": ask("-r", operational(r["reads"]), "||")}
 
 
 def _acl_entry_xattr(path: Path, xattr: str, uid: int) -> tuple[int, int] | None:

@@ -35,8 +35,29 @@ class TheIntentIsResolvedDeterministically(unittest.TestCase):
     def test_asking_for_the_board_answers_with_the_ready_stages(self):
         self.assertEqual(A.classify("show me the board").tool, "holon_task_list")
 
-    def test_asking_what_needs_me_answers_with_the_queue(self):
-        self.assertEqual(A.classify("what needs me?").tool, "holon_plan_queue")
+    def test_asking_what_needs_me_answers_with_the_inbox(self):
+        """UX Wave 1: "needs me" is the grouped inbox now, not the bare plan queue — the
+        inbox carries approvals AND questions AND unacked chair messages AND grouped
+        incidents, so the narrower tool would hide rows the operator asked about."""
+        intent = A.classify("what needs me?")
+        self.assertEqual(intent.tool, "holon_ux")
+        self.assertEqual(intent.args["action"], "inbox")
+
+    def test_a_decision_question_reaches_the_grouped_inbox(self):
+        intent = A.classify("what needs my decision right now?")
+        self.assertEqual((intent.tool, intent.args["action"]), ("holon_ux", "inbox"))
+
+    def test_a_dept_failure_question_reaches_the_scorecard(self):
+        intent = A.classify("why is career-pipeline failing 64%?")
+        self.assertEqual((intent.tool, intent.args["action"]), ("holon_ux", "dept-scorecard"))
+
+    def test_a_named_department_reaches_the_scorecard_scoped(self):
+        intent = A.classify("how is the research department doing on failures?")
+        self.assertEqual(intent.args.get("dept"), "research")
+
+    def test_an_evolution_question_reaches_the_roi_view(self):
+        intent = A.classify("what evolved and healed this week?")
+        self.assertEqual((intent.tool, intent.args["action"]), ("holon_ux", "evolution"))
 
     def test_a_window_question_carries_its_hours(self):
         self.assertEqual(A.classify("what happened in the last 6 hours?").args["hours"], 6)
@@ -150,6 +171,24 @@ class TheAnswerIsNeverRawJson(unittest.TestCase):
         w = self._worker('{"open": 1}')
         w.ask("what is the status?")
         self.assertEqual(w.asked, ["holon_status"])
+
+    def test_a_ux_projection_renders_its_own_text_not_a_dump(self):
+        """UX Wave 1: `holon_ux` answers come back already shaped for a screen — the worker
+        must hand the projection's own text to the phone, not re-flatten the JSON."""
+        import json
+        payload = json.dumps({
+            "as_of": "2026-12-20T00:00:00Z", "total": 1,
+            "groups": {"approvals": [{"id": "t_1", "title": "Approve the plan",
+                                      "recommended_action": "plan approve t_1",
+                                      "resolve_verb": "plan approve"}],
+                       "questions": [], "messages": [], "incidents": [],
+                       "stagnation": [], "merge_audits": []}})
+        w = A.AnswerWorker(call=lambda n, a: (False, payload),
+                           tools=[{"name": "holon_ux", "mutates": False}])
+        out = str(w.ask("what needs my decision right now?"))
+        self.assertIn("inbox:", out)
+        self.assertIn("Approve the plan", out)
+        self.assertNotIn("{", out, "raw JSON reached the reader")
 
 
 class NestedKernelShapesAreRenderedNotDumped(unittest.TestCase):

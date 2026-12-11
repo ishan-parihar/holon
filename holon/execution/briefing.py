@@ -95,21 +95,32 @@ def tier1(k) -> list[dict]:
                         "detail": "", "command": f"holon task show {r['id']}"})
 
     # 3. incidents open longer than the window — an incident that stays open is unrecoverable
-    #    until someone treats it as one
+    #    until someone treats it as one. GROUPED BY CAUSE, not one interrupt per row: 190
+    #    historical incidents of one family are one decision ("fix the cause"), and ten
+    #    per-id interrupts is how a critical channel becomes noise nobody reads.
     inc_h = float(cfg.get("briefing_incident_h", 24) or 0)
     if inc_h > 0:
         from datetime import datetime, timedelta, timezone
+        from holon.execution import digest as _digest
         cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=inc_h)).strftime(
             "%Y-%m-%dT%H:%M:%S.%fZ")
         rows = k.wconn.execute(
             "SELECT t.id, t.title FROM tasks t WHERE t.stage IS NULL "
             "AND t.status='open' AND t.task_class='incident' AND t.created_at < ? "
-            "ORDER BY t.created_at LIMIT 10", (cutoff_iso,)).fetchall()
+            "ORDER BY t.created_at LIMIT 500", (cutoff_iso,)).fetchall()
+        causes: dict[str, dict] = {}
         for r in rows:
-            key = f"incident:{r['id']}"
+            cause = _digest.incident_cause(r["title"])
+            g = causes.setdefault(cause, {"n": 0, "sample": r["title"], "id": r["id"]})
+            g["n"] += 1
+        for cause, g in sorted(causes.items(), key=lambda kv: -kv[1]["n"])[:5]:
+            key = f"incident-cause:{cause}"
             if _due(key):
-                out.append({"key": key, "title": f"Incident open >{int(inc_h)}h: {r['title']}",
-                            "detail": "", "command": f"holon task show {r['id']}"})
+                out.append({"key": key,
+                            "title": f"Incident cause '{cause}' open >{int(inc_h)}h: "
+                                     f"{g['n']} work(s)",
+                            "detail": str(g["sample"])[:200],
+                            "command": f"holon task show {g['id']}"})
 
     # stamp the cooldown for everything emitted so the next scan does not re-fire it
     for item in out:
@@ -159,7 +170,17 @@ def _counts(k) -> dict:
         "autonomous_24h": one(
             "SELECT count(*) FROM tasks WHERE stage='approve' AND decided_by LIKE 'policy:%' "
             "AND decided_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')"),
+        "chair_messages": _chair_messages(k),
     }
+
+
+def _chair_messages(k) -> int:
+    """Unacked mail addressed to the Chair, across the kinds surfaces must show."""
+    from holon.execution import digest
+    marks = ",".join("?" * len(digest.CHAIR_MESSAGE_KINDS))
+    return int(k.wconn.execute(
+        f"SELECT count(*) FROM messages WHERE to_ref=? AND acked_at IS NULL "
+        f"AND kind IN ({marks})", (vocab.CHAIR, *digest.CHAIR_MESSAGE_KINDS)).fetchone()[0])
 
 
 def synthesize(k, lines: list[str], p0: list[dict]) -> str:
@@ -176,6 +197,7 @@ def synthesize(k, lines: list[str], p0: list[dict]) -> str:
     parts.append(
         f"Pulse: {c['works_open']} open works · {c['approvals_ready']} approvals ready "
         f"({c['approvals_chair']} yours) · {c['questions']} questions · "
+        f"{c['chair_messages']} unacked messages · "
         f"{c['incidents_open']} incidents open · {c['merge_audits']} merge-audits pending")
     wins = []
     if c["autonomous_24h"]:
@@ -184,18 +206,49 @@ def synthesize(k, lines: list[str], p0: list[dict]) -> str:
         wins.append("merge-audit queue clear")
     if wins:
         parts.append("Autonomous wins: " + "; ".join(wins))
-    # the decisions, ranked: Chair-routed approvals first, then questions, then the rest
-    chair = [l for l in lines[-_LINE_CAP:] if l.startswith(("approve?", "question"))]
-    rest = [l for l in lines[-_LINE_CAP:] if not l.startswith(("approve?", "question"))]
+    # the decisions, ranked: Chair-routed approvals first, then questions, then the mail
+    # the organization sent its owner. Every line already carries its resolve verb and id
+    # in the trailing `(holon …)` — the canonical commands, not prose a surface must parse.
+    from holon.execution import digest as _digest
+    recent = lines[-_LINE_CAP:]
+    chair = [l for l in recent if l.startswith(
+        ("approve?", "question on", "question from", "request from"))]
+    mail = [l for l in recent if l.startswith(("dm from", "proposal from"))]
+    rest = [l for l in recent if l not in chair and l not in mail]
     if chair:
         parts.append(f"\nNeeds you ({min(len(chair), _TOP_ITEMS)} of {len(chair)}):")
         for l in chair[:_TOP_ITEMS]:
             parts.append(f"• {l[:180]}")
         if len(chair) > _TOP_ITEMS:
             parts.append(f"• … {len(chair) - _TOP_ITEMS} more — `holon digest`")
+    if mail:
+        parts.append(f"\nFrom the team ({min(len(mail), 6)} of {len(mail)} unacked):")
+        for l in mail[:6]:
+            parts.append(f"• {l[:180]}")
+        if len(mail) > 6:
+            parts.append(f"• … {len(mail) - 6} more — `holon ux inbox`")
     if rest:
-        parts.append(f"\nAlso happening ({len(rest)} items): incidents, failures, notices — "
-                     "`holon digest` / `holon-web-console` have them.")
+        # incidents group by cause: N rows of one family are one thing to fix, and the
+        # briefing names the families rather than counting them into a shrug
+        inc = [l for l in rest if l.startswith(("incident:", "failed:", "lane breach"))]
+        other = [l for l in rest if l not in inc]
+        bits = []
+        if inc:
+            incidents = [l for l in inc if l.startswith("incident:")]
+            causes: dict[str, int] = {}
+            for l in incidents:
+                cause = _digest.incident_cause(l.split("—")[0])
+                causes[cause] = causes.get(cause, 0) + 1
+            top = sorted(causes.items(), key=lambda kv: -kv[1])[:3]
+            named = (f"{len(incidents)} incident(s), top causes: "
+                     + ", ".join(f"{c} ×{n}" for c, n in top)) if incidents else ""
+            failed_n = len(inc) - len(incidents)
+            bits.append("; ".join(x for x in (named, f"{failed_n} failed/breach line(s)"
+                                              if failed_n else "") if x))
+        if other:
+            bits.append(f"{len(other)} other item(s)")
+        parts.append("\nAlso happening: " + "; ".join(bits)
+                     + " — `holon digest` / `holon ux inbox` have them.")
     text = "\n".join(parts)
     if len(text) > _CHAR_CAP:
         text = text[:_CHAR_CAP - 40] + "\n… truncated — `holon digest` has the full rows"
