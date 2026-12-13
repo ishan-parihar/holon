@@ -292,7 +292,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon ux dept-scorecard` `--dept` `--days` | any | per-department outcomes over a window: works by status, failure rate, run token/cost summary (unpriced runs named, never read as free), routine/schedule health, objectives and pooled genome units |
 | `holon ux evolution` `--days` | any | autonomous ROI over a window: auto-heals by class, policy-decided approvals, efficiency upgrades/verdicts/rollbacks, schedule backoffs, stagnation findings and graduations |
 | `holon ux inbox` | any | the unified decision & attention queue: pending approvals, needs_input questions, unacked chair messages (dm/proposal/question/request), cause-grouped open incidents, stagnation findings and merge audits — every item carries its resolve_verb and id |
-| `holon ux pulse` | any | the reconciled operator pulse: the needs-you breakdown (approvals, questions, unacked chair messages, criticals), daemon/tick/notify health, and a TTL-cached doctor summary ([ux] doctor_cache_ttl_s) |
+| `holon ux pulse` `--fresh-doctor` | any | the reconciled operator pulse: the needs-you breakdown (approvals, questions, unacked chair messages, criticals), daemon/tick/notify health, and a TTL-cached doctor summary ([ux] doctor_cache_ttl_s) |
 | `holon ux trace` `--since` `--until` `--db` `--limit` <id> | any | the causal story of one unit of work — a thin delegate over `holon trace` so every surface resolves ids identically |
 
 ## communication
