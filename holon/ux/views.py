@@ -80,19 +80,38 @@ def _doctor_cache_path(k) -> Path:
     return Path(k.home.runtime_dir) / "ux" / "doctor.json"
 
 
-def _doctor_summary(k) -> dict:
+def _doctor_summary(k, *, fresh: bool = False) -> dict:
     """The doctor pass, TTL-cached. The full run is ~30 s; a surface refresh must
     not pay it every time. The cache is a file under runtime/ so `--mode ro`
-    kernels share it and no database is written."""
+    kernels share it and no database is written.
+
+    `fresh=False` (the surface default) serves an EXPIRED cache stale instead
+    of re-running the pass inside a read — the refresh belongs to a writer
+    (`holon doctor` without `--mode ro`, or the heartbeat). UX Wave 2 measured
+    `ux pulse` at 11 s on the live web console: the cache had expired, so the
+    first pulse paid the whole ~30 s pass. A cold start (no cache file at all)
+    still runs once and populates it — that is the Wave-1 contract the
+    `test_doctor_summary_is_ttl_cached` guard pins — and `doctor_cache_ttl_s
+    = 0` always runs fresh. The web console passes `--fresh-doctor` only on
+    its explicit Refresh path, never on a page load."""
     cfg_ttl = float((k.config.get("ux") or {}).get("doctor_cache_ttl_s", 20) or 0)
     path = _doctor_cache_path(k)
+    cached = None
     try:
         cached = json.loads(path.read_text())
-        if cfg_ttl > 0 and time.time() - float(cached.get("at") or 0) < cfg_ttl:
-            return {**cached["summary"], "cached": True,
-                    "age_s": round(time.time() - float(cached["at"]), 1)}
+        age = time.time() - float(cached.get("at") or 0)
+        if cfg_ttl > 0 and age < cfg_ttl:
+            return {**cached["summary"], "cached": True, "age_s": round(age, 1)}
     except (OSError, ValueError, KeyError, TypeError):
-        pass
+        cached = None
+    if not fresh and cfg_ttl > 0:
+        if cached and isinstance(cached.get("summary"), dict):
+            return {**cached["summary"], "cached": True,
+                    "age_s": round(time.time() - float(cached.get("at") or 0), 1),
+                    "stale": True}
+        # No cache file at all (cold start): fall through and run once to
+        # populate it — the Wave-1 contract. An expired-but-present cache
+        # above is served stale instead of paying the pass in a read.
     from holon.integrity import doctor
     findings = doctor.run(k)
     errors = [f for f in findings if f.get("severity") == "error"]
@@ -112,7 +131,7 @@ def _doctor_summary(k) -> dict:
     return {**summary, "cached": False, "age_s": 0.0}
 
 
-def pulse(k) -> dict:
+def pulse(k, *, fresh_doctor: bool = False) -> dict:
     """One reconciled operator health summary.
 
     `needs_you` is the single number every surface was computing differently
@@ -161,7 +180,7 @@ def pulse(k) -> dict:
         "notify": {"lag": notify.get("lag"), "pending_for_chair": notify.get("pending_for_chair"),
                    "last_sent_age_h": notify.get("last_sent_age_h"),
                    "failing_streak": notify.get("failing_streak")},
-        "doctor": _doctor_summary(k),
+        "doctor": _doctor_summary(k, fresh=fresh_doctor),
     }
 
 

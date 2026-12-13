@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 
 __all__ = ["Program", "q", "short", "num", "emit_error_program"]
 
@@ -105,6 +106,24 @@ class Program:
     payload carries that table to the host, which maps a clicked token back
     to argv. The token is `k<idx>` — opaque, sequential, meaningless alone.
     """
+
+    # Render namespace: the host sets it per render (see holon_web) so issued
+    # tokens persist uniquely; direct Program() use (tests) stays `k<n>`.
+    # Thread-local, not a ContextVar: the HTTP server runs each request on its
+    # own thread, and a ContextVar set in the handler thread is invisible to a
+    # Program built in a worker thread (UX Wave 2 measured: tokens came back
+    # un-namespaced and collided across renders).
+    _ns_local = threading.local()
+
+    @classmethod
+    def set_namespace(cls, ns: str) -> str:
+        prev = getattr(cls._ns_local, "ns", "")
+        cls._ns_local.ns = ns or ""
+        return prev
+
+    @classmethod
+    def namespace(cls) -> str:
+        return getattr(cls._ns_local, "ns", "")
 
     def __init__(self):
         self._stmts: list[str] = []
@@ -227,7 +246,8 @@ class Program:
         fixed insertion index. A token click posts the operator's typed
         values; the host validates them against this same declaration and
         splices them into the argv — the browser still never names argv."""
-        token = f"k{len(self.actions)}"
+        _ns = self.namespace()
+        token = f"{_ns}/k{len(self.actions)}" if _ns else f"k{len(self.actions)}"
         spec: dict = {"argv": [str(a) for a in argv],
                       "label": label, "confirm": bool(confirm)}
         if fields:
@@ -274,7 +294,8 @@ class Program:
         collide in formState. The host maps the delivered values back onto
         the declared slots (see the /api/act handler)."""
         btn = self.button(label, argv, confirm, fields=fields)
-        token = f"k{len(self.actions) - 1}"
+        _ns = self.namespace()
+        token = f"{_ns}/k{len(self.actions) - 1}" if _ns else f"k{len(self.actions) - 1}"
         controls: list[str] = []
         for f in fields:
             fname = f.get("name") or "value"
