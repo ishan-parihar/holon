@@ -736,7 +736,7 @@ def stagnation_scan(k, *, now: datetime | None = None) -> dict:
                     pass
                 briefing.push_p0(k, key, title,
                                  detail="Unreflective loop detected — synthesis task opened",
-                                 command=f"holon work list --dept {slug}")
+                                 command=f"holon task list --dept {slug}")
                 out["escalated"].append(slug)
         elif verified > 0 or firings < 3:
             # progress observed (or the loop stopped firing): the streak resets
