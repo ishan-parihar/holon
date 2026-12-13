@@ -27,9 +27,12 @@ _TRACE_ARGS = (
 @command("ux pulse", "any", "the reconciled operator pulse: the needs-you breakdown "
          "(approvals, questions, unacked chair messages, criticals), daemon/tick/notify "
          "health, and a TTL-cached doctor summary ([ux] doctor_cache_ttl_s)",
+         arg("--fresh-doctor", action="store_true",
+             help="run the full doctor pass now instead of serving the cached "
+                  "summary (default; a read never pays the ~30s pass)"),
          mutates=False, readonly=True)
 def cmd_ux_pulse(args, k):
-    data = views.pulse(k)
+    data = views.pulse(k, fresh_doctor=bool(getattr(args, "fresh_doctor", False)))
     _out(args, data, views.pulse_text(data))
 
 

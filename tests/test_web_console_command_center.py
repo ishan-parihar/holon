@@ -60,7 +60,7 @@ class EmitterContract(unittest.TestCase):
 
 
 class PageRegistry(unittest.TestCase):
-    EXPECTED = {"overview", "approvals", "work", "org", "runs", "knowledge", "ops",
+    EXPECTED = {"inbox", "overview", "approvals", "work", "org", "runs", "departments", "evolution", "knowledge", "ops",
                 "messages", "console", "settings", "trace"}
 
     def test_every_page_is_registered_and_buildable(self):

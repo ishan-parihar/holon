@@ -804,6 +804,13 @@ DEFAULT_CONFIG = {
     # `ux pulse` — the full pass measured ~30 s, so a surface refresh must not pay it
     # every time. Seconds; 0 = never cache (every pulse runs doctor fresh).
     "ux": {"doctor_cache_ttl_s": 20},
+    # The web console's Cloudflare Access gate (UX Wave 2, tools/web_console.py):
+    # the tunneled hostname is admitted only with a verified Access JWT. Empty
+    # team/aud = no Access application configured = every non-loopback Host
+    # fails closed (403). Env vars (HOLON_WEB_ACCESS_*, HOLON_WEB_ALLOWED_EMAILS)
+    # override the file when set. `allowed_emails` empty = any verified identity.
+    "web": {"access_team_domain": "", "access_aud": "", "allowed_emails": [],
+            "access_jwks_url": ""},
     # what employees may reach beyond their work's workdir; [scope.dept.<slug>] adds to it per department
     "scope": {"roots": [], "commands": [], "act_commands": [], "readonly": []},
     # the operator's FIRST-PARTY capability roots (docs/BYLAWS.md §14): the trees that hold the

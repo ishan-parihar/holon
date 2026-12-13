@@ -236,13 +236,22 @@ class DrawerAndInboxActions(_HttpBase):
         self.assertEqual(len(self.writes), before, "an unconfirmed destructive verb must not run")
 
     def test_legacy_pane_routes_answer(self):
-        for pane in ("board", "health", "runtime", "evolution", "trace"):
-            qs = "?dept=eng" if pane in ("board",) else ("?id=tsk_X1" if pane == "trace" else "")
-            code, j = self.get_page.__wrapped__ if False else (None, None)
-            code, j = self.req("GET", f"/api/{pane}{qs}",
-                               headers={"X-Holon-Session": self.session()})
-            self.assertNotEqual(code, 404, f"/api/{pane} regressed to 404: {j}")
-            self.assertLess(code, 500, f"/api/{pane} faulted: {j}")
+        # The pane BODIES are the pre-Wave-2 reads' own contract (covered
+        # elsewhere); here only the routing matters: a known pane answers,
+        # it does not 404. `_run` is stubbed because these panes shell out
+        # to the CLI — the HTTP envelope is what is under test.
+        stub = {("board",): (0, "[]"), ("health",): (0, '{"findings": []}'),
+                ("runtime",): (0, '{"runtime": {}}'), ("evolution",): (0, '{}'),
+                ("trace",): (0, '{"events": []}')}
+        def fake_run(argv, _stub=stub):
+            return _stub.get((str(argv[0]),), (0, "[]"))
+        with mock.patch.object(self.web, "_run", side_effect=fake_run):
+            for pane in ("board", "health", "runtime", "evolution", "trace"):
+                qs = "?dept=eng" if pane in ("board",) else ("?id=tsk_X1" if pane == "trace" else "")
+                code, j = self.req("GET", f"/api/{pane}{qs}",
+                                   headers={"X-Holon-Session": self.session()})
+                self.assertNotEqual(code, 404, f"/api/{pane} regressed to 404: {j}")
+                self.assertLess(code, 500, f"/api/{pane} faulted: {j}")
 
     def test_warm_page_is_cached_under_two_seconds(self):
         # The cache contract, at the seam that owns it: `_json(ttl=...)` runs
@@ -306,6 +315,10 @@ class AccessGate(_HttpBase):
     AUD = "test-audience-0123456789abcdef"
     EMAIL = "chair@example.com"
     HOST = "holon.example.com"
+    _fixture = None  # (jwk, sign) generated once per class — keygen is ~0.5s
+
+    def _jwt_fixture(self):
+        return _rsa_jwk_and_signer(self)
 
     def _proof_with_jwks(self, jwks):
         import holon_web
@@ -342,7 +355,7 @@ class AccessGate(_HttpBase):
         self.assertEqual(code, 403, j)
 
     def test_spoofed_email_header_and_bad_jwts_refused(self):
-        jwk, sign = _rsa_jwk_and_signer(self)
+        jwk, sign = self._jwt_fixture()
         self._serve(self._proof_with_jwks({"keys": [jwk]}))
         # Email header alone (no signed JWT): proves nothing.
         code, j = self.req("GET", "/api/session", host=self.HOST,
@@ -361,7 +374,7 @@ class AccessGate(_HttpBase):
         self.assertEqual(code, 403, j)
 
     def test_verified_jwt_mints_and_acts(self):
-        jwk, sign = _rsa_jwk_and_signer(self)
+        jwk, sign = self._jwt_fixture()
         self._serve(self._proof_with_jwks({"keys": [jwk]}))
         jwt = sign(self._claims())
         code, j = self.req("GET", "/api/session", host=self.HOST,

@@ -84,6 +84,32 @@ class PulseProjection(KernelCase):
         self.assertEqual(2, calls["n"], "ttl 0 must not serve a cached summary")
 
 
+    def test_an_expired_doctor_cache_is_served_stale_not_rerun(self):
+        """UX Wave 2: the live web console's first pulse after the TTL expired
+        re-ran the whole doctor pass inside a read (11 s measured). The
+        contract now: an expired-but-present cache is served stale with
+        `stale: True`; only a cold start (no file) runs the pass once."""
+        from holon.ux import views
+        calls = {"n": 0}
+
+        def fake_run(k):
+            calls["n"] += 1
+            return [{"severity": "error", "check": "x.y", "message": "m"}]
+
+        with mock.patch("holon.integrity.doctor.run", fake_run):
+            views.pulse(self.k)
+            self.assertEqual(calls["n"], 1, "cold start populates once")
+            # expire the cache file in place
+            path = views._doctor_cache_path(self.k)
+            data = json.loads(path.read_text())
+            data["at"] = 0
+            path.write_text(json.dumps(data))
+            doc = views.pulse(self.k)["doctor"]
+        self.assertEqual(calls["n"], 1, "an expired cache re-ran doctor inside a read")
+        self.assertTrue(doc["stale"])
+        self.assertEqual(doc["errors"], 1)
+
+
 class InboxProjection(KernelCase):
     def _needs_input_work(self):
         w = self.add(title="Answer me", dept="eng")

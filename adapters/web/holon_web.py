@@ -12,7 +12,8 @@ fact. The dsh dashboard's ~4,400 lines of JS are gone; its surface inventory
 (pages, drawers, curated actions, fenced generic console) survives here.
 
 PAGES (the operator's loop, not the kernel's 81 families):
-  overview · work · org · runs · knowledge · ops · messages · console · settings
+  inbox (the default landing) · overview · approvals · work · org · runs ·
+  departments · evolution · knowledge · ops · messages · console · settings · trace
 Every row with an id opens a drawer (work / plan / employee / department /
 run / thread / knowledge item / schedule / command). Writes are kernel verbs
 or they do not exist; the browser carries action TOKENS, never argv, and the
@@ -57,6 +58,11 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from holon.core.vocab import ACTOR_CLASSES, CHAIR, DIGEST_KINDS, STAGE_READY  # noqa: E402  (the path shim above)
 from adapters.web.emitter import Program, emit_error_program, num, q, short  # noqa: E402
+try:
+    from adapters.web import emitter as _emitter_mod
+    _TOKEN_NS = _emitter_mod.Program._ns
+except Exception:  # pragma: no cover
+    _TOKEN_NS = __import__("contextvars").ContextVar("holon_web_token_ns", default="")
 
 __all__ = ["Console", "ChairProof", "READS", "ACTIONS", "PAGES", "serve", "emit_page"]
 
@@ -81,15 +87,124 @@ _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 _ASSET_TYPES = {".js": "application/javascript; charset=utf-8",
                 ".css": "text/css; charset=utf-8"}
 
+# Depth-visit namespaces: while a page builder runs, its Program tokens are
+# minted under this namespace (the emitter's ContextVar, wired above), so a
+# persisted action token can never collide with another render.
+
+# UX Wave 2: the server-side action store. A page render persists every issued
+# action spec under a per-session token (`<session-id>/<program-token>`); a
+# POST resolves the token HERE instead of re-running the page builder (which
+# paid a full re-read per click and dropped drawer `?id=` mutations whose
+# rebuild never reproduced the clicked row). Bounded LRU + TTL, cleared on
+# restart (in-memory only), keyed by the Chair session token so one session
+# cannot spend another's actions. Route mutations through `holon/ux/act.py`
+# where a verb exists; everything else keeps the argv path.
+_ACTION_TTL_S = 600.0
+_ACTION_MAX = 512
+_action_store: dict = {}
+_action_lock = threading.Lock()
+_ACTION_SEQ = [0]
+
+
+def _actionsname(token: str) -> str:
+    return f"a{token}" if _TOKEN_NS.get() else token
+
+
+def _action_store_put(session: str, specs: dict) -> None:
+    """Persist one render's specs under this session. Bounded; oldest evicted."""
+    if not session or not specs:
+        return
+    now = time.time()
+    with _action_lock:
+        for key in [k for k, v in _action_store.items() if now - v[0] > _ACTION_TTL_S]:
+            del _action_store[key]
+        for tok, spec in specs.items():
+            _ACTION_SEQ[0] += 1
+            _action_store[(session, tok)] = (now, _ACTION_SEQ[0], dict(spec))
+        while len(_action_store) > _ACTION_MAX:
+            oldest = min(_action_store, key=lambda kk: _action_store[kk][1])
+            del _action_store[oldest]
+
+
+def _action_store_get(session: str, token: str):
+    if not session or not token:
+        return None
+    now = time.time()
+    with _action_lock:
+        hit = _action_store.get((session, token))
+        if hit is None:
+            return None
+        if now - hit[0] > _ACTION_TTL_S:
+            del _action_store[(session, token)]
+            return None
+        return dict(hit[2])
+
+
+def _action_store_clear(session: str) -> None:
+    with _action_lock:
+        for key in [k for k in _action_store if k[0] == session]:
+            del _action_store[key]
+
+
+# UX verbs (holon/ux/act.py) this surface routes to, keyed by the argv pair a
+# button names. The kernel router is single-sourced there; this table only
+# translates a web spec (argv + posted fields) into a router call.
+_UX_VERBS = {
+    "plan approve": "plan-approve", "plan reject": "plan-reject",
+    "task answer": "task-answer", "task cancel": "task-cancel",
+    "task retry": "task-retry", "task replan": "task-replan",
+    "msg reply": "msg-reply", "msg ack": "msg-ack",
+    "schedule enable": "schedule-enable", "schedule disable": "schedule-disable",
+}
+
+# Warm-page cache: the ux projections are the reconciled reads (pulse/inbox/
+# scorecard/evolution); each costs a subprocess spawn, so a render reuses the
+# last answer for a few seconds instead of paying it per tab switch. Keyed by
+# (verb, args); invalidated on any successful act. Bounded, in-memory only.
+_PAGE_CACHE_TTL_S = 5.0
+_page_cache: dict = {}
+_page_cache_lock = threading.Lock()
+
+
+def _page_cache_get(key):
+    now = time.time()
+    with _page_cache_lock:
+        hit = _page_cache.get(key)
+        if hit is not None and now - hit[0] < _PAGE_CACHE_TTL_S:
+            return hit[1]
+        if hit is not None:
+            del _page_cache[key]
+    return None
+
+
+def _page_cache_put(key, value) -> None:
+    with _page_cache_lock:
+        _page_cache[key] = (time.time(), value)
+        while len(_page_cache) > 64:
+            oldest = min(_page_cache, key=lambda kk: _page_cache[kk][0])
+            del _page_cache[oldest]
+
+
+def _page_cache_clear() -> None:
+    with _page_cache_lock:
+        _page_cache.clear()
+
 
 class ChairProof:
     """The per-request Chair proof. Delegates to `tools/web_console` so there is ONE implementation
     of the rule, not one per surface -- the same defect class as the allowlist's three literals."""
 
-    def __init__(self):
+    def __init__(self, **kw):
         from tools import web_console as wc
-        self._wc = wc.ChairProof(hosts=_hosts())
+        if "hosts" in kw:
+            self._wc = wc.ChairProof(**kw)
+        else:
+            self._wc = wc.ChairProof(hosts=_hosts(), **kw)
         self.token = self._wc.mint()
+        # The browser payload carries `access` (the Cf-Access-Jwt-Assertion the
+        # edge injected); the handler maps it onto the checks below. Held on the
+        # proof so tests construct one object and drive it.
+        self.access_token = ""
 
     @classmethod
     def from_env(cls):
@@ -100,6 +215,12 @@ class ChairProof:
 
     def host_ok(self, headers) -> bool:
         return self._wc.host_ok(headers)
+
+    def access_ok(self, headers) -> bool:
+        return self._wc.access_ok(headers)
+
+    def access_configured(self) -> bool:
+        return self._wc.access_configured()
 
     def needs_confirm(self, argv) -> bool:
         return self._wc.needs_confirm(argv)
@@ -156,8 +277,24 @@ def _home() -> str:
     return os.environ.get("HOLON_HOME", str(Path.home() / "holon"))
 
 
-def _json(argv):
-    """Run a read and parse JSON. Returns (payload, error_str)."""
+def _json(argv, ttl: float = 0.0):
+    """Run a read and parse JSON. Returns (payload, error_str).
+
+    `ttl` > 0 caches the parsed payload briefly (the ux projections): a tab
+    switch re-renders in milliseconds instead of re-spawning the CLI, and an
+    act clears the cache so the next render is truthful."""
+    key = ("json", tuple(str(a) for a in argv))
+    if ttl > 0:
+        hit = _page_cache_get(key)
+        if hit is not None:
+            return hit, None
+    payload, err = _json_run(list(argv))
+    if ttl > 0 and err is None:
+        _page_cache_put(key, payload)
+    return payload, err
+
+
+def _json_run(argv):
     code, out = _run(list(argv))
     text = out.strip()
     if not text:
@@ -166,6 +303,37 @@ def _json(argv):
         return json.loads(text), None
     except ValueError:
         return None, f"unreadable answer from `holon {' '.join(map(str, argv))}`: {text[:200]}"
+
+
+def _ux_json(verb_args, ttl: float = 5.0):
+    """One ux projection read (`ux pulse` / `ux inbox` / …), warm-cached."""
+    return _json(["ux", *verb_args], ttl=ttl)
+
+
+def _ux_act_run(verb: str, target: str = "", text: str = "", note: str = "",
+                confirm: bool = False, apply: bool = False) -> dict:
+    """Route one mutation through `holon ux act` (the audited router)."""
+    argv = ["ux", "act", verb]
+    if target:
+        argv.append(target)
+    if text:
+        argv.append(text)
+    if note:
+        argv += ["--note", note]
+    if confirm:
+        argv.append("--confirm")
+    if apply:
+        argv.append("--apply")
+    code, out = _write(argv)
+    try:
+        payload = json.loads(out) if out.strip() else {"ok": not code}
+    except ValueError:
+        payload = {"ok": not code, "note": out[-400:]}
+    if not isinstance(payload, dict):
+        payload = {"ok": not code, "result": payload}
+    if code and "error" not in payload:
+        payload["error"] = payload.get("note") or f"ux act {verb} refused (exit {code})"
+    return payload
 
 
 def _action_label(argv: list[str]) -> str:
@@ -244,102 +412,70 @@ def _home_path() -> Path:
 # ---------------------------------------------------------------------------
 
 def _page_overview(qs: str = ""):
-    """What needs me, what happened: status + queues + metrics + events + doctor strip."""
+    """What needs me, now: the reconciled `ux pulse` (one needs-you number every
+    surface agrees on), the cached doctor verdict (never a fresh 30s pass, never
+    `Doctor None errors`), and the recent activity strip. Five serial CLI reads
+    became one cached projection."""
     p = Program()
     kids: list[str] = []
-    status, err = _json(["status"])
-    if err:
-        return emit_error_program(err), p.actions
-    queues, _ = _json(["queues"])
-    metrics, _ = _json(["metrics"])
-    events, _ = _json(["events", "--limit", "12"])
-    doctor, _ = _json(["doctor"])
-    chair_q, _ = _json(["plan", "queue", "--approver", CHAIR])
-    if isinstance(chair_q, list) and chair_q:
-        rows = [{"title": short(q.get("title") or q.get("id") or "", 110),
-                 "approver": short(q.get("approver") or "", 40),
-                 "id": short(q.get("id") or "", 44)} for q in chair_q[:8] if isinstance(q, dict)]
-        kids.append(p.card([p.table([("Plan", "title"), ("Approver", "approver"), ("Id (open in Approvals)", "id")], rows)],
-                           title=f"Needs the Chair · {len(rows)} decision(s) waiting"))
-
-    def _cnt(d, *path):
-        cur = d
-        for k in path:
-            if not isinstance(cur, dict):
-                return None
-            cur = cur.get(k)
-        return cur
-
-    age = _heartbeat_age_s()
-    err_n = _cnt(doctor, "summary", "errors")
-    warn_n = _cnt(doctor, "summary", "warnings")
-    if not isinstance(doctor, dict):
+    pulse, err = _ux_json(["pulse"])
+    if err or not isinstance(pulse, dict):
+        pulse, err2 = _json(["status"])
+        if not isinstance(pulse, dict):
+            return emit_error_program(err or err2 or "the pulse read did not answer"), p.actions
+        ny = {"approvals_ready": pulse.get("awaiting_chair", 0),
+              "questions_pending": pulse.get("needs_input", 0),
+              "chair_messages_unacked": 0, "critical_alerts": 0,
+              "total": (pulse.get("awaiting_chair", 0) or 0) + (pulse.get("needs_input", 0) or 0)}
+        pulse = {"needs_you": ny, "doctor": {}, "notify": {}, "planes": {}}
+    ny = pulse.get("needs_you") or {}
+    total = ny.get("total")
+    tags = [p.tag(f"Needs you · {num(total)}", "danger" if isinstance(total, int) and total else "neutral"),
+            p.tag(f"Approvals · {num(ny.get('approvals_ready'))}", "warning" if ny.get("approvals_ready") else "neutral"),
+            p.tag(f"Questions · {num(ny.get('questions_pending'))}", "warning" if ny.get("questions_pending") else "neutral"),
+            p.tag(f"Messages · {num(ny.get('chair_messages_unacked'))}", "warning" if ny.get("chair_messages_unacked") else "neutral"),
+            p.tag(f"Critical · {num(ny.get('critical_alerts'))}", "danger" if ny.get("critical_alerts") else "neutral")]
+    doc = pulse.get("doctor") or {}
+    if isinstance(doc.get("errors"), int):
+        doc_tag = (f"Doctor {doc['errors']}e/{doc.get('warnings', 0)}w"
+                   + (" cached" if doc.get("cached") else ""))
+        tags.append(p.tag(doc_tag, "success" if doc["errors"] == 0 else "danger"))
+    notify = pulse.get("notify") or {}
+    if isinstance(notify.get("lag"), (int, float)):
+        tags.append(p.tag(f"Notify lag · {num(notify['lag'])}",
+                          "warning" if notify["lag"] else "neutral"))
+    tick = (pulse.get("planes") or {}).get("tick") or {}
+    if tick.get("completed_age_s") is not None:
+        tags.append(p.tag(f"Tick · {_ago(float(tick['completed_age_s']))} ago", "neutral"))
+    kids.append(p.card(tags, title="Status", subtitle="What needs you, now — the reconciled pulse"))
+    if isinstance(doc.get("errors"), int) and doc["errors"] > 0:
+        checks = ", ".join(str(c) for c in (doc.get("checks") or [])[:6])
         kids.append(p.card([p.callout(
-            "warning", "Doctor unread",
-            "The doctor read did not answer. Health findings are on the Operations page when the kernel answers.")],
-            title="Doctor"))
-    elif isinstance(err_n, int) and err_n > 0:
-        kids.append(p.card([p.callout(
-            "error", f"Doctor: {err_n} error(s)",
-            f"{warn_n if isinstance(warn_n, int) else '?'} warning(s). Findings and remedies are on the Operations page.")],
-            title="Doctor"))
-    awaiting = status.get('awaiting_chair', 0) if isinstance(status, dict) else '?'
-    needs_in = status.get('needs_input', 0) if isinstance(status, dict) else '?'
-    tags = [p.tag(f"Work awaiting a person · {needs_in}", "warning" if isinstance(needs_in, int) and needs_in else "neutral"),
-            p.tag(f"Approvals waiting · {awaiting}", "danger" if isinstance(awaiting, int) and awaiting else "neutral")]
-    if isinstance(err_n, int):
-        tags.append(p.tag(f"Doctor errors · {err_n}", "success" if err_n == 0 else "danger"))
-    kids.append(p.card(tags, title="Status", subtitle="What needs you, now"))
-
-    work = status.get("work") if isinstance(status, dict) else {}
-    ready = status.get("ready_stages") if isinstance(status, dict) else {}
-    rows = []
-    if isinstance(work, dict):
-        rows.append({"metric": "Open work", "value": num(work.get("open")),
-                     "detail": f"blocked {num(work.get('blocked'))} · waiting {num(work.get('waiting'))} · needs input {num(work.get('needs_input'))}"})
-    if isinstance(ready, dict) and ready:
-        top = sorted(ready.items(), key=lambda kv: -int(kv[1] or 0))[:6]
-        rows.append({"metric": "Ready stages", "value": num(sum(int(v or 0) for v in ready.values())),
-                     "detail": " · ".join(f"{k} {num(v)}" for k, v in top)})
-    pulse_kids = [p.table([("Metric", "metric"), ("Value", "value"), ("Detail", "detail")], rows)] if rows else []
-    if isinstance(ready, dict) and ready:
-        top = sorted(ready.items(), key=lambda kv: -int(kv[1] or 0))[:6]
-        pulse_kids.append(p.divider())
-        pulse_kids.append(p.text("Ready stages by stage", 120))
-        pulse_kids.append(p.hbar([f"{k} · {num(v)}" for k, v in top], [int(v or 0) for _, v in top], STAGE_READY))
-    kids.append(p.card(pulse_kids,
-                       title="Organization pulse", subtitle="Open work and ready stages, live"))
-
-    if isinstance(metrics, dict):
-        mrows = []
-        for key, row in metrics.items():
-            if not isinstance(row, dict) or ("value" not in row and "n" not in row):
-                continue
-            mrows.append({"metric": key, "value": num(row.get("value")),
-                          "n": num(row.get("n")), "counter": short(row.get("counter") or "", 40)})
-        if mrows:
-            kids.append(p.card([p.table([("Metric", "metric"), ("Value", "value"), ("n", "n"), ("Counter-metric", "counter")],
-                                        mrows[:24])], title="Feedback-loop metrics",
-                               subtitle="Every sensor the kernel publishes, with its counter-metric"))
-
+            "error", f"Doctor: {doc['errors']} error(s), {doc.get('warnings', '?')} warning(s)",
+            (f"Failing checks: {checks}. " if checks else "")
+            + "Findings and remedies are on the Operations page.")], title="Doctor"))
+    elif isinstance(doc.get("errors"), int):
+        kids.append(p.card([p.callout("success", "Doctor clean",
+                                      f"0 errors, {doc.get('warnings', 0)} warning(s)"
+                                      + (" (cached summary)" if doc.get("cached") else ".")
+                                      )], title="Doctor"))
+    chair_n = ny.get("approvals_chair")
+    if isinstance(chair_n, int) and chair_n:
+        kids.append(p.card([p.text(f"{chair_n} approval(s) are routed to the Chair by grade. "
+                                   "Decide them from the Inbox (the default landing) or Approvals.")],
+                           title="Chair approvals"))
+    kids.append(p.card([p.text("The Inbox tab is the decision queue: approvals, questions, chair "
+                               "messages, incidents, stagnation and merge audits, each with its "
+                               "working action. Departments and Evolution carry the trend views.")],
+                       title="Decide from the Inbox"))
+    events, _ = _json(["events", "--limit", "12"], ttl=5.0)
     if isinstance(events, list) and events:
         erows = [{"seq": num(e.get("seq")), "entity": short(e.get("entity") or "", 30),
                   "change": short(f"{e.get('from_status') or ''} -> {e.get('to_status') or ''}", 60),
-                  "note": short(e.get("note") or "", 220)} for e in events[:12]]
+                  "note": short(e.get("note") or "", 220)} for e in events[:12] if isinstance(e, dict)]
         kids.append(p.card([p.table([("Seq", "seq"), ("Entity", "entity"), ("Change", "change"), ("Note", "note")], erows)],
                            title="Recent activity", subtitle="Hash-chained kernel events, newest first"))
-    else:
-        kids.append(p.card([p.text("No recent events.")], title="Recent activity"))
-
-    if isinstance(queues, dict):
-        ch = queues.get("chokepoints") or {}
-        krows = [{"chokepoint": k, "waiting": num(v)} for k, v in ch.items() if v is not None]
-        if krows:
-            kids.append(p.card([p.hbar([f"{k} · {num(v)}" for k, v in ch.items()],
-                                       [int(v or 0) for v in ch.values()], "waiting")],
-                               title="Queues at the chokepoints", subtitle="Where work is waiting, by chokepoint (count in label)"))
     return p.render(kids), p.actions
-
 
 def _ago(seconds: float) -> str:
     if seconds < 60:
@@ -456,7 +592,8 @@ def _page_work(qs: str = ""):
             "status": short(r.get("status") or "", 30),
             "priority": num(r.get("priority")),
             "risk": short(r.get("risk") or "", 20),
-            "id": short(r.get("id") or "", 40)})
+            "id": short(r.get("id") or "", 40),
+            "dept": short(r.get("dept") or r.get("dept_id") or "", 30)})
     ordered = sorted(groups.items(), key=lambda kv: -len(kv[1]))
     blocked_n = sum(1 for g in groups.values() for r in g if r["status"] == "blocked")
     kids.append(p.card([p.tag(f"{len(rows)} row(s)", "info"),
@@ -465,7 +602,8 @@ def _page_work(qs: str = ""):
                        title="Work graph", subtitle="Grouped by stage — open a row's id here or on Trace"))
     kids.append(p.divider())
     for stage, grows in ordered:
-        kids.append(p.card([p.table([("Title", "title"), ("Status", "status"), ("Priority", "priority"), ("Risk", "risk")],
+        kids.append(p.card([p.table([("Title", "title"), ("Status", "status"), ("Priority", "priority"), ("Risk", "risk"),
+                                     ("Id (opens here)", "id")],
                                     grows[:8])], title=f"{stage} · {len(grows)}"))
     kids.append(p.card([p.text("Open any row's work id in the Trace page, or append ?id=<task id> here, to see its stages, runs and plan.")],
                        title="How to drill in", subtitle="Every row is a door — stages, runs, and the causal story sit behind it"))
@@ -606,9 +744,11 @@ def _page_runs(qs: str = ""):
     rows = [{"run": short(r.get("id") or "", 44), "kind": short(r.get("kind") or "", 20),
              "driver": short(r.get("driver") or "?", 16), "status": short(r.get("status") or "", 16),
              "duration": num(r.get("duration_s")), "tokens": num(r.get("tokens_in")),
-             "cause": short(r.get("failure_class") or r.get("why") or "", 60)} for r in runs if isinstance(r, dict)]
+             "cause": short(r.get("failure_class") or r.get("why") or "", 60),
+             "work": short(r.get("task_id") or "", 44)} for r in runs if isinstance(r, dict)]
     kids.append(p.card([p.table([("Run (open ?run=)", "run"), ("Kind", "kind"), ("Driver", "driver"),
-                                 ("Status", "status"), ("Duration s", "duration"), ("Tokens in", "tokens"), ("Cause", "cause")], rows)],
+                                 ("Status", "status"), ("Duration s", "duration"), ("Tokens in", "tokens"),
+                                 ("Cause", "cause"), ("Work", "work")], rows)],
                        title=f"Runs · {len(rows)}"))
     disp, _ = _json(["dispatches"])
     dlist = disp if isinstance(disp, list) else (disp.get("dispatches") if isinstance(disp, dict) else None)
@@ -648,9 +788,31 @@ def _run_drawer(rid: str):
 
 
 def _page_knowledge(qs: str = ""):
-    """Recall + memory + skills + playbooks + capabilities, each a card of rows."""
+    """Recall + memory + skills + playbooks + capabilities, each a card of rows.
+
+    A live search rides at the top: `?q=<query>` runs `memory search` (and the
+    joined recall family names the same query) so the page answers a question
+    instead of only listing what exists."""
     p = Program()
     kids: list[str] = []
+    q_args = parse_qs(qs)
+    query = (q_args.get("q") or [""])[0].strip()
+    if query and not query.startswith("-"):
+        kids.append(p.card([p.text(f"Search: {short(query, 120)}")], title="Knowledge search"))
+        mem, merr = _json(["memory", "search", query], ttl=5.0)
+        if isinstance(mem, list) and mem:
+            rows = [{"id": short(m.get("id") or "", 44),
+                     "kind": short(m.get("kind") or "", 20),
+                     "text": short(m.get("text") or m.get("body") or m.get("content") or "", 160)}
+                    for m in mem[:30] if isinstance(m, dict)]
+            kids.append(p.card([p.table([("Id", "id"), ("Kind", "kind"), ("Text", "text")], rows)],
+                               title=f"Memory hits · {len(mem)}"))
+        elif merr:
+            kids.append(p.card([p.callout("warning", "Memory search did not answer", short(merr, 300))],
+                               title="Memory hits"))
+        else:
+            kids.append(p.card([p.callout("info", "No memory hits", "Nothing in institutional memory matches that query.")],
+                               title="Memory hits"))
     skills, err = _json(["skill", "list"])
     if isinstance(skills, list) and skills:
         rows = [{"skill": short(s.get("name") or "", 50), "description": short(s.get("description") or "", 110)}
@@ -672,8 +834,11 @@ def _page_knowledge(qs: str = ""):
     if isinstance(caps, list) and caps:
         rows = [{"capability": short(c.get("name") or c.get("id") or "", 60)} for c in caps[:30] if isinstance(c, dict)]
         kids.append(p.card([p.table([("Capability", "capability")], rows)], title=f"Capabilities · {len(caps)}"))
-    kids.append(p.card([p.text("Ask the Console page for `recall <query>` to join memory, episodes, skills and playbooks in one answer.")],
-                       title="Joined recall", subtitle="One query across every knowledge surface"))
+    if not query:
+        kids.append(p.card([p.text("Search this page with ?q=<query> (e.g. /api/page/knowledge?q=deadline) "
+                                   "to run a live memory search. The Console page's `recall <query>` "
+                                   "joins memory, episodes, skills and playbooks in one answer.")],
+                           title="Joined recall", subtitle="One query across every knowledge surface"))
     return p.render(kids), p.actions
 
 
@@ -698,10 +863,12 @@ def _page_ops(qs: str = ""):
         kids.append(p.divider())
         rows = [{"schedule": short(s.get("id") or "", 40), "cron": short(s.get("cron") or "", 24),
                  "enabled": num(s.get("enabled")), "stage": short(s.get("stage") or "", 20),
-                 "missed": num(s.get("missed")), "streak": num(s.get("failure_streak"))}
+                 "missed": num(s.get("missed")), "streak": num(s.get("failure_streak")),
+                 "employee": short(s.get("employee_id") or s.get("employee") or "", 40)}
                 for s in scheds[:60] if isinstance(s, dict)]
         kids.append(p.card([p.table([("Schedule", "schedule"), ("Cron", "cron"), ("Enabled", "enabled"),
-                                     ("Stage", "stage"), ("Missed", "missed"), ("Fail streak", "streak")], rows)],
+                                     ("Stage", "stage"), ("Missed", "missed"), ("Fail streak", "streak"),
+                                     ("Employee", "employee")], rows)],
                            title=f"Schedules · {len(scheds)}"))
     doctor, _ = _json(["doctor"])
     findings = doctor.get("findings") if isinstance(doctor, dict) else None
@@ -740,14 +907,45 @@ def _summarise(payload) -> str:
 
 
 def _page_messages(qs: str = ""):
-    """The Chair's inbox: messages with thread ids; reply via drawer action."""
+    """The Chair's inbox: messages with thread ids, and working Reply/Ack.
+
+    Unacked rows addressed to the Chair carry their actions inline (reply asks
+    for text, ack is one click); the thread drawer repeats them per message."""
     p = Program()
-    msgs, err = _json(["msg", "inbox"])
+    msgs, err = _json(["msg", "inbox"], ttl=5.0)
     if err:
         return emit_error_program(err), p.actions
     if not isinstance(msgs, list):
         return emit_error_program("the inbox read answered " + type(msgs).__name__ + ", not a list"), p.actions
     kids: list[str] = []
+    args = parse_qs(qs)
+    tid = _id(args, "id")
+    if tid:
+        thread, _ = _json(["msg", "thread", tid])
+        items = thread if isinstance(thread, list) else (thread.get("messages") if isinstance(thread, dict) else None)
+        if isinstance(items, list):
+            trows = [{"from": short(m.get("sender") or "", 44), "kind": short(m.get("kind") or "", 16),
+                      "body": short(m.get("body") or "", 140), "id": short(m.get("id") or "", 44)}
+                     for m in items if isinstance(m, dict)]
+            kids.append(p.card([p.table([("From", "from"), ("Kind", "kind"), ("Body", "body"), ("Id", "id")], trows)],
+                               title=f"Thread {tid}"))
+            cards: list[str] = []
+            for m in items:
+                if not isinstance(m, dict) or m.get("acked_at"):
+                    continue
+                mid = str(m.get("id") or "")
+                if not mid:
+                    continue
+                lab = f"Reply {short(m.get('sender') or mid, 24)}"
+                cards.append(p.field_button(lab, ["msg", "reply", mid],
+                                            [{"name": "text", "label": "Reply text", "flag": "",
+                                              "kind": "string", "required": True, "at": 3, "positional": True}]))
+                cards.append(p.button(f"Ack {short(m.get('sender') or mid, 24)}", ["msg", "ack", mid]))
+            if cards:
+                kids.append(p.card(cards, title="Answer in this thread"))
+        else:
+            kids.append(p.card([p.callout("warning", "Thread unread", f"Thread {tid} did not answer with messages.")],
+                               title=f"Thread {tid}"))
     if not msgs:
         kids.append(p.card([p.callout("success", "Inbox empty", "Nothing is unacknowledged. New items land here first.")],
                            title="Messages · 0"))
@@ -759,21 +957,27 @@ def _page_messages(qs: str = ""):
                         p.tag(", ".join(sorted(kinds))[:40], "neutral")],
                        title="Inbox", subtitle="Open a thread with ?id=<thread id>"))
     rows = [{"from": short(m.get("sender") or "", 44), "kind": short(m.get("kind") or "", 16),
-             "body": short(m.get("body") or "", 120), "thread": short(m.get("thread_id") or m.get("id") or "", 44)}
+             "body": short(m.get("body") or "", 120), "thread": short(m.get("thread_id") or m.get("id") or "", 44),
+             "id": short(m.get("id") or "", 44)}
             for m in msgs[:40] if isinstance(m, dict)]
-    kids.append(p.card([p.table([("From", "from"), ("Kind", "kind"), ("Body", "body"), ("Thread (open ?id=)", "thread")], rows)],
+    kids.append(p.card([p.table([("From", "from"), ("Kind", "kind"), ("Body", "body"), ("Thread (open ?id=)", "thread"), ("Id", "id")], rows)],
                        title=f"Messages · {len(msgs)}"))
-    args = parse_qs(qs)
-    tid = _id(args, "id")
-    if tid:
-        thread, _ = _json(["msg", "thread", tid])
-        items = thread if isinstance(thread, list) else (thread.get("messages") if isinstance(thread, dict) else None)
-        if isinstance(items, list):
-            trows = [{"from": short(m.get("sender") or "", 44), "body": short(m.get("body") or "", 140)}
-                     for m in items if isinstance(m, dict)]
-            kids.append(p.card([p.table([("From", "from"), ("Body", "body")], trows)], title=f"Thread {tid}"))
+    cards = []
+    for m in msgs:
+        if not isinstance(m, dict) or m.get("acked_at"):
+            continue
+        mid = str(m.get("id") or "")
+        if not mid:
+            continue
+        who = short(m.get("sender") or mid, 24)
+        cards.append(p.field_button(f"Reply to {who}", ["msg", "reply", mid],
+                                    [{"name": "text", "label": "Reply text", "flag": "",
+                                      "kind": "string", "required": True, "at": 3, "positional": True}]))
+        cards.append(p.button(f"Ack {who}", ["msg", "ack", mid]))
+    if cards:
+        kids.append(p.card(cards, title="Reply / Ack",
+                           subtitle="Unacknowledged messages addressed to the Chair"))
     return p.render(kids), p.actions
-
 
 _GLOBAL_FLAGS = {"--home", "--token", "--json", "--compact", "--full",
                  "--mode", "--command-id", "--supersedes", "-h", "--help"}
@@ -1025,9 +1229,310 @@ def _page_trace(qs: str = ""):
     return p.render(kids), p.actions
 
 
+def _page_inbox(qs: str = ""):
+    """The default landing: the reconciled pulse strip over the six decision
+    queues (`holon ux pulse` + `holon ux inbox`) — approvals, questions, chair
+    messages, cause-grouped incidents, stagnation, merge audits — each item
+    carrying its working action (approve, answer, reply/ack, retry/cancel,
+    batch-triage preview). One cached projection pair, not five serial reads."""
+    p = Program()
+    kids: list[str] = []
+    pulse, _perr = _ux_json(["pulse"])
+    inbox, ierr = _ux_json(["inbox"])
+    if not isinstance(inbox, dict):
+        return emit_error_program(ierr or "the inbox read did not answer with the ux projection"), p.actions
+    groups = inbox.get("groups") or {}
+    totals = inbox.get("totals") or {}
+    if isinstance(pulse, dict):
+        ny = pulse.get("needs_you") or {}
+        tags = [p.tag(f"Needs you · {num(ny.get('total'))}", "danger" if ny.get("total") else "neutral"),
+                p.tag(f"Approvals · {num(ny.get('approvals_ready'))}", "warning" if ny.get("approvals_ready") else "neutral"),
+                p.tag(f"Questions · {num(ny.get('questions_pending'))}", "warning" if ny.get("questions_pending") else "neutral"),
+                p.tag(f"Messages · {num(ny.get('chair_messages_unacked'))}", "warning" if ny.get("chair_messages_unacked") else "neutral"),
+                p.tag(f"Critical · {num(ny.get('critical_alerts'))}", "danger" if ny.get("critical_alerts") else "neutral")]
+        doc = pulse.get("doctor") or {}
+        if isinstance(doc.get("errors"), int):
+            tags.append(p.tag(f"Doctor {doc['errors']}e/{doc.get('warnings', 0)}w",
+                              "success" if doc["errors"] == 0 else "danger"))
+        notify = pulse.get("notify") or {}
+        if isinstance(notify.get("lag"), (int, float)):
+            tags.append(p.tag(f"Notify lag · {num(notify['lag'])}", "warning" if notify["lag"] else "neutral"))
+        kids.append(p.card(tags, title="Needs you", subtitle="The reconciled pulse — one number, every queue named"))
+    else:
+        kids.append(p.card([p.callout("warning", "Pulse unread", "The inbox below is live; the pulse strip did not answer.")],
+                           title="Needs you"))
+
+    approvals = groups.get("approvals") or []
+    if approvals:
+        rows = [{"title": short(a.get("title") or a.get("id") or "", 90),
+                 "grade": short(a.get("grade") or "", 8), "risk": short(a.get("risk") or "", 14),
+                 "dept": short(a.get("dept") or "", 24), "age_h": num(a.get("age_h")),
+                 "id": short(a.get("id") or "", 44), "work": short(a.get("work_id") or "", 44)}
+                for a in approvals[:12] if isinstance(a, dict)]
+        kids.append(p.card([p.table([("Plan", "title"), ("Grade", "grade"), ("Risk", "risk"),
+                                     ("Dept", "dept"), ("Age h", "age_h"), ("Approve id", "id"), ("Work", "work")], rows)],
+                           title=f"Approvals · {totals.get('approvals', len(approvals))}"))
+        cards = []
+        for a in approvals[:12]:
+            if not isinstance(a, dict):
+                continue
+            aid = str(a.get("id") or "")
+            if not aid:
+                continue
+            lab = short(a.get("title") or aid, 40)
+            cards.append(p.field_button(f"Approve {lab}", ["plan", "approve", aid],
+                                        [{"name": "note", "label": "Note (optional)", "flag": "--note",
+                                          "kind": "string", "at": 3, "positional": False}]))
+            cards.append(p.field_button(f"Reject {lab}", ["plan", "reject", aid],
+                                        [{"name": "note", "label": "What must change", "flag": "--note",
+                                          "kind": "string", "required": True, "at": 3, "positional": False}],
+                                        confirm=True))
+        if cards:
+            kids.append(p.card(cards, title="Decide an approval"))
+    else:
+        kids.append(p.card([p.callout("success", "No approvals waiting", "Nothing sits at the approve stage.")],
+                           title="Approvals · 0"))
+
+    questions = groups.get("questions") or []
+    if questions:
+        rows = [{"title": short(q.get("title") or q.get("id") or "", 90),
+                 "dept": short(q.get("dept") or "", 24), "age_h": num(q.get("age_h")),
+                 "snippet": short(q.get("snippet") or q.get("blocked_reason") or "", 140),
+                 "id": short(q.get("id") or "", 44)}
+                for q in questions[:12] if isinstance(q, dict)]
+        kids.append(p.card([p.table([("Question", "title"), ("Dept", "dept"), ("Age h", "age_h"),
+                                     ("Blocked on", "snippet"), ("Work id", "id")], rows)],
+                           title=f"Questions · {totals.get('questions', len(questions))}"))
+        cards = []
+        for q in questions[:12]:
+            if not isinstance(q, dict):
+                continue
+            qid = str(q.get("id") or "")
+            if not qid:
+                continue
+            cards.append(p.field_button(f"Answer {short(q.get('title') or qid, 40)}",
+                                        ["task", "answer", qid],
+                                        [{"name": "text", "label": "Answer", "flag": "",
+                                          "kind": "string", "required": True, "at": 3, "positional": True}]))
+        if cards:
+            kids.append(p.card(cards, title="Answer a question"))
+    else:
+        kids.append(p.card([p.callout("success", "No questions waiting", "No work is needs_input.")],
+                           title="Questions · 0"))
+
+    messages = groups.get("messages") or []
+    if messages:
+        rows = [{"from": short(m.get("sender") or "", 36), "kind": short(m.get("kind") or "", 14),
+                 "snippet": short(m.get("snippet") or "", 140), "age_h": num(m.get("age_h")),
+                 "id": short(m.get("id") or "", 44)}
+                for m in messages[:20] if isinstance(m, dict)]
+        kids.append(p.card([p.table([("From", "from"), ("Kind", "kind"), ("Body", "snippet"),
+                                     ("Age h", "age_h"), ("Message id", "id")], rows)],
+                           title=f"Chair messages · {totals.get('messages', len(messages))}"))
+        cards = []
+        for m in messages[:20]:
+            if not isinstance(m, dict):
+                continue
+            mid = str(m.get("id") or "")
+            if not mid:
+                continue
+            who = short(m.get("sender") or mid, 24)
+            # The inbox projection already resolved each message kind to its
+            # verb (`resolve_verb`); honor it instead of restating the kinds.
+            if str(m.get("resolve_verb") or "") == "msg reply":
+                cards.append(p.field_button(f"Reply to {who}", ["msg", "reply", mid],
+                                            [{"name": "text", "label": "Reply text", "flag": "",
+                                              "kind": "string", "required": True, "at": 3, "positional": True}]))
+            else:
+                cards.append(p.button(f"Ack {who}", ["msg", "ack", mid]))
+        if cards:
+            kids.append(p.card(cards, title="Reply / Ack a chair message"))
+    else:
+        kids.append(p.card([p.callout("success", "No unacked chair messages", "The Chair inbox is acknowledged up to date.")],
+                           title="Chair messages · 0"))
+
+    incidents = groups.get("incidents") or []
+    if incidents:
+        rows = [{"cause": short(g.get("cause") or "", 60), "count": num(g.get("count")),
+                 "oldest_h": num(g.get("oldest_h")), "dept": short(g.get("dept") or "", 24),
+                 "sample": short(g.get("sample") or "", 110)}
+                for g in incidents[:15] if isinstance(g, dict)]
+        kids.append(p.card([p.table([("Cause", "cause"), ("Open", "count"), ("Oldest h", "oldest_h"),
+                                     ("Dept", "dept"), ("Sample", "sample")], rows)],
+                           title=f"Incidents by cause · {totals.get('incidents', sum(int(g.get('count') or 0) for g in incidents if isinstance(g, dict)))} open"))
+        cards = []
+        for g in incidents[:8]:
+            if not isinstance(g, dict):
+                continue
+            cause = str(g.get("cause") or "")
+            ids = [str(x) for x in (g.get("ids") or []) if x]
+            if not cause:
+                continue
+            cards.append(p.field_button(f"Show {short(cause, 36)}", ["task", "show", ids[0] if ids else cause],
+                                        [{"name": "note", "label": "Note (ignored, keeps the form honest)", "flag": "--note",
+                                          "kind": "string", "at": 4, "positional": False}]) if ids else
+                           p.text(f"{cause}: {g.get('count')} open", 120))
+            if ids:
+                cards.append(p.button(f"Retry {short(cause, 36)}", ["task", "retry", ids[0]]))
+                cards.append(p.button(f"Cancel {short(cause, 36)}", ["task", "cancel", ids[0],
+                                                                      "--note", "cancelled from inbox"],
+                                      confirm=True))
+            cards.append(p.field_button(f"Triage preview {short(cause, 28)}", ["ux", "triage", cause],
+                                        [{"name": "hours", "label": "Older than (hours)", "flag": "--older-than-hours",
+                                          "kind": "number", "at": 3, "positional": False}]))
+        if cards:
+            kids.append(p.card(cards, title="Incident causes — show / retry / cancel / triage preview"))
+    else:
+        kids.append(p.card([p.callout("success", "No open incidents", "No incident work is open.")],
+                           title="Incidents · 0"))
+
+    stagnation = groups.get("stagnation") or []
+    if stagnation:
+        rows = [{"dept": short(s.get("id") or s.get("cause") or "", 36),
+                 "streak": num(s.get("streak")), "escalated": num(bool(s.get("escalated")))}
+                for s in stagnation[:12] if isinstance(s, dict)]
+        kids.append(p.card([p.table([("Department", "dept"), ("Streak", "streak"), ("Escalated", "escalated")], rows)],
+                           title=f"Stagnation · {totals.get('stagnation', len(stagnation))}"))
+    else:
+        kids.append(p.card([p.callout("success", "No stagnation streaks", "No department is on an escalated stagnation streak.")],
+                           title="Stagnation · 0"))
+
+    audits = groups.get("merge_audits") or []
+    if audits:
+        rows = [{"id": short(a.get("id") or "", 44), "kind": short(a.get("kind") or "", 20),
+                 "title": short(a.get("title") or "", 90), "age_h": num(a.get("age_h"))}
+                for a in audits[:12] if isinstance(a, dict)]
+        kids.append(p.card([p.table([("Id", "id"), ("Kind", "kind"), ("Title", "title"), ("Age h", "age_h")], rows)],
+                           title=f"Merge audits · {totals.get('merge_audits', len(audits))}"))
+    else:
+        kids.append(p.card([p.callout("success", "No pending merge audits", "No graduation merge is awaiting review.")],
+                           title="Merge audits · 0"))
+    return p.render(kids), p.actions
+
+
+def _page_departments(qs: str = ""):
+    """Per-department outcome cards from `ux dept-scorecard`: 7d open/done/
+    failed, failure rate, tokens/cost with unpriced runs named honestly,
+    schedule/backoff health, objectives — plus the dept lens drill-down."""
+    p = Program()
+    kids: list[str] = []
+    args = parse_qs(qs)
+    slug = _slug(args)
+    argv = ["dept-scorecard"] + (["--dept", slug] if slug else [])
+    data, err = _ux_json(argv)
+    if err or not isinstance(data, dict):
+        return emit_error_program(err or "the dept scorecard did not answer"), p.actions
+    depts = data.get("departments") or []
+    if not depts:
+        kids.append(p.card([p.callout("info", "No departments", "The scorecard answered with no departments.")],
+                           title="Departments"))
+        return p.render(kids), p.actions
+    rows = []
+    for d in depts:
+        if not isinstance(d, dict):
+            continue
+        w = d.get("works") or {}
+        r = d.get("runs_7d") or {}
+        sch = d.get("schedules") or {}
+        obj = d.get("objectives") or {}
+        fr = d.get("failure_rate_7d")
+        cost = f"${float(r.get('cost') or 0):.2f}" if r.get("cost") else "unpriced"
+        if r.get("unpriced"):
+            cost += f" ({num(r.get('unpriced'))} runs unpriced)"
+        rows.append({
+            "department": short(d.get("name") or d.get("dept") or "", 44),
+            "slug": short(d.get("dept") or "", 30),
+            "status": short(d.get("status") or "", 16),
+            "open_7d": num(w.get("open")), "done_7d": num(w.get("done")), "failed_7d": num(w.get("failed")),
+            "fail_rate": (f"{fr:.0%}" if isinstance(fr, (int, float)) else "—"),
+            "runs_7d": num(r.get("total")),
+            "tokens": f"{num(r.get('tokens_in'))}/{num(r.get('tokens_out'))}",
+            "cost": cost,
+            "schedules": f"{num(sch.get('enabled'))}/{num(sch.get('total'))} on, {num(sch.get('backed_off'))} backed off",
+            "objectives": f"{num(obj.get('done'))}/{num(obj.get('total'))}",
+        })
+    kids.append(p.card([p.table([
+        ("Department", "department"), ("Slug", "slug"), ("Status", "status"),
+        ("Open 7d", "open_7d"), ("Done 7d", "done_7d"), ("Failed 7d", "failed_7d"),
+        ("Fail rate", "fail_rate"), ("Runs 7d", "runs_7d"), ("Tokens in/out", "tokens"),
+        ("Cost", "cost"), ("Schedules", "schedules"), ("Objectives", "objectives")], rows)],
+        title=f"Departments · {len(rows)} (last {data.get('window_days', 7)}d)",
+        subtitle="Unpriced runs are named, never read as free. Drill into Work with the department lens above."))
+    return p.render(kids), p.actions
+
+
+def _page_evolution(qs: str = ""):
+    """Autonomous ROI from `ux evolution`: auto-heals by check, probe gates,
+    efficiency verdicts, schedule backoffs, stagnation streaks, graduations."""
+    p = Program()
+    kids: list[str] = []
+    data, err = _ux_json(["evolution"])
+    if err or not isinstance(data, dict):
+        return emit_error_program(err or "the evolution read did not answer"), p.actions
+
+    def _rows(mapping, key_name="check"):
+        if not isinstance(mapping, dict):
+            return []
+        out = []
+        for k, v in sorted(mapping.items(), key=lambda kv: -int(kv[1] or 0) if str(kv[1] or "").replace(".", "").isdigit() else 0):
+            val = v if isinstance(v, dict) else {}
+            out.append({key_name: short(str(k), 60),
+                        "n": num(val.get("count", v)),
+                        "detail": short(val.get("detail") or val.get("cause") or val.get("verdict") or "", 110)})
+        return out
+
+    def _card(mapping, title, key_name="check"):
+        rows = _rows(mapping, key_name)
+        if rows:
+            kids.append(p.card([p.table([(title.split(" ·")[0], key_name), ("Count", "n"), ("Detail", "detail")], rows[:20])],
+                               title=title))
+        return bool(rows)
+
+    if not _card(data.get("auto_heals"), "Auto-heals by check · 7d"):
+        kids.append(p.card([p.callout("info", "No auto-heals in the window", "The doctor heal pass applied nothing in the last 7 days.")],
+                           title="Auto-heals by check · 7d"))
+    if not _card(data.get("probe_gates"), "Probe gates (breaker) · 7d", "gate"):
+        kids.append(p.card([p.callout("info", "No probe-gate activity", "No breaker gate probed, gated or retried in the window.")],
+                           title="Probe gates · 7d"))
+    eff = data.get("efficiency") or {}
+    if isinstance(eff, dict) and eff:
+        erows = []
+        for k, v in sorted(eff.items()):
+            val = v if isinstance(v, dict) else {}
+            erows.append({"item": short(str(k), 56),
+                          "value": short(val.get("verdict") or val.get("count") or v, 60),
+                          "detail": short(val.get("detail") or val.get("note") or "", 110)})
+        kids.append(p.card([p.table([("Efficiency", "item"), ("Verdict", "value"), ("Detail", "detail")], erows[:20])],
+                           title="Efficiency upgrades & verdicts · 7d"))
+    stag = data.get("stagnation") or {}
+    if isinstance(stag, dict) and stag:
+        srows = [{"dept": short(str(k), 44),
+                  "streak": num(v.get("streak") if isinstance(v, dict) else v),
+                  "detail": short((v.get("detail") or "") if isinstance(v, dict) else "", 110)}
+                 for k, v in sorted(stag.items())]
+        kids.append(p.card([p.table([("Department", "dept"), ("Streak", "streak"), ("Detail", "detail")], srows[:20])],
+                           title="Stagnation streaks · 7d"))
+    grads = data.get("merge_audit_graduations") or {}
+    if isinstance(grads, dict) and grads:
+        grows = [{"kind": short(str(k), 56),
+                  "n": num(v.get("count", v) if isinstance(v, dict) else v),
+                  "detail": short((v.get("detail") or "") if isinstance(v, dict) else "", 110)}
+                 for k, v in sorted(grads.items())]
+        kids.append(p.card([p.table([("Graduation", "kind"), ("Count", "n"), ("Detail", "detail")], grows[:20])],
+                           title="Graduations · 7d"))
+    if kids:
+        kids.insert(0, p.card([p.tag(f"Window · {num(data.get('window_days'))}d", "info")],
+                              title="Evolution", subtitle="Autonomous ROI — heals, gates, efficiency, graduations"))
+    else:
+        kids.append(p.card([p.callout("info", "No evolution activity", "Nothing autonomous fired in the window.")],
+                           title="Evolution · 7d"))
+    return p.render(kids), p.actions
+
+
 def _default_pages() -> dict:
-    return {"overview": _page_overview, "approvals": _page_approvals, "work": _page_work, "org": _page_org,
-            "runs": _page_runs, "knowledge": _page_knowledge, "ops": _page_ops,
+    return {"inbox": _page_inbox, "overview": _page_overview, "approvals": _page_approvals, "work": _page_work,
+            "org": _page_org, "runs": _page_runs, "departments": _page_departments,
+            "evolution": _page_evolution, "knowledge": _page_knowledge, "ops": _page_ops,
             "messages": _page_messages, "console": _page_console,
             "settings": _page_settings, "trace": _page_trace}
 
@@ -1348,15 +1853,29 @@ main .openui-horizontal-bar-chart-bar-rect{fill:var(--accent2)!important}
 <script>
 const $=(s)=>document.querySelector(s);
 let TOKEN=null, ACTTOK=null, EPOCH=0, RENDER_ROOT=null, LAST_QS='';
-const PAGES=[['overview','Overview'],['approvals','Approvals'],['work','Work'],['org','Organization'],['runs','Runs'],['knowledge','Knowledge'],['ops','Operations'],['messages','Messages'],['console','Console'],['settings','Settings'],['trace','Trace']];
+const PAGES=[['inbox','Inbox'],['overview','Overview'],['approvals','Approvals'],['work','Work'],['org','Organization'],['runs','Runs'],['departments','Departments'],['evolution','Evolution'],['knowledge','Knowledge'],['ops','Operations'],['messages','Messages'],['console','Console'],['settings','Settings'],['trace','Trace']];
 const params=new URLSearchParams(location.search);
 let DEPT=params.get('dept')||'';
-const deepLinkPage=params.has('cmd')?'console':(params.has('run')?'runs':(params.has('emp')?'org':'overview'));
-let PAGE=deepLinkPage;
+const _dId=params.get('id')||'';
+const _idRx=/^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+let PAGE=(function(){
+  if(params.has('cmd'))return 'console';
+  if(params.has('emp'))return 'org';
+  if(params.has('run'))return 'runs';
+  if(_dId&&_idRx.test(_dId)){
+    if(_dId.startsWith('plan_'))return 'approvals';
+    if(_dId.startsWith('msg_')||_dId.startsWith('thr'))return 'messages';
+    if(_dId.startsWith('run'))return 'runs';
+    if(_dId.startsWith('emp'))return 'org';
+    return 'work';
+  }
+  if(params.has('dept'))return 'work';
+  return 'inbox';
+})();
 function toast(m){const e=$('#toast');e.textContent=m;e.style.opacity=1;setTimeout(()=>e.style.opacity=0,2600);}
 function setLoading(on){const b=$('#loadingbar');if(b)b.classList.toggle('on',!!on);}
 async function session(){const r=await fetch('/api/session');const j=await r.json();TOKEN=j.token;}
-function tabs(){const t=$('#tabs');t.innerHTML='';for(const[k,label]of PAGES){const b=document.createElement('button');b.textContent=label;b.setAttribute('aria-selected',String(k===PAGE));b.onclick=()=>{PAGE=k;render();};t.append(b);}}
+function tabs(){const t=$('#tabs');t.innerHTML='';for(const[k,label]of PAGES){const b=document.createElement('button');b.textContent=label;b.setAttribute('aria-selected',String(k===PAGE));b.onclick=()=>{PAGE=k;const u=new URL(location);u.searchParams.set('page',k);history.replaceState(null,'',u);render();};t.append(b);}}
 async function render(opts){
   const myEpoch=++EPOCH;
   setLoading(true);
@@ -1375,6 +1894,7 @@ async function render(opts){
   else if(PAGE==='org'&&params.has('emp'))qs.set('emp',params.get('emp'));
   else if(PAGE==='runs'&&params.has('run'))qs.set('run',params.get('run'));
   else if(['approvals','work','messages','trace'].includes(PAGE)&&params.has('id'))qs.set('id',params.get('id'));
+  else if(PAGE==='knowledge'&&params.has('q'))qs.set('q',params.get('q'));
   LAST_QS=qs.toString();
   const url='/api/page/'+PAGE+(LAST_QS?('?'+LAST_QS):'');
   let j;
@@ -1433,6 +1953,21 @@ async function render(opts){
     if(myEpoch===EPOCH)setLoading(false);
   }
 }
+/* Clickable ids: a bare id cell navigates to its drawer (the server also
+   names the deep-link in the column header). Delegated at #main. */
+const _ID_RX=/^(tsk_|plan_|emp_|run_|msg_|dsp_|sch_|wrk_)[A-Za-z0-9_-]+$/;
+$('#main').addEventListener('click',e=>{
+  const t=e.target; if(!t||!t.textContent)return;
+  const txt=t.textContent.trim(); if(!_ID_RX.test(txt))return;
+  let p=null;
+  if(txt.startsWith('plan_'))p='approvals?id='+encodeURIComponent(txt);
+  else if(txt.startsWith('msg_'))p='messages?id='+encodeURIComponent(txt);
+  else if(txt.startsWith('run'))p='runs?run='+encodeURIComponent(txt);
+  else if(txt.startsWith('emp'))p='org?emp='+encodeURIComponent(txt);
+  else p='work?id='+encodeURIComponent(txt);
+  history.replaceState(null,'',location.pathname+'?'+p);
+  PAGE=p.split('?')[0]; params.set('id',txt); render();
+});
 $('#refreshbtn')?.addEventListener('click',()=>render({force:true}));
 $('#deptsel').addEventListener('change',e=>{DEPT=e.target.value;const u=new URL(location);DEPT?u.searchParams.set('dept',DEPT):u.searchParams.delete('dept');history.replaceState(null,'',u);render();});
 (async()=>{await session();
@@ -1499,8 +2034,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             return self._json(404, {"error": "no such asset"})
         if path == "/api/session":
-            if not srv.proof.host_ok({"Host": self.headers.get("Host")}):
-                return self._json(403, {"error": "loopback only"})
+            if not srv.proof.host_ok(self.headers):
+                return self._json(403, {"error": "loopback or verified Cloudflare Access only"})
             return self._json(200, {"token": srv.proof.token})
         if path.startswith("/api/page/"):
             name = path[len("/api/page/"):]
@@ -1510,13 +2045,25 @@ class Handler(BaseHTTPRequestHandler):
             if fn is None:
                 return self._json(404, {"error": f"no such page: {name}"})
             qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+            # Namespaced tokens: this render's specs persist under a render id
+            # so a POST resolves without rebuilding the page (the drawer bug).
+            # The browser payload drops argv entirely; the store holds it.
+            _ACTION_SEQ[0] += 1
+            Program.set_namespace(f"r{_ACTION_SEQ[0]}")
             try:
                 program, actions = fn(qs)
             except Exception as exc:  # a builder fault renders its error, never a stack page
                 program, actions = emit_error_program(f"{type(exc).__name__}: {exc}"), {}
-            payload = {"program": program, "actions": actions,
+            finally:
+                Program.set_namespace("")
+            _action_store_put(srv.proof.token, actions)
+            payload = {"program": program,
+                       "actions": {k: {"label": v.get("label"),
+                                       "confirm": bool(v.get("confirm")),
+                                       "fields": v.get("fields") or []}
+                                   for k, v in actions.items()},
                        "page": name, "as_of": time.strftime("%H:%M:%S")}
-            if name == "overview":
+            if name in ("overview", "inbox"):
                 payload["strip"] = _strip_line()
             return self._json(200, payload)
         if path.startswith("/api/"):
@@ -1540,6 +2087,12 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
+        try:
+            return self._do_POST()
+        except Exception as exc:  # a handler fault is an answer, never a dropped socket
+            return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _do_POST(self) -> None:
         srv = self.server
         if self.path != "/api/act":
             return self._json(404, {"error": "not found"})
@@ -1562,29 +2115,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, handler(argv))
         page_name = str(payload.get("page") or "")
         page_qs = str(payload.get("qs") or "")
-        # Resolve the action by REBUILDING the exact page the operator saw:
-        # argv comes from the server's own builder, never from the browser.
-        # Plain buttons deliver only their label; fielded buttons deliver
-        # their Form name (the token) plus formState. Both resolve here.
-        fn = PAGES.get(page_name)
-        if fn is None:
-            return self._json(400, {"error": "act needs a known page"})
-        try:
-            _program, actions = fn(page_qs)
-        except Exception:
-            return self._json(500, {"error": "could not resolve that action"})
+        # Resolve from the server-side store FIRST: the render that issued the
+        # token persisted its spec, so a drawer action (`?id=`/`?emp=`) runs
+        # the exact mutation it was drawn for — no rebuild, no re-read, no 404.
+        # The legacy rebuild survives only for direct API clients that never
+        # rendered (tests posting a label against a fresh server).
+        _stored_token = str(payload.get("token") or payload.get("formName") or "")
+        spec = _action_store_get(srv.proof.token, _stored_token) if _stored_token else None
+        actions: dict = {}
+        if spec is None:
+            fn = PAGES.get(page_name)
+            if fn is None:
+                return self._json(400, {"error": "act needs a known page"})
+            try:
+                _program, actions = fn(page_qs)
+            except Exception:
+                return self._json(500, {"error": "could not resolve that action"})
         token = str(payload.get("token") or "")
         form_name = str(payload.get("formName") or "")
         label = str(payload.get("label") or "")
-        spec = actions.get(form_name) if form_name else None
+        if spec is None:
+            spec = actions.get(form_name) if form_name else None
         if spec is None and token:
             spec = actions.get(token)
         if spec is None and label:
-            matches = [s for s in actions.values() if s.get("label") == label]
+            matches = [s2 for s2 in actions.values() if s2.get("label") == label]
             if len(matches) == 1 and not matches[0].get("fields"):
                 spec = matches[0]
         if spec is None:
-            return self._json(404, {"error": "that action is unknown or expired; the page re-rendered"})
+            return self._json(404, {"error": "unknown or expired action; the page re-rendered"})
         argv = list(spec.get("argv") or [])
         # Generic Console commands are catalogue-declared and may mutate.
         # Curated verbs keep their explicit handlers; a generic command with
@@ -1650,7 +2209,64 @@ class Handler(BaseHTTPRequestHandler):
                     return json.loads(out) if out.strip() else {"ok": not code}
                 except ValueError:
                     return {"ok": not code, "note": out[-400:]}
+        # Route through the audited ux router where a verb exists; the
+        # surface's confirm gate above already enforced the destructive set,
+        # and the router re-checks it (`task-cancel`/`plan-reject`/`triage`).
+        # ux verbs route even without fielded inputs (a plain Ack button is
+        # still `ux act msg-ack`), so the router sees what the surface meant.
+        _ux_verb = _UX_VERBS.get(" ".join(str(a) for a in argv[:2]))
+        if _ux_verb:
+            _vals = payload.get("fields")
+            if _vals is None:
+                _vals = (payload.get("formState") or {}).get(form_name) or {}
+            def _field_val(*names):
+                # Posted keys are `<slot>` (= f_<token>_<name>) or the plain
+                # field name; accept either, slot first (exact), then suffix.
+                if not isinstance(_vals, dict):
+                    return ""
+                for _n in names:
+                    keys = [k for k in _vals if k == _n or (isinstance(k, str) and k.endswith("_" + _n))]
+                    for _k in keys:
+                        _v = _vals.get(_k)
+                        if isinstance(_v, dict):
+                            _v = _v.get("value")
+                        if _v not in (None, ""):
+                            return str(_v)
+                return ""
+            _pair = " ".join(str(a) for a in argv[:2])
+            _target = str(argv[2]) if len(argv) > 2 else ""
+            _bare = [str(a) for a in argv[3:]]
+            _text = _note = ""
+            _apply = False
+            _field_val_ = lambda *names: _field_val(*names) if isinstance(_vals, dict) else ""
+            if _pair == "task answer":
+                _text = _field_val_("text", "answer") or (_bare[0] if _bare else "")
+            elif _pair == "msg reply":
+                _text = _field_val_("text", "body") or (_bare[0] if _bare else "")
+            elif _pair == "plan approve":
+                _note = _field_val_("note")
+            elif _pair == "plan reject":
+                _note = _field_val_("note") or (_bare[0] if _bare else "")
+            elif _pair == "task cancel":
+                _note = _field_val_("note") or "cancelled from the web command center"
+            elif _pair == "ux triage":
+                _apply = bool(payload.get("confirm") and payload.get("apply"))
+            elif _pair == "msg ack":
+                pass
+            elif _pair == "task retry" or _pair == "task replan":
+                pass
+            elif _pair == "schedule enable" or _pair == "schedule disable":
+                _note = _field_val_("note")
+            # A plain (fielded-less) button with no parseable tail keeps its argv target only.
+            _result = _ux_act_run(_ux_verb, _target, _text, note=_note,
+                                  confirm=bool(payload.get("confirm")), apply=_apply)
+            if _result.get("error") and "applied" not in _result:
+                return self._json(409 if "confirm" in str(_result.get("error")) else 400,
+                                  {"error": str(_result["error"])})
+            _page_cache_clear()
+            return self._json(200, _result)
         result = handler(argv)
+        _page_cache_clear()
         return self._json(200, result)
 
     def log_message(self, fmt, *args) -> None:  # noqa: A003

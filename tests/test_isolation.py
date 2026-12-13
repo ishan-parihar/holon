@@ -773,6 +773,56 @@ class Setup(KernelCase):
                              "reach() must grant the loader's runpath dirs; a guard that copies "
                              "the parser inline passes here while the real reach grants nothing")
 
+    def test_a_declared_read_tree_is_never_denied_by_the_sweep(self):
+        """UX Wave 2 (T3): `capabilities/kb` kept regressing to `---` access
+        ACLs for the agent user across `isolation apply` sweeps — `doctor`
+        reported `isolation.reach` errors for a tree the operator had
+        declared in `[isolation] reads`. The mechanism: the deny sweep
+        fences every sibling the reach does not name, and `kb`'s PARENT
+        (the pooled `capabilities/` tree) is swept, so a plan that denies
+        the parent AFTER granting the child leaves `---` on the child
+        (the last setfacl wins). The declaration must keep the whole
+        subtree out of the sweep: every path the plan grants `rX` (or any
+        mode) must not also carry a `---` deny to the agent anywhere in
+        the plan's command order — the final applied mode decides. This
+        guard drives the plan derivation, not the live ACLs."""
+        from holon.execution import isolation as iso
+        kb_tree = self.home.root / "capabilities" / "kb"
+        kb_tree.mkdir(parents=True, exist_ok=True)
+        (kb_tree / "decisions").mkdir(exist_ok=True)
+        me = getpass.getuser()
+        self.home.config_file.write_text(
+            self.pipeline + f'\n[isolation]\nagent_user = "{me}"\n'
+            f'reads = ["{kb_tree}"]\n')
+        self.k.close()
+        self.k = Kernel(self.home)
+        plan = iso.setup_plan(self.k)
+        agent = plan.get("agent_user") or me
+        # Final applied mode per path, in command order (last write wins).
+        final: dict[str, str] = {}
+        for cmd in plan.get("acl") or []:
+            if cmd[0] != "setfacl" or "-m" not in cmd:
+                continue
+            spec = cmd[cmd.index("-m") + 1]
+            if not spec.startswith(f"u:{agent}:"):
+                continue
+            mode = spec.rsplit(":", 1)[-1]
+            for raw in cmd[cmd.index("-m") + 2:]:
+                final[str(Path(raw))] = mode
+        kb = str(kb_tree)
+        mode = final.get(kb)
+        self.assertIsNotNone(mode, "the plan must grant the declared read tree")
+        self.assertNotEqual(mode, "---",
+                            f"the deny sweep left `---` on {kb} after the grant: "
+                            "the last setfacl wins, so the declared read is fenced")
+        self.assertIn("r", mode, f"a declared read tree must stay readable, got {mode}")
+        # and nothing UNDER the tree may be denied either (recursive grant
+        # followed by a sweep deny on a child is the same regression)
+        denied_under = [p for p, m in final.items()
+                        if m == "---" and (p == kb or p.startswith(kb + "/"))]
+        self.assertEqual(denied_under, [],
+                         f"paths under the declared read tree end denied: {denied_under}")
+
     def test_the_plan_keeps_the_deny_sweep_off_walked_chain_dirs(self):
         """Measured live 2026-10-30: the harness died at exit 127 (libonnxruntime.so.1) with the
         library directory fully granted, because the deny sweep left `user:<agent>:---` on the
