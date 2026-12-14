@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""The per-request Chair proof for a loopback surface (W-0), plus the fail-closed
-Cloudflare Access gate for the tunneled hostname (UX Wave 2).
+"""The per-request Chair proof for a loopback surface (W-0), the fail-closed
+Cloudflare Access gate for the tunneled hostname (UX Wave 2), and the app-native
+JWT lockscreen (UX Wave 3, P0): HS256 session cookies, a 0600 credential store,
+and proxy-aware rate limiting in front of every route.
 
 WHY THIS EXISTS, AND WHAT IT IS NOT. `Auth.principal()` in `holon/execution/security.py` hashes one
 key and gives every chair-kind command `return True`; the Chair key is a 0600 file the running user
@@ -61,7 +63,9 @@ import time
 import urllib.request
 
 __all__ = ["ChairProof", "TOKEN_HEADER", "DESTRUCTIVE", "needs_confirm", "holds",
-           "host_name", "is_loopback_host", "verify_access_jwt"]
+           "host_name", "is_loopback_host", "verify_access_jwt",
+           "WebAuth", "WebAuthNotConfigured", "verify_hs256_jwt", "issue_hs256_jwt",
+           "RateLimiter", "client_ip", "SECURITY_HEADERS", "COOKIE_NAME"]
 
 # The header a request carries the session token in. Lower-cased because `http.server` hands
 # headers to a handler as a `Message`, whose lookup is case-insensitive but whose storage is not.
@@ -90,6 +94,11 @@ _ENV_KEYS = {
     "access_aud": "HOLON_WEB_ACCESS_AUD",
     "allowed_emails": "HOLON_WEB_ALLOWED_EMAILS",
     "access_jwks_url": "HOLON_WEB_ACCESS_JWKS_URL",
+    "lockscreen_mode": "HOLON_WEB_LOCKSCREEN_MODE",
+    "login_rate_limit": "HOLON_WEB_LOGIN_RATE_LIMIT",
+    "login_rate_window_s": "HOLON_WEB_LOGIN_RATE_WINDOW_S",
+    "api_rate_limit_per_min": "HOLON_WEB_API_RATE_LIMIT_PER_MIN",
+    "jwt_ttl_s": "HOLON_WEB_JWT_TTL_S",
 }
 
 # The DER DigestInfo prefix for SHA-256 inside a PKCS#1 v1.5 signature block.
@@ -404,3 +413,291 @@ class ChairProof:
 
     def needs_confirm(self, argv) -> bool:
         return needs_confirm(argv)
+
+
+# --- App-native JWT lockscreen (UX Wave 3, P0) ---------------------------------------------
+#
+# MEASURED 2026-12-14: `https://holon.ishanparihar.com/` returned the full 16 KB
+# dashboard shell (tab structure, bundle reference) and `/assets/*` returned the
+# 3.2 MB OpenUI bundle — all unauthenticated — because Cloudflare Access was never
+# configured and the shell/assets paths never consulted `ChairProof` at all. The
+# Access gate (guard 4) protected the API but not the shell. This layer closes the
+# shell: every route (GET /, assets, /api/*, POST /api/*) sits behind an HS256 JWT
+# session cookie issued by a password login, with the session token as CSRF on
+# mutations. Cloudflare Access, when configured AND valid, is an ADDITIVE second
+# factor, never a replacement.
+
+COOKIE_NAME = "holon_session"
+SECURITY_HEADERS = (
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
+)
+
+
+class WebAuthNotConfigured(RuntimeError):
+    """No credential store (or no password set) — fail closed, never open."""
+
+
+def _home_dir() -> str:
+    return os.environ.get("HOLON_HOME") or os.path.join(os.path.expanduser("~"), "holon")
+
+
+def web_auth_path(home: str | None = None) -> str:
+    """`$HOLON_HOME/web_auth.json` — outside git (the instance home is not the
+    repo), 0600, holding the JWT secret and the password salt/hash."""
+    return str((home or _home_dir())) if not str(home or _home_dir()).endswith("web_auth.json") \
+        else str(home or _home_dir())
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _b64d(segment: str) -> bytes:
+    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+def issue_hs256_jwt(secret: bytes, subject: str, ttl_s: int, *, now_s: float | None = None,
+                    jti: str | None = None) -> str:
+    now_s = time.time() if now_s is None else now_s
+    head = _b64e(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = _b64e(json.dumps({"sub": subject, "iat": int(now_s), "exp": int(now_s) + int(ttl_s),
+                              "jti": jti or secrets.token_urlsafe(16)},
+                             separators=(",", ":")).encode())
+    signing = f"{head}.{body}".encode()
+    import hashlib as _hl, hmac as _hm
+    sig = _hm.new(secret, signing, _hl.sha256).digest()
+    return f"{head}.{body}.{_b64e(sig)}"
+
+
+def verify_hs256_jwt(token: str, secret: bytes, *, now_s: float | None = None) -> dict | None:
+    """Verify an HS256 JWT. Fails closed: alg must be HS256 (alg=none rejected),
+    signature constant-time, exp in the future, sub present."""
+    import hashlib as _hl, hmac as _hm
+    try:
+        head_b64, body_b64, sig_b64 = str(token or "").split(".")
+        header = json.loads(_b64d(head_b64))
+        claims = json.loads(_b64d(body_b64))
+        signature = _b64d(sig_b64)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        return None
+    if header.get("alg") != "HS256":
+        return None
+    signing = f"{head_b64}.{body_b64}".encode()
+    expected = _hm.new(secret, signing, _hl.sha256).digest()
+    if not _hm.compare_digest(expected, signature):
+        return None
+    now_s = time.time() if now_s is None else now_s
+    try:
+        if float(claims.get("exp") or 0) <= now_s or not claims.get("sub"):
+            return None
+        if claims.get("nbf") is not None and float(claims["nbf"]) > now_s:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return claims
+
+
+def _pbkdf2(password: str, salt: bytes, iterations: int) -> bytes:
+    import hashlib as _hl
+    return _hl.pbkdf2_hmac("sha256", password.encode(), salt, iterations, dklen=32)
+
+
+def _load_auth_store(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_auth_store(path: str, data: dict) -> None:
+    """Atomic write, 0600 — the store holds the JWT secret; a torn write must
+    never leave a half-credential file the server then reads as configured."""
+    import tempfile as _tf
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = _tf.mkstemp(dir=d, prefix=".web_auth.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class WebAuth:
+    """The lockscreen credential store + JWT issuer/verifier.
+
+    The store (`$HOLON_HOME/web_auth.json`, 0600) holds a random JWT secret and a
+    PBKDF2-HMAC-SHA256 password verifier (600k iterations, 16-byte salt). Missing
+    store or missing password raises `WebAuthNotConfigured` — the gate fails
+    closed (503) rather than serving the shell open. `set_password` rotates both
+    the verifier and the JWT secret (every outstanding cookie dies with it).
+    """
+
+    def __init__(self, path: str | None = None, *, ttl_s: int = 8 * 3600):
+        self.path = path or os.path.join(_home_dir(), "web_auth.json")
+        self.ttl_s = int(ttl_s)
+        self._revoked: set = set()
+        self._store = _load_auth_store(self.path)
+
+    def reload(self) -> None:
+        self._store = _load_auth_store(self.path)
+
+    def configured(self) -> bool:
+        return bool(self._store.get("jwt_secret") and self._store.get("password"))
+
+    def _secret(self) -> bytes:
+        raw = str(self._store.get("jwt_secret") or "")
+        if not raw:
+            raise WebAuthNotConfigured("no JWT secret in the web auth store; run `holon web set-password`")
+        return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+
+    def set_password(self, password: str) -> None:
+        password = str(password or "")
+        if len(password) < 8:
+            raise ValueError("password must be at least 8 characters")
+        salt = secrets.token_bytes(16)
+        iterations = 600_000
+        data = {
+            "jwt_secret": _b64e(secrets.token_bytes(32)),
+            "password": {
+                "algo": "pbkdf2_hmac_sha256",
+                "iterations": iterations,
+                "salt": _b64e(salt),
+                "hash": _b64e(_pbkdf2(password, salt, iterations)),
+            },
+            "created_at": int(time.time()),
+            "rotated_at": int(time.time()),
+        }
+        _save_auth_store(self.path, data)
+        self._store = data
+
+    def rotate_secret(self) -> None:
+        self.reload()
+        if not self.configured():
+            raise WebAuthNotConfigured("no web auth store to rotate; run `holon web set-password` first")
+        self._store["jwt_secret"] = _b64e(secrets.token_bytes(32))
+        self._store["rotated_at"] = int(time.time())
+        _save_auth_store(self.path, self._store)
+
+    def check_password(self, password: str) -> bool:
+        rec = self._store.get("password") or {}
+        if not rec.get("hash"):
+            raise WebAuthNotConfigured("no password set; run `holon web set-password`")
+        try:
+            salt = _b64d(str(rec["salt"]))
+            expected = _b64d(str(rec["hash"]))
+            iterations = int(rec.get("iterations") or 600_000)
+        except Exception:
+            return False
+        import hmac as _hm
+        return _hm.compare_digest(_pbkdf2(str(password or ""), salt, iterations), expected)
+
+    def issue(self, subject: str = "chair") -> str:
+        return issue_hs256_jwt(self._secret(), subject, self.ttl_s)
+
+    def verify(self, token: str) -> dict | None:
+        if not token or not self.configured():
+            return None
+        claims = verify_hs256_jwt(token, self._secret())
+        if claims is None or claims.get("jti") in self._revoked:
+            return None
+        return claims
+
+    def revoke(self, token: str) -> None:
+        try:
+            body = json.loads(_b64d(str(token).split(".")[1]))
+            if body.get("jti"):
+                self._revoked.add(str(body["jti"]))
+        except Exception:
+            pass
+
+
+def client_ip(headers, peer: str | None) -> str:
+    """The client IP for rate-limiting keys. Forwarded headers are trusted ONLY
+    when the direct TCP peer is loopback (the cloudflared tunnel dials
+    localhost); a direct non-loopback client can send any `CF-Connecting-IP`
+    it likes, and believing it would let it hop limit buckets at will."""
+    peer = str(peer or "")
+    if peer in ("127.0.0.1", "::1", "localhost"):
+        try:
+            cfi = headers.get("CF-Connecting-IP") if headers else None
+        except Exception:
+            cfi = None
+        if cfi:
+            return str(cfi).strip()
+        try:
+            xff = headers.get("X-Forwarded-For") if headers else None
+        except Exception:
+            xff = None
+        if xff:
+            return str(xff).split(",", 1)[0].strip()
+    return peer or "unknown"
+
+
+class RateLimiter:
+    """In-memory sliding-window limiter: login failures and general API load.
+
+    `login_failed(ip)` records a failure; after `login_max` failures inside
+    `login_window_s` the IP is locked out until the window slides past the
+    oldest failure (`retry_after`). `api_ok(ip)` enforces the per-minute cap.
+    Bounded maps: expired buckets are pruned on write.
+    """
+
+    def __init__(self, login_max: int = 5, login_window_s: float = 300.0,
+                 api_per_min: int = 180):
+        self.login_max = max(1, int(login_max))
+        self.login_window_s = float(login_window_s)
+        self.api_per_min = max(0, int(api_per_min))
+        self._logins: dict = {}
+        self._api: dict = {}
+
+    def _prune(self, bucket: dict, key: str, window: float, now: float) -> None:
+        hits = [t for t in bucket.get(key, []) if now - t < window]
+        if hits:
+            bucket[key] = hits
+        else:
+            bucket.pop(key, None)
+
+    def login_retry_after(self, ip: str, now: float | None = None) -> float:
+        now = time.time() if now is None else now
+        self._prune(self._logins, ip, self.login_window_s, now)
+        hits = self._logins.get(ip) or []
+        if len(hits) < self.login_max:
+            return 0.0
+        return max(0.0, hits[0] + self.login_window_s - now)
+
+    def login_failed(self, ip: str, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        self._prune(self._logins, ip, self.login_window_s, now)
+        self._logins.setdefault(ip, []).append(now)
+
+    def login_ok(self, ip: str) -> None:
+        self._logins.pop(ip, None)
+
+    def api_ok(self, ip: str, now: float | None = None) -> bool:
+        if self.api_per_min <= 0:
+            return True
+        now = time.time() if now is None else now
+        self._prune(self._api, ip, 60.0, now)
+        hits = self._api.setdefault(ip, [])
+        if len(hits) >= self.api_per_min:
+            return False
+        hits.append(now)
+        return True

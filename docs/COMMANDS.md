@@ -136,6 +136,9 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon doctor` `--cold-start` `--detail` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; `holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they were measured |
 | `holon lint` `--pack` `--strict` `--owner` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
 | `holon admit` `--kind` `--command` `--cron` `--dept` `--smoke-cmd` `--timeout` `--skip-smoke` `--force-new` <path> | any | the universal pre-activation gate: run the admission battery on a script, plugin manifest, unit manifest, skill, automation, department or command before it may go active. Refusals carry a structured repair envelope (error_code, file:line, invariant, fix steps, copy-paste command) |
+| `holon web auth-status` | any | report whether the Web Command Center lockscreen credential store is configured (never prints the secret or the password verifier) |
+| `holon web rotate-jwt-secret` | chair | rotate the Web Command Center JWT signing secret (invalidates every outstanding lockscreen session cookie; the password is unchanged) |
+| `holon web set-password` <password> | chair | set the Web Command Center lockscreen password (stored as a salted PBKDF2 verifier in $HOLON_HOME/web_auth.json, 0600; also rotates the JWT secret — every open browser session is signed out). With no PASSWORD argument the password is prompted for twice, hidden. |
 
 ## capabilities
 
