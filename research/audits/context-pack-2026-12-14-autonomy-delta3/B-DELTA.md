@@ -1,0 +1,21 @@
+# What landed since round 2 (2026-12-14), and the decision that is open
+
+## Delta since round 2 (context-pack-2026-12-14-autonomy-delta2, settled there)
+
+Round 2 settled: the allowance storm was stale in-memory config (supervisor booted 18:39Z, caps edited 23:47Z, zero restarts); empty-log = spawn-saturation candidate with a solo-carrier falsifier; gates split 120 dead / 37 live; the Phase 1 monolith is not the irreducible core — staged order Phase 0 config → Phase 1 B1+sweep → Phase 2 lean kernel → Phase 3 drain.
+
+Executed after round 2 (owners: Chair-seat agent, platform-ops pipeline):
+
+- **Config loaded**: `[supervisor] max_workers = 12` + `[budget.dept.oss-growth]` 900/3000; graceful supervisor restart 2026-12-14 08:06 IST. Allowance refusals: 353 in the hour before → 0 in the 10 minutes after. Tick: 467.6s → 135.6s first post-restart sample; current sample 190.3s (spawn 155.1s) at load 5.8 — inside the Q37 <240s gate but with the gate's 7-day evidence window unfilled.
+- **Gates**: dead-subject NULL purge by individual staged release (147 released; 20 refused as already-moved stage keys). State after: gated 12 / probing 139 / retrying 46. NOW (18:51 IST): gated 141 / probing 16 / retrying 32, NULL-check 149. Gates re-accumulated from 12 to 141 within ~10 hours.
+- **Carriers**: Phase 1 package shape SUCCEEDED 03:23Z — its plan stage is now READY (the package, re-scoped by the round-2 verdict to floors+scope+mint-guard, still carries old done-when pins because the task surface has no note verb). F-01 shape timed out again 02:43Z, shape READY. Sweep carrier plan timed out 02:43Z, plan READY. B1 carrier: approve READY (a new approve cycle), execute stages cancelled ×4 by pipeline re-plans; last run succeeded 12:24Z.
+- **Minting re-accelerated** (the round-2 "guard effective" read did not hold): incident mints last 6h = 48,73,53,66,63,66 per hour; 3h counts incident 195 / refine 95; top incident subject 3h = tsk_01M9RY0Z8CM7KS7T564ETAQ8VX ×64, trailing-24h top = tsk_01M9P8T6DXVM1892MGC4Q9MTVA ×212. Refine mints 18–45/h steady. Trailing-24h verifier lines: incidents 1,624, refine 1,101.
+- **Approvals grew**: ready 875 (chair 541: improvement G2 317 + G3 129 + incident G2 64; Ava 272 skill-refinement G2). Decisions/24h fell: policy 65 total (was 148–195), OPP-lead improvement 30, Ava ~34. G1 authority rows 23 (was 22). awaiting_chair 541.
+- **Roster slipped again**: enabled recurring 23 (cap 20), 3 rule violations (sch_01M9S6X8…, sch_01M9SPSB…, sch_01M9T3MK…) — the pipeline seats enabled rows faster than Chair sweeps retire them; production 52.
+- **Empty-log improved**: 65/24h (was 128), 4.7% of runs; succeeded 1,291/1,386. Runs_1h 893 (tick-gated throughput healthy post-restart).
+- Doctor 16 ERR: unit.failed (logbook-sync, Notion token — owner act, still open), schedule.skipping, schedule.dead (new), dispatch.dead, breaker.unreleasable, approvals.unreachable, approval.starvation. Incidents open 198, unowned>24h 169 (unchanged in kind: "runs keep failing" 97 roots, rubric 14, script-breach 6, doctor 5 per the briefing — matches DB census 97/13/7/6).
+- Briefing shape changed: OSS/Career CRITICAL banners replaced by incident-age banners (97+14+6+5 works open >24h by cause). Policy decisions cited 65 in the briefing vs 148 two days ago — the sweep window starvation is back (oldest-first 25-row scan; improvement payload rows again ahead of refinement in the window).
+
+## The open decision (owner)
+
+Round 2's staged order assumed each landing holds. This morning's evidence says landings decay: gates 12→141 in 10h, roster 20→23, policy decisions 195→65, mint guard ≤8/h → ~65/h, empty-log halved but not gone. The owner asks, third time: is per-instance fixing structurally futile against this kernel's regeneration rates — and if the answer is another kernel delta, WHICH ONE, minimal, that stops the regeneration itself rather than each instance? Alternatives on the table: (a) admission control at the mint generators (the Phase 2 mint-guard, re-scoped package, plan READY); (b) acceptance that the estate runs hot and the SLO definition should be re-based to a sustainable band; (c) a freeze-first posture (intake frozen until ready<100 AND gates<50 AND roster=20 all hold simultaneously — no new seats, no new mints above drain).

@@ -359,6 +359,12 @@ from .observe import (
     cmd_trace,
 )
 
+from .web import (
+    cmd_web_auth_status,
+    cmd_web_rotate_jwt_secret,
+    cmd_web_set_password,
+)
+
 from .ux import (
     cmd_ux_act,
     cmd_ux_dept_scorecard,
@@ -421,5 +427,6 @@ _MODULES = (
     "holon.cli.plugins",
     "holon.cli.observe",
     "holon.cli.ux",
+    "holon.cli.web",
     "holon.cli._dispatch",
 )

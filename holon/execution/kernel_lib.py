@@ -810,7 +810,9 @@ DEFAULT_CONFIG = {
     # fails closed (403). Env vars (HOLON_WEB_ACCESS_*, HOLON_WEB_ALLOWED_EMAILS)
     # override the file when set. `allowed_emails` empty = any verified identity.
     "web": {"access_team_domain": "", "access_aud": "", "allowed_emails": [],
-            "access_jwks_url": ""},
+            "access_jwks_url": "", "lockscreen_mode": "tunnel",
+            "login_rate_limit": 5, "login_rate_window_s": 300,
+            "api_rate_limit_per_min": 180, "jwt_ttl_s": 28800},
     # what employees may reach beyond their work's workdir; [scope.dept.<slug>] adds to it per department
     "scope": {"roots": [], "commands": [], "act_commands": [], "readonly": []},
     # the operator's FIRST-PARTY capability roots (docs/BYLAWS.md §14): the trees that hold the

@@ -1,0 +1,10 @@
+[20:49:07] account slot 0 (no other account is recorded — sign a second account in to make --account a real retry)
+[20:49:07] 3 aistudio tab(s) already open: 3, 5, 6
+[20:49:11] opened fresh chat on page 33
+[20:49:11] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)
+[20:49:11] composer ready (empty, no attachments)
+[20:49:12] model confirmed: gemini-4-hydrogen/xhigh
+[20:49:12] inline mode: message body 22601 B (sentinel last)
+[20:49:12] prompt in the composer (22601 B, sentinel present)
+[20:49:14] sent; waiting for the reply (22146 chars posted)
+[20:49:14] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)

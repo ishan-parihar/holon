@@ -58,6 +58,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from holon.core.vocab import ACTOR_CLASSES, CHAIR, DIGEST_KINDS, STAGE_READY  # noqa: E402  (the path shim above)
 from adapters.web.emitter import Program, emit_error_program, num, q, short  # noqa: E402
+from holon.core import vocab  # noqa: E402
 try:
     from adapters.web import emitter as _emitter_mod
     _TOKEN_NS = _emitter_mod.Program._ns
@@ -229,6 +230,53 @@ class ChairProof:
 def _hosts():
     raw = os.environ.get("HOLON_WEB_HOSTS", "127.0.0.1,localhost,[::1]")
     return tuple(h.strip() for h in raw.split(",") if h.strip())
+
+
+def _web_cfg() -> dict:
+    """`[web]` from `$HOLON_HOME/holon.toml` (+ env overrides) — the lockscreen
+    knobs. Read at gate-check time (mtime-cached) so flipping the mode in the
+    instance config applies without a restart."""
+    from tools import web_console as _wc
+    return _wc._instance_web_config()
+
+
+def _web_num(key: str, default):
+    raw = os.environ.get({"lockscreen_mode": "HOLON_WEB_LOCKSCREEN_MODE",
+                          "login_rate_limit": "HOLON_WEB_LOGIN_RATE_LIMIT",
+                          "login_rate_window_s": "HOLON_WEB_LOGIN_RATE_WINDOW_S",
+                          "api_rate_limit_per_min": "HOLON_WEB_API_RATE_LIMIT_PER_MIN",
+                          "jwt_ttl_s": "HOLON_WEB_JWT_TTL_S"}.get(key, ""), "")
+    if raw.strip():
+        try:
+            return type(default)(raw)
+        except (TypeError, ValueError):
+            pass
+    val = (_web_cfg() or {}).get(key)
+    if val is None or val == "":
+        return default
+    return val
+
+
+LOCKSCREEN_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holon — locked</title>
+<style>body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#111;color:#eee}
+main{width:min(320px,90vw)}input{width:100%;padding:.6em;margin:.4em 0;box-sizing:border-box}
+button{width:100%;padding:.6em}label{display:block;margin-top:.6em}#err{color:#f88;min-height:1.2em}</style></head>
+<body><main><h1>Holon</h1>
+<form id="f"><label for="pw">Password</label>
+<input id="pw" type="password" autocomplete="current-password" required>
+<div id="err" role="alert"></div><button type="submit">Unlock</button></form></main>
+<script>
+document.getElementById('f').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({password:document.getElementById('pw').value})});
+  if(r.ok){location.reload();}else{
+    document.getElementById('err').textContent=r.status===429?'Too many attempts — try again shortly.':'Wrong password.';
+  }});
+</script></body></html>"""
 
 
 def _run(argv) -> tuple[int, str]:
@@ -1988,14 +2036,173 @@ class Handler(BaseHTTPRequestHandler):
 
     server_version = "HolonCommandCenter/1.0"
 
-    def _json(self, code: int, payload) -> None:
+    # -- lockscreen gate (UX Wave 3) ----------------------------------------
+    def _peer_ip(self) -> str:
+        try:
+            return str(self.client_address[0]) if self.client_address else ""
+        except Exception:
+            return ""
+
+    def _client_ip(self) -> str:
+        from tools import web_console as _wc
+        return _wc.client_ip(self.headers, self._peer_ip())
+
+    def _auth(self):
+        srv = self.server
+        auth = getattr(srv, "webauth_obj", None)
+        if auth is None:
+            from tools import web_console as _wc
+            auth = _wc.WebAuth(ttl_s=int(_web_num("jwt_ttl_s", 28800) or 28800))
+            srv.webauth_obj = auth
+            if not hasattr(srv, "ratelimit_obj"):
+                srv.ratelimit_obj = _wc.RateLimiter(
+                    login_max=int(_web_num("login_rate_limit", 5) or 5),
+                    login_window_s=float(_web_num("login_rate_window_s", 300) or 300),
+                    api_per_min=int(_web_num("api_rate_limit_per_min", 180) or 180))
+        return auth
+
+    def _ratelimit(self):
+        self._auth()
+        return self.server.ratelimit_obj
+
+    def _lockscreen_required(self) -> bool:
+        """Is the JWT lockscreen in force for THIS request? Mode `tunnel`
+        (default): only non-loopback Hosts. Mode `always`: every Host,
+        loopback included (the live instance). Loopback DEV/unit tests run
+        in `tunnel` mode and are unaffected.
+
+        A server with Cloudflare Access configured keeps the Wave-2
+        contract (`holds`/`host_ok` carry the gate): the lockscreen only
+        engages when it would not — or when explicitly forced to `always`.
+        With neither configured, `tunnel` mode still applies (fail closed
+        for non-loopback: the 503 path names the missing credential)."""
+        mode = str(os.environ.get("HOLON_WEB_LOCKSCREEN_MODE")
+                   or (_web_cfg() or {}).get("lockscreen_mode") or "tunnel").strip().lower()
+        if mode == "always":
+            return True
+        if mode == "off":
+            return False
+        # Access-configured servers delegate to the Access gate (Wave 2
+        # contract); an unconfigured non-loopback Host still fails closed —
+        # 503 with the credential to provision, never an open shell.
+        srv = self.server
+        proof = getattr(srv, "proof", None)
+        if proof is not None and proof.access_configured():
+            return False
+        host = ""
+        try:
+            host = str(self.headers.get("Host") or "")
+        except Exception:
+            host = ""
+        from tools import web_console as _wc
+        return not _wc.is_loopback_host(host)
+
+    def _jwt_authed(self, cookie: str | None = None) -> bool:
+        cookie = cookie if cookie is not None else self._cookie_jwt()
+        if not cookie:
+            return False
+        auth = self._auth()
+        return bool(auth.configured() and auth.verify(cookie))
+
+    def _host_allowed_without_lockscreen(self) -> bool:
+        """Wave-2 semantics for the mode=off case: loopback passes, non-loopback
+        passes only on a verified Access identity — never open."""
+        from tools import web_console as _wc
+        host = ""
+        try:
+            host = str(self.headers.get("Host") or "")
+        except Exception:
+            host = ""
+        if _wc.is_loopback_host(host):
+            return True
+        srv = self.server
+        proof = getattr(srv, "proof", None)
+        return bool(proof and proof.host_ok(self.headers))
+
+    def _cookie_jwt(self) -> str:
+        try:
+            raw = str(self.headers.get("Cookie") or "")
+        except Exception:
+            return ""
+        for part in raw.split(";"):
+            part = part.strip()
+            if part.startswith("holon_session="):
+                return part.split("=", 1)[1].strip()
+        return ""
+
+    def _authenticated(self) -> bool:
+        """Verified app JWT (cookie) OR verified Cloudflare Access identity
+        (additive layer, when configured). Lockscreen mode off = open."""
+        if not self._lockscreen_required():
+            return True
+        auth = self._auth()
+        if auth.configured() and auth.verify(self._cookie_jwt()):
+            return True
+        srv = self.server
+        return bool(getattr(srv, "proof", None) and srv.proof.access_ok(self.headers))
+
+    def _headers(self) -> None:
+        from tools import web_console as _wc
+        for k, v in _wc.SECURITY_HEADERS:
+            self.send_header(k, v)
+
+    def _sec_headers(self):
+        self._headers()
+
+    def _json(self, code: int, payload, extra_headers=None) -> None:
         body = json.dumps(payload).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self._headers()
+        for k, v in (extra_headers or []):
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _deny401(self):
+        return self._json(401, {"error": "locked; authenticate first"})
+
+    def _auth_login(self) -> None:
+        ip = self._client_ip()
+        rl = self._ratelimit()
+        retry = rl.login_retry_after(ip)
+        if retry > 0:
+            return self._json(429, {"error": "too many failed attempts"},
+                              [("Retry-After", str(int(retry) + 1))])
+        auth = self._auth()
+        if not auth.configured():
+            return self._json(503, {"error": "authentication not configured; run `holon web set-password`"})
+        payload = self._body()
+        password = str(payload.get("password") or "")
+        if not auth.check_password(password):
+            rl.login_failed(ip)
+            retry = rl.login_retry_after(ip)
+            extra = [("Retry-After", str(int(retry) + 1))] if retry > 0 else []
+            code = 429 if retry > 0 else 401
+            return self._json(code, {"error": "invalid password"}, extra)
+        rl.login_ok(ip)
+        token = auth.issue(vocab.CHAIR)
+        from tools import web_console as _wc
+        host = str(self.headers.get("Host") or "")
+        secure = ("; Secure" if (str(self.headers.get("X-Forwarded-Proto") or "") == "https"
+                                 or not _wc.is_loopback_host(host)) else "")
+        cookie = (f"holon_session={token}; Path=/; HttpOnly; SameSite=Strict{secure}")
+        return self._json(200, {"authenticated": True},
+                          [("Set-Cookie", cookie)])
+
+    def _auth_logout(self) -> None:
+        from tools import web_console as _wc
+        auth = self._auth()
+        if auth.configured():
+            auth.revoke(self._cookie_jwt())
+        host = str(self.headers.get("Host") or "")
+        secure = ("; Secure" if (str(self.headers.get("X-Forwarded-Proto") or "") == "https"
+                                 or not _wc.is_loopback_host(host)) else "")
+        cookie = ("holon_session=; Path=/; HttpOnly; SameSite=Strict; "
+                  f"Max-Age=0{secure}")
+        return self._json(200, {"authenticated": False},
+                          [("Set-Cookie", cookie)])
 
     def _body(self) -> dict:
         try:
@@ -2012,7 +2219,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", _ASSET_TYPES.get(path.suffix, "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=86400")
+        self._headers()
+        if self._lockscreen_required() and not (self._auth().configured() and self._auth().verify(self._cookie_jwt())):
+            pass  # unreachable: do_GET gates assets before _static runs
         self.end_headers()
         self.wfile.write(data)
         return True
@@ -2020,22 +2229,72 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         srv = self.server
         path = self.path.split("?", 1)[0]
+        # API rate cap (proxy-aware IP; skipped for the lockscreen's own
+        # status probe so a locked-out client can still read its state).
+        if path.startswith("/api/") and path != "/api/auth/status":
+            if not self._ratelimit().api_ok(self._client_ip()):
+                return self._json(429, {"error": "rate limited"}, [("Retry-After", "60")])
         if path in ("/", "/index.html"):
+            if self._lockscreen_required() and not self._authenticated():
+                auth = self._auth()
+                if not auth.configured():
+                    return self._json(503, {"error": "authentication not configured; run `holon web set-password`"})
+                body = LOCKSCREEN_HTML.encode()
+                self.send_response(401)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self._headers()
+                self.end_headers()
+                self.wfile.write(body)
+                return
             body = PAGE.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self._headers()
             self.end_headers()
             self.wfile.write(body)
             return
         if path.startswith("/assets/"):
+            if self._lockscreen_required() and not self._authenticated():
+                return self._deny401()
             if self._static(path[len("/assets/"):]):
                 return
             return self._json(404, {"error": "no such asset"})
-        if path == "/api/session":
-            if not srv.proof.host_ok(self.headers):
+        if path == "/api/auth/status":
+            if not self._lockscreen_required():
+                return self._json(200, {"authenticated": True, "lockscreen": False})
+            auth = self._auth()
+            if not auth.configured():
+                return self._json(503, {"error": "authentication not configured"})
+            return self._json(200, {"authenticated": bool(self._authenticated()),
+                                    "lockscreen": True})
+        # Global gate: every remaining GET route (session, pages, panes) needs
+        # a verified identity when the lockscreen is in force. When the mode
+        # disables it, a non-loopback Host still must clear the Access gate —
+        # otherwise a misconfigured instance would fail OPEN. Loopback keeps
+        # the developer/test contract only when the mode allows it.
+        if not self._lockscreen_required():
+            if not self._host_allowed_without_lockscreen():
                 return self._json(403, {"error": "loopback or verified Cloudflare Access only"})
+        elif not self._authenticated():
+            auth = self._auth()
+            if not auth.configured():
+                # Nothing to authenticate against yet: closed.
+                # (Wave-2 contract: unconfigured tunnel answers 403.)
+                return self._json(403, {"error": "authentication not configured; run `holon web set-password`"})
+            return self._deny401()
+        if path == "/api/session":
+            # Mint rule: loopback Host, verified Access identity, OR a verified
+            # lockscreen JWT cookie (the tunneled browser: JWT-authenticated,
+            # its next POST carries this token as the CSRF proof).
+            if not (srv.proof.host_ok(self.headers) or self._authenticated()):
+                return self._json(403, {"error": "loopback or verified identity only"})
+            if not srv.proof.host_ok(self.headers):
+                # JWT-cookie mint on a non-loopback Host: rotate the session
+                # token so a loopback-minted one cannot be replayed here.
+                srv.proof.token = srv.proof._wc.mint()
+                srv.jwt_session_token = srv.proof.token
             return self._json(200, {"token": srv.proof.token})
         if path.startswith("/api/page/"):
             name = path[len("/api/page/"):]
@@ -2094,10 +2353,43 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_POST(self) -> None:
         srv = self.server
-        if self.path != "/api/act":
+        path = self.path.split("?", 1)[0]
+        # --- lockscreen auth endpoints (open to unauthenticated callers) --
+        if path == "/api/auth/status":
+            return self.do_GET()
+        if path == "/api/auth/login":
+            return self._auth_login()
+        if path == "/api/auth/logout":
+            return self._auth_logout()
+        if path != "/api/act":
             return self._json(404, {"error": "not found"})
-        if not srv.proof.holds(self.headers):
-            return self._json(403, {"error": "no session proof"})
+        if self._lockscreen_required():
+            if not self._authenticated():
+                auth = self._auth()
+                if not auth.configured():
+                    return self._json(503, {"error": "authentication not configured; run `holon web set-password`"})
+                return self._deny401()
+        elif not self._host_allowed_without_lockscreen():
+            return self._json(403, {"error": "loopback or verified Cloudflare Access only"})
+        # CSRF: a cookie-authenticated mutation must carry the session token
+        # (double-submit). Header-less cookie posts (plain cross-site forms)
+        # are refused; loopback header clients are unaffected.
+        _cookie = self._cookie_jwt()
+        if _cookie and self._auth().configured() and self._auth().verify(_cookie):
+            _given = str(self.headers.get("X-Holon-Session") or "")
+            _minted = getattr(self.server, "jwt_session_token", None)
+            _ok_csrf = (_given == srv.proof.token) or (_minted and _given == _minted)
+            if not _ok_csrf:
+                return self._json(403, {"error": "missing or invalid CSRF token"})
+        # JWT-authed mutation: the CSRF check above (header == JWT-minted token)
+        # IS the session proof. holds() alone would refuse it (the server token
+        # rotated away) — so only the non-JWT path falls through to holds().
+        if self._jwt_authed(_cookie):
+            if str(self.headers.get("X-Holon-Session") or "") != getattr(self.server, "jwt_session_token", None):
+                return self._json(403, {"error": "missing or invalid CSRF token"})
+        else:
+            if not srv.proof.holds(self.headers):
+                return self._json(403, {"error": "no session proof"})
         payload = self._body()
         # THE DIRECT-ARGV CONTRACT. The first console and its tests post {"argv": [...]} —
         # the token/page path below is the OpenUI rewrite's addition, and it must not have
