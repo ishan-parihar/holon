@@ -84,6 +84,15 @@ class _HttpBase(unittest.TestCase):
 
     def setUp(self):
         import holon_web
+        # Isolate from the LIVE instance's lockscreen config: the gate reads
+        # $HOLON_HOME/holon.toml, and the live home now says mode=always —
+        # these tests pin their own (empty) home so the Wave-2 contract runs
+        # unchanged regardless of the deployed instance's settings.
+        self._saved_env = {k: os.environ.get(k) for k in
+                           ("HOLON_HOME", "HOLON_WEB_LOCKSCREEN_MODE")}
+        os.environ["HOLON_HOME"] = tempfile.mkdtemp(prefix="holon-http-test-")
+        os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None)
+        self.addCleanup(self._restore_env)
         self.web = holon_web
         self.writes = []
         self._orig_write = holon_web._write
@@ -96,6 +105,13 @@ class _HttpBase(unittest.TestCase):
     def _stop(self):
         self.srv.stop()
         self.web._write = self._orig_write
+
+    def _restore_env(self):
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def _record_write(self, argv):
         self.writes.append([str(a) for a in argv])
