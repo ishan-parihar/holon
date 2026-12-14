@@ -255,7 +255,7 @@ def installed(home: Home) -> list[dict]:
     out = []
     if not root.is_dir():
         return out
-    for d in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.endswith(".bak-plugin-*")):
+    for d in sorted(p for p in root.iterdir() if p.is_dir() and ".bak-plugin-" not in p.name):
         row = load(home, d.name)
         if row is None:
             out.append({"id": d.name, "path": d, "verdict": {"ok": False, "errors": [
