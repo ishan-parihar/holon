@@ -2298,7 +2298,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"token": srv.proof.token})
         if path.startswith("/api/page/"):
             name = path[len("/api/page/"):]
-            if not srv.proof.holds(self.headers):
+            _jwt_ok = self._jwt_authed() and str(self.headers.get("X-Holon-Session") or "") \
+                == getattr(srv, "jwt_session_token", None)
+            if not (_jwt_ok or srv.proof.holds(self.headers)):
                 return self._json(403, {"error": "no session proof"})
             fn = PAGES.get(name)
             if fn is None:
