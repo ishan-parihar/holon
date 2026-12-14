@@ -71,7 +71,7 @@ def cmd_plugin_add(args, k):
     from holon.capabilities import plugins
     _admit_plugin(k, args.source)
     r = plugins.add(k.home, args.source, __version__)
-    _out(args, r, f"installed {r['installed']}: {r.get('version')} hooks {', '.join(r.get('hooks') or [])}"
+    _out(args, r, f"installed {r['installed']}: {r.get('version')} hooks {', '.join(h.get('name', h.get('kind', '?')) if isinstance(h, dict) else str(h) for h in (r.get('hooks') or []))}"
                    + (f" (health: {r['health']['why']})" if r.get("health") else ""))
 
 @command("plugin remove", "chair", "remove a plugin; keep its directory rather than deleting it",
