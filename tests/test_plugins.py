@@ -140,6 +140,15 @@ class PluginLifecycleCase(unittest.TestCase):
         self.assertIsNotNone(r.get("previous"), "an upgrade keeps the previous version beside it")
         row = plugins.load(self.home, "acme-drivers")
         self.assertEqual(row["verdict"]["plugin"]["version"], "1.1.0")
+        # The undo directory the upgrade just made must not be read as a second live plugin:
+        # `installed()` excluded backups with `endswith(".bak-plugin-*")` — a literal asterisk
+        # that no real backup name ends with — so every upgrade doubled the plugin on the list
+        # and `check()` reported a hook collision against its own rollback.
+        backups = [p for p in plugins.plugins_dir(self.home).iterdir() if ".bak-plugin-" in p.name]
+        self.assertEqual(len(backups), 1, backups)
+        self.assertEqual([x["id"] for x in plugins.installed(self.home)], ["acme-drivers"])
+        chk = plugins.check(self.home, KERNEL_VERSION)
+        self.assertTrue(chk["ok"], chk["errors"])
 
     def test_remove_takes_the_directory_with_it(self):
         plugins.add(self.home, self.source, KERNEL_VERSION)
