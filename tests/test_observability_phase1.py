@@ -30,6 +30,52 @@ def _tick(k):
     return tick_state
 
 
+class HealStatusSurface(KernelCase):
+    """`holon status` carries the two heal readings (round-6 step 3): oscillation
+    proximity from `settings.heal_osc` (write-only until this surface) and
+    delegated-queue concentration. Both are pure reads, contained."""
+
+    def _seed_osc(self, data: dict):
+        import json as _json
+        with self.k.wconn:
+            self.k.wconn.execute(
+                "INSERT OR REPLACE INTO settings VALUES ('heal_osc', ?)",
+                (_json.dumps(data),))
+
+    def test_hot_act_near_limit_names_itself(self):
+        from datetime import datetime, timezone
+        from holon.execution import heal_status
+        now = datetime.now(timezone.utc).isoformat()
+        self._seed_osc({"isolation.broker_stale|x": [now, now]})
+        r = heal_status.read(self.k, [])
+        self.assertEqual(r["hot_acts_total"], 1)
+        self.assertEqual(r["hot_acts"][0]["check"], "isolation.broker_stale")
+        self.assertFalse(r["hot_acts"][0]["at_limit"])
+        self.assertIn("near limit", heal_status.brief(r))
+
+    def test_act_at_limit_escalates_in_brief(self):
+        from datetime import datetime, timezone
+        from holon.execution import heal_status
+        now = datetime.now(timezone.utc).isoformat()
+        self._seed_osc({"isolation.reach|y": [now, now, now]})
+        r = heal_status.read(self.k, [])
+        self.assertTrue(r["hot_acts"][0]["at_limit"])
+        self.assertIn("AT LIMIT", heal_status.brief(r))
+
+    def test_delegated_concentration_names_top_seat(self):
+        from holon.execution import heal_status
+        delegated = [{"approver": "Ava"}] * 6 + [{"approver": "Rook"}, {"approver": "Nia"}]
+        r = heal_status.read(self.k, delegated)
+        self.assertEqual(r["delegated_top"][0]["approver"], "Ava")
+        self.assertEqual(r["delegated_top"][0]["share_pct"], 75.0)
+        self.assertIn("concentrated", heal_status.brief(r))
+
+    def test_quiet_estate_reads_quiet(self):
+        from holon.execution import heal_status
+        r = heal_status.read(self.k, [{"approver": "A"}, {"approver": "B"}, {"approver": "C"}])
+        self.assertIn("no act near its oscillation limit", heal_status.brief(r))
+
+
 class TickTruthIsSplit(KernelCase):
     """`started` advances, `completed_ok` does not — the `9cf1682` half-dead shape."""
 
