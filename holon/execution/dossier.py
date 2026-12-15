@@ -30,8 +30,30 @@ from holon.core.db import now
 from holon.execution import breaker
 
 # The probe's wall-clock bound. A probe that can hang takes the heartbeat down with it, so every
-# invocation is bounded rather than trusted.
+# invocation is bounded rather than trusted. The bound is configurable (`[efficiency]
+# probe_timeout_s`, or `--timeout` per invocation): a census-style probe slower than the
+# default must be given room explicitly, never promoted around on timed-out artefacts.
 DEFAULT_PROBE_TIMEOUT_S = 30.0
+
+# A ceiling on the ceiling: a probe bound above this stops being a bound and becomes an
+# open-ended occupation of the operator's terminal. Refuse it rather than clamp silently.
+MAX_PROBE_TIMEOUT_S = 600.0
+
+
+def probe_timeout_s(k, override: float | int | None = None) -> float:
+    """The bound for one probe: an explicit override, else the instance config, else the
+    default. Non-positive or absurd values are refused by name -- a silent clamp would
+    let a caller believe it raised the bound when it did not."""
+    if override is not None:
+        value = float(override)
+    else:
+        raw = ((getattr(k, "config", None) or {}).get("efficiency") or {}).get("probe_timeout_s")
+        value = float(raw) if raw is not None else DEFAULT_PROBE_TIMEOUT_S
+    if value <= 0:
+        raise ValueError("probe timeout must be positive")
+    if value > MAX_PROBE_TIMEOUT_S:
+        raise ValueError(f"probe timeout {value:g}s exceeds the {MAX_PROBE_TIMEOUT_S:g}s ceiling")
+    return value
 
 
 

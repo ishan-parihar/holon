@@ -871,7 +871,13 @@ DEFAULT_CONFIG = {
                    # `kernel:telemetry` task per signal per department — proposals, never
                    # auto-applied. `telemetry_min_runs` is the evidence floor so one noisy
                    # run cannot open work.
-                   "telemetry_window_h": 72, "telemetry_min_runs": 3},
+                   "telemetry_window_h": 72, "telemetry_min_runs": 3,
+                   # The dossier regression probe's wall-clock bound (`holon/execution/
+                   # dossier.py`). A probe command slower than 30s (a census-style
+                   # verifier) timed out twice and recorded probed=1 on empty artefacts;
+                   # the bound stays bounded, but the Chair raises it per instance or
+                   # per invocation (--timeout) instead of hand-promoting around it.
+                   "probe_timeout_s": 30},
     # objectives: reviewed when their pool finishes a cycle, and at least every review_every_days
     "objectives": {"review_every_days": 7},
     # Structured runtime telemetry (observability phase 1, hardened wave A): the JSONL event
