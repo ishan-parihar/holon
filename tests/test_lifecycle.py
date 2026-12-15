@@ -243,7 +243,8 @@ class BackfillCase(unittest.TestCase):
 class LifecycleVocabCase(unittest.TestCase):
     def test_the_states_and_kinds_are_declared_in_one_place(self):
         self.assertEqual(set(vocab.AUTOMATION_STATES),
-                         {"proposed", "testing", "production", "retired"})
+                         {"proposed", "testing", "production", "retired",
+                          "draining", "tombstoned", "purged", "quarantined"})
         self.assertEqual(set(vocab.AUTOMATION_KINDS), {"operation", "wake", "adopted"})
         self.assertEqual(vocab.LIFECYCLE_FLIP, ("testing", "production"))
 

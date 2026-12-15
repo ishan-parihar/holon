@@ -13,6 +13,7 @@ HOLON_HOME/
 from __future__ import annotations
 
 import os
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,10 +115,37 @@ class Home:
     def run_dir(self, run_id: str) -> Path:
         return self.runs_dir / run_id
 
+    def _tombstoned_paths(self) -> tuple[Path, ...]:
+        """Filesystem subjects the lifecycle registry has tombstoned (B5).
+
+        Read-only sqlite (mode=ro) against work.db; stdlib only, no execution-layer import
+        (paths is core). Absent db, absent table/column (pre-0047), or any store fault
+        yields (): a cold home keeps creating its trees, and a broken registry must not
+        stop the kernel booting -- it merely loses tombstone protection until repaired.
+        """
+        try:
+            if not self.work_db.is_file():
+                return ()
+            conn = sqlite3.connect(f"file:{self.work_db}?mode=ro", uri=True)
+            try:
+                rows = conn.execute(
+                    "SELECT subject_path FROM automation_lifecycle "
+                    "WHERE state='tombstoned' AND subject_path IS NOT NULL "
+                    "AND subject_path != ''").fetchall()
+            finally:
+                conn.close()
+        except Exception:
+            return ()
+        return tuple(Path(r[0]).expanduser() for r in rows if r[0])
+
     def ensure(self) -> None:
         # The kernel creates only ITS OWN trees. Creating the parent of a capability store
         # (`capabilities/strategy/...`) planted one organization's directory layout in every
         # fresh home, including homes that never enable that capability.
+        # B5: a tombstoned subject (e.g. capabilities/logbook) is NOT recreated -- neither
+        # the directory itself nor anything under it -- or every tick resurrects a parent
+        # the registry deliberately put down.
+        tombstoned = [p.resolve() for p in self._tombstoned_paths()]
         for d in (
             self.drivers_dir,
             self.runs_dir,
@@ -128,6 +156,13 @@ class Home:
             self.trajectory_db.parent,
             self.logbook_db.parent,
         ):
+            if tombstoned:
+                resolved = d.resolve()
+                if any(resolved == p or resolved.is_relative_to(p) for p in tombstoned):
+                    continue
+                if any(p.is_relative_to(resolved) for p in tombstoned):
+                    # mkdir(parents=True) would recreate the tombstoned ancestor en route.
+                    continue
             d.mkdir(parents=True, exist_ok=True)
 
 def distribution_root() -> Path:
