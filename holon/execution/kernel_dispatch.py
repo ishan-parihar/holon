@@ -919,6 +919,10 @@ class DispatchMixin:
             t = time.monotonic()
             phases[name] = phases.get(name, 0.0) + (t - _seg[0]) * 1000.0
             _seg[0] = t
+            # The external watcher's progress signal: each boundary restamps `phase_at`, so a
+            # slow tick (boundaries advancing) separates from a dead one (frozen) without the
+            # watcher needing to understand the phases. Best-effort inside tick_state too.
+            tick_state.mark_phase(self.home, name)
 
         salvaged = self._salvage()
         # The adopted estate, observed on the same heartbeat that observes everything else. It had no

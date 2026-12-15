@@ -33,6 +33,32 @@ def _tick(k):
 class TickTruthIsSplit(KernelCase):
     """`started` advances, `completed_ok` does not — the `9cf1682` half-dead shape."""
 
+    def test_started_records_holder_pid_and_phase(self):
+        import os
+        ts = _tick(self.k)
+        ts.mark_started(self.k.home)
+        st = ts.read(self.k.home)
+        self.assertEqual(st.get("pid"), os.getpid())
+        self.assertEqual(st.get("phase"), "started")
+        self.assertIsNotNone(st.get("phase_at"))
+
+    def test_phase_stamp_advances_without_touching_completion(self):
+        ts = _tick(self.k)
+        ts.mark_started(self.k.home)
+        before = ts.read(self.k.home)
+        ts.mark_phase(self.k.home, "dispatch")
+        after = ts.read(self.k.home)
+        self.assertEqual(after.get("phase"), "dispatch")
+        self.assertGreaterEqual(after.get("phase_at", 0), before.get("phase_at", 0))
+        self.assertIsNone(after.get("completed_ok_at"))
+
+    def test_completed_stamps_phase_completed(self):
+        ts = _tick(self.k)
+        ts.mark_completed(self.k.home, {}, 5.0)
+        st = ts.read(self.k.home)
+        self.assertEqual(st.get("phase"), "completed")
+        self.assertEqual(st.get("phase_at"), st.get("completed_ok_at"))
+
     def test_a_failed_tick_leaves_completed_ok_frozen(self):
         ts = _tick(self.k)
         ts.mark_started(self.k.home)

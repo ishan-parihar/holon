@@ -11,7 +11,13 @@ Three writers, all best-effort (telemetry must never be the reason a tick fails)
 - `mark_started` — top of `Kernel.tick`, under the tick lock;
 - `mark_completed` — the tick returned;
 - `mark_failed` — the tick raised (the daemon's `tick_fault` path calls it for a non-kernel
-  `tick_fn` too).
+  `tick_fn` too);
+- `mark_phase` — each phase boundary inside the tick, so an out-of-tick reader can tell a
+  slow tick (phase stamp advancing) from a dead one (frozen). Read by the external watcher;
+  in-tick doctor never needed it.
+
+`started` also records `pid` and `phase`/`phase_at`, so a reader can prove the holder is the
+process it thinks it is and see how far the tick got before it froze.
 
 Readers: `doctor.heartbeat_age_minutes` (the completed stamp is the liveness truth) and doctor's
 `heartbeat.tick` check (a `started` that keeps advancing while `completed_ok` freezes, or an
@@ -68,12 +74,30 @@ def read(home) -> dict[str, Any]:
 
 def mark_started(home, *, monotonic: float | None = None) -> None:
     """A tick is beginning. Keeps the previous completion record — the whole point is that
-    `completed_ok_at` does NOT move here."""
+    `completed_ok_at` does NOT move here. Records the holder's pid and clears the phase
+    stamp, so an out-of-tick reader can prove liveness of the holder, not just the file."""
     path = _path(home)
     state = _read(path)
     state["started_at"] = time.time()
     state["started_mono"] = monotonic if monotonic is not None else time.monotonic()
+    state["pid"] = os.getpid()
+    state["phase"] = "started"
+    state["phase_at"] = state["started_at"]
     _write(path, state, home)
+
+
+def mark_phase(home, phase: str) -> None:
+    """A tick crossed a phase boundary. Best-effort like every stamp here: a read of the
+    state file that races the writer must never fail the tick. The external watcher reads
+    `phase_at` advancing to separate a slow tick from a dead one."""
+    try:
+        path = _path(home)
+        state = _read(path)
+        state["phase"] = phase
+        state["phase_at"] = time.time()
+        _write(path, state, home)
+    except Exception:
+        pass
 
 
 def mark_completed(home, phases: dict[str, float] | None = None,
@@ -89,6 +113,9 @@ def mark_completed(home, phases: dict[str, float] | None = None,
     now = time.time()
     state["completed_ok_at"] = now
     state["completed_mono"] = time.monotonic()
+    state["phase"] = "completed"
+    state["phase_at"] = now
+    state.setdefault("pid", os.getpid())
     if duration_ms is not None:
         state["duration_ms"] = round(duration_ms, 1)
     state["error"] = None
