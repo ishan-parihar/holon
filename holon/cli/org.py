@@ -74,6 +74,18 @@ def cmd_status(args, k):
     except Exception as e:      # a report that cannot be computed is reported, not raised
         data["balance"] = None
         drives = f"drives: unreadable ({type(e).__name__}: {e})"
+    # The heal surface (round-6 verified foundation): two readings the operator could
+    # previously get only from raw SQL — how close each auto-fire is to its oscillation
+    # escalation (`settings.heal_osc`, write-only until now), and how concentrated the
+    # delegated approval queue is (one seat's backlog hiding behind a total). Contained
+    # like the others: a bad read costs one line, never the command.
+    try:
+        from holon.execution import heal_status
+        data["heal"] = heal_status.read(k, delegated)
+        healing_line = heal_status.brief(data["heal"])
+    except Exception as e:
+        data["heal"] = None
+        healing_line = f"heal: unreadable ({type(e).__name__}: {e})"
     # The variation ledger (docs/design/2026-11-18-the-two-drives-in-tandem.md §4.4, remediation
     # #5): what was tried, and what is still stated with nothing tried against it. It belongs on
     # THIS line because the balance reading's exploration-debt measure reads these two tables --
@@ -90,7 +102,7 @@ def cmd_status(args, k):
         f"awaiting YOUR approval: {len(mine)}   awaiting CEO/HOD approval: {len(delegated)}",
         f"needs your input: {len(needs)}   audit samples to judge: {data['audit_samples']}",
         f"organization: {data['departments']} departments, {data['employees']} employees · auth: {data['auth']}",
-        drives, ledger]))
+        drives, healing_line, ledger]))
 
 @command("chair-channels", "any",
          "the Chair's channel refs ([chair] channels) — a runtime that fronts a channel runs Chair "
