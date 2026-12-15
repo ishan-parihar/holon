@@ -226,7 +226,7 @@ BODY_PROBE_WINDOW_S = 1800
 #                 would prove nothing: "it operationalizes itself" is a claim about real runs.
 #   production -- fully autonomous. Only the Chair may put a row here (R4).
 #   retired    -- out of service, with a reason
-AUTOMATION_STATES = ("proposed", "testing", "production", "retired")
+AUTOMATION_STATES = ("proposed", "testing", "production", "retired", "draining", "tombstoned", "purged", "quarantined")
 
 # What KIND of automation a lifecycle row describes. Three populations carry them, in two
 # different tables: recurring schedules are operations, wake schedules are wakes, and the
