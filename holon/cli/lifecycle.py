@@ -321,7 +321,9 @@ def cmd_lifecycle_adopt(args, k):
          "one automation's quality dossier: what it actually wrote (measured), its runs by failure "
          "class, and how long it ran the last --run",
          arg("ref"), arg("--probe", help="a command to run twice, to see whether the output moves"),
-         arg("--runs", type=int, default=2, help="probe repetitions (default 2)"))
+         arg("--runs", type=int, default=2, help="probe repetitions (default 2)"),
+         arg("--timeout", type=float, default=None,
+             help="probe wall-clock bound in seconds (default: [efficiency] probe_timeout_s or 30)"))
 def cmd_lifecycle_dossier(args, k):
     """Accept the id the operator HOLDS -- a schedule id, a work id, or a `template:`/`work:` key.
 
@@ -343,7 +345,9 @@ def cmd_lifecycle_dossier(args, k):
         probed = False
         if args.probe:
             times = args.runs if getattr(args, "runs", None) and args.runs >= 2 else 2
-            d["probe"] = dossier.regression_probe(k, args.probe, times=times)
+            d["probe"] = dossier.regression_probe(
+                k, args.probe, times=times,
+                timeout_s=dossier.probe_timeout_s(k, getattr(args, "timeout", None)))
         # READ THE VERDICT, do not recompute it. The sweep has to reach the same answer from the
         # same dossier, and two copies of "what counts as proved" is the shape that drifts.
         _pr = d.get("probe") or {}
@@ -365,7 +369,9 @@ def cmd_lifecycle_dossier(args, k):
         d = dossier.build(k, args.ref, probe_command=args.probe)
         if args.probe:
             times = args.runs if getattr(args, "runs", None) and args.runs >= 2 else 2
-            d["probe"] = dossier.regression_probe(k, args.probe, times=times)
+            d["probe"] = dossier.regression_probe(
+                k, args.probe, times=times,
+                timeout_s=dossier.probe_timeout_s(k, getattr(args, "timeout", None)))
         _out(args, d)
         return
     raise SystemExit(f"no automation {args.ref!r}")

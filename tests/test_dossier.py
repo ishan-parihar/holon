@@ -276,6 +276,26 @@ class RegressionProbeCase(KernelCase):
         self.assertTrue(result["ran"])
         self.assertTrue(result["timed_out"], "a slow command must be cut off, not waited on")
 
+    def test_the_bound_is_configurable_and_refuses_absurd_values(self):
+        # A census-style probe slower than the 30s default timed out twice and recorded
+        # probed=1 on empty artefacts. The bound is the Chair's to raise (config or
+        # per-invocation), but a non-positive or absurd value is refused by name --
+        # a silent clamp would let the caller believe the bound moved when it did not.
+        k = self.k
+        self.assertEqual(dossier.probe_timeout_s(k), dossier.DEFAULT_PROBE_TIMEOUT_S)
+        self.assertEqual(dossier.probe_timeout_s(k, 120), 120.0)
+        with self.assertRaises(ValueError):
+            dossier.probe_timeout_s(k, 0)
+        with self.assertRaises(ValueError):
+            dossier.probe_timeout_s(k, dossier.MAX_PROBE_TIMEOUT_S + 1)
+        k.config = {**(k.config or {}), "efficiency": {"probe_timeout_s": 90}}
+        self.assertEqual(dossier.probe_timeout_s(k), 90.0)
+        result = dossier.regression_probe(k, "sleep 2; echo fixed", times=2,
+                                          timeout_s=dossier.probe_timeout_s(k, 10))
+        self.assertTrue(result["ran"])
+        self.assertFalse(result["timed_out"], "a raised bound must let the slow probe finish")
+        self.assertTrue(result["identical"])
+
 
 class DossierCase(KernelCase):
     """The whole artefact: the seven items, generated rather than written by hand."""

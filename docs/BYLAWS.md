@@ -314,6 +314,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[efficiency]` | `upgrade_content_max` | 32768 | bytes of pre-change file content the guard stores for revert; larger changes are judged but unrevertible |
 | `[efficiency]` | `telemetry_window_h` | 72 | lookback for the `runs.telemetry` refinement pass: chronic `Knowledge*` section truncation, `kb_search_hits == 0`, or guard friction inside the window opens one bounded `kernel:telemetry` proposal task per signal per department |
 | `[efficiency]` | `telemetry_min_runs` | 3 | telemetered runs a department needs inside `telemetry_window_h` before a signal may open a refinement task — the evidence floor against one noisy run |
+| `[efficiency]` | `probe_timeout_s` | 30 | wall-clock bound for one dossier regression probe (`holon lifecycle dossier --probe`): raise per instance here or per invocation with `--timeout` when a census-style probe is slower than 30s; non-positive or absurd (>600s) values are refused by name, never clamped |
 | `[skills]` | `refine_after_failures` | 3 | runs that loaded a stage-brief skill before its refinement is due anyway (§12) |
 | `[skills]` | `refine_after_rework` | 2 | loaded runs of one skill that were reworked before its refinement is due |
 | `[objectives]` | `review_every_days` | 7 | an objective is reviewed when its pool finishes a cycle, and at least this often while anything moves |
