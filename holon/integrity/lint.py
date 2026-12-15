@@ -23,6 +23,9 @@ Each finding is {severity: error | warning, rule, where, message}; errors fail C
             bundle's SELECTs name the contract columns, so drift cannot fail open invisibly
   BOUNDARY  the two stacks stay two (AGENTS.md law 10): a doc that calls Holon + the genome
             governance layer and the Chair's production venture runtime one system is an error
+  HEAL      every check the doctor can emit carries an explicit heal verdict in `heal.py`
+            (AGENT/CHAIR/SETTING/AUTO_CAPABLE sets), so no check silently defaults to
+            `report` at runtime — the decision is made in code review, not at 3am in a tick
   SCRUB     instance specifics stay out of the universal repo (AGENTS.md, "The universal repo and
             the personal overlay"): an absolute path under one host's home directory, a chat id or
             a bot-token shape in a published doc or test is an error, not something a later
@@ -47,7 +50,7 @@ from holon.core.db import checksum, migration_files
 
 PACKS = ("schema", "ref", "tests", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
          "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables",
-         "surface", "ad", "imports", "ssql", "plugin")
+         "surface", "ad", "imports", "ssql", "plugin", "heal")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
@@ -1282,6 +1285,42 @@ def pack_plugin(k, f: Findings) -> None:
                   f"plugin lint {h['name']!r} raised {type(e).__name__}: {e}",
                   remediation="fix the payload, or remove the hook from holon.plugin.toml",
                   command="holon plugin check")
+
+
+_ACK = re.compile(r"(?:reason\s*:\s*intentional\s*report|report\s*:\s*intentional|intentional\s*report)", re.I)
+
+
+def pack_heal(k, f: Findings) -> None:
+    """Every doctor check name appears in heal.py's verdict sets (round-6 verified).
+
+    The runtime default for an unlisted check is fail-closed `report` — load-bearing,
+    never flip it (see `heal.classify`). But a silent default means a new doctor check
+    decays into an incident-only reading with nobody having decided. This pack makes
+    the decision explicit in review: classify the check, or acknowledge it in
+    `_REPORT_OK` with a one-line reason (a reading is sometimes the right answer).
+    """
+    from holon.integrity import heal as _heal
+
+    doctor_src = Path(__file__).resolve().parent / "doctor.py"
+    src = doctor_src.read_text(errors="replace")
+    emitted = set(re.findall(r'add\("[a-z]+",\s*"([a-z_]+\.[a-z_]+)"', src))
+    classified = (set(_heal.AGENT_CHECKS) | set(_heal.CHAIR_CHECKS)
+                  | set(_heal.SETTING_CHECKS) | set(_heal.AUTO_CAPABLE_CHECKS)
+                  | set(getattr(_heal, "_REPORT_OK", ())))
+    for check in sorted(emitted - classified):
+        f.add("error", "heal.unclassified", "holon/integrity/heal.py",
+              f"doctor check {check!r} has no heal verdict: it silently defaults to "
+              f"`report` at runtime. Classify it (AGENT/CHAIR/SETTING/AUTO_CAPABLE) "
+              f"or record a reasoned _REPORT_OK entry in heal.py.",
+              remediation="add the check to a heal.py verdict set (or _REPORT_OK with reason)",
+              command="holon lint")
+    for check in sorted(classified - emitted):
+        # A verdict for a check doctor never emits is dead law — somebody renamed or
+        # removed the check and the repair routing still pretends to cover it.
+        f.add("warning", "heal.stale_verdict", "holon/integrity/heal.py",
+              f"heal verdict names {check!r}, which doctor.py never emits",
+              remediation="remove the stale verdict or restore the check",
+              command="holon lint")
 
 
 def pack_record(k, f: Findings) -> None:

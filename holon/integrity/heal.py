@@ -33,6 +33,52 @@ from pathlib import Path
 
 # A finding is the kernel's own record when the subject is in the instance or the tree it runs
 # from. These are the checks whose fix is a rewrite of something the kernel owns.
+# ── the decided `report` set (round-6 verified foundation) ─────────────────────
+# Every doctor check the runtime keeps as report-with-incident must be listed HERE by
+# decision, not by omission. `classify()` still defaults an unknown check to `report`
+# (fail-closed, never flipped); `holon lint` (pack `heal`) fails when doctor emits a
+# check that is in NO verdict set, so a new check gets its verdict in review instead
+# of silently decaying into an incident-only reading. Each entry states its reason.
+# Checks routing to `agent`/`auto` MUST stay out of this set — the lint pack counts a
+# check in both as classified, so keep them disjoint by review.
+_REPORT_OK = {
+    # Routing facts: the health they would repair is the routing layer itself; a
+    # dispatched repair cannot fix it (v15/v16 verified). Chair owns these.
+    "approve.age", "approvals.unreadable", "approvals.unreachable", "authority.range",
+    "authority.shadowed", "authority.unreadable", "budget.cap", "budget.results_advisory",
+    "classes.unknown", "classes.unstaffed", "config.autonomy", "config.read_only",
+    "graph.approver", "graph.claimed_run", "graph.stage_dead", "graph.stage_parent",
+    "graph.stuck", "graph.unstaffed", "heartbeat.stale", "heartbeat.tick",
+    "slots.unreadable", "slots.vacant",
+    # Structural readings: the incident IS the deliverable; no unattended fix exists.
+    "aos.up", "ad.unbound", "automation.duplicate", "automation.unseen",
+    "automation.untracked_timer", "backup.incomplete", "backup.partial",
+    "backup.same_device", "backup.stale", "backup.uncovered", "backup.unreadable",
+    "bylaws.orphan", "card.unreadable", "coldstart.backup", "coldstart.departments",
+    "coldstart.dispatches", "coldstart.employees", "coldstart.isolation",
+    "coldstart.runtime", "dept.headless", "dispatch.crashed", "dispatch.dead",
+    "dream.stale", "entropy.structural", "extstore.version", "failure.evidence_lost",
+    "failure.undiagnosable", "guards.empty", "incident.guard", "incident.structural",
+    "isolation.half", "isolation.off", "isolation.reach_check", "memory.context_oversize",
+    "memory.dangling_link", "memory.fts_parity", "memory.plaintext_secret",
+    "memory.supersede_cycle", "metrics.unpriced", "notify.failing", "notify.lag",
+    "notify.unreadable", "redundancy.duplicate", "redundancy.unmeasured",
+    "retention.overdue", "runs.expired", "schedule.missed", "runtime.log_errors", "schedule.failing",
+    "schedule.nowork", "schedule.refused", "schedule.skipping", "schedule.workdir",
+    "schema.migration", "scope.drift", "scope.stray", "security.chair_key",
+    "security.key_dir", "separation.approve", "separation.verify", "skills.export_stale",
+    "smoke.dead_subject", "smoke.elsewhere", "smoke.reach", "smoke.retired",
+    "smoke.unreachable", "smoke.unreadable", "smoke.verdicts", "stray.db",
+    "telegram.agent", "telegram.flood", "telegram.poller", "telegram.token",
+    "telegram.unit", "telegram.unreachable", "telegram.uptime", "unit.adopted_inactive",
+    "unit.scan", "workdir.missing", "code.dirty", "breaker.stage_scope",
+    "breaker.stage_scope_unreadable", "breaker.unreadable", "db.foreign_keys",
+    "db.integrity", "db.lock_contention", "db.schema_behind",
+    # Deliberately report (round-6 finding 2): they must never become agent/auto acts.
+    "heartbeat.tick", "approval.starvation",
+}
+
+
 SETTING_CHECKS = {"code.root"}
 CHAIR_CHECKS = {"audit.chain", "graph.approval_stale", "isolation.secrets", "security.home",
                 "security.auth", "card.authority", "watchdog.present"}
