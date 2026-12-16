@@ -1405,6 +1405,87 @@ class HousekeepingMixin:
                 out.append({"incident": row["id"], "title": row["title"], "closed": True})
         return out
 
+    def _mint_admission(self) -> tuple[int, int]:
+        """(cooldown hours, mints per cause per 24h) from `[healing]`; 0 turns a bound off.
+
+        Read live from the running kernel's config on every mint, never cached at boot: the
+        supervisor holds its config for the daemon's life, so a config-only re-size that needs
+        no restart must still take effect in the NEXT tick's sweep — the v11 lesson (`holon.toml`
+        edited after boot changed nothing observable until a restart)."""
+        h = (self.config.get("healing") or {})
+        return (int(h.get("incident_mint_cooldown_h", 0) or 0),
+                int(h.get("incident_mints_per_cause_per_day", 0) or 0))
+
+    def _mint_suppressed(self, title: str) -> bool:
+        """Per-generator admission at the mint (package item 6, 2026-12-16).
+
+        MEASURED LIVE 2026-12-15/16: incident roots minted at 353/h peak, and one subject
+        re-minted 29 times in 3h / 297 in 24h. `_incident_open` dedupes only against OPEN
+        incidents, and the resolvers close an incident the moment its condition reads
+        recovered — so a still-failing subject re-mints on the next sweep, forever. The
+        admission therefore persists ACROSS closure, keyed on the cause (`incident_key`):
+
+        - COOLDOWN: no new incident for a cause within `incident_mint_cooldown_h` of the
+          last mint for that cause (live or closed — the ledger row is the memory).
+        - DAILY CAP: no more than `incident_mints_per_cause_per_day` mints for one cause
+          in the trailing 24h, counted from the same ledger.
+
+        Every suppression is COUNTED in `settings` (`mint_suppressed:<key>`,
+        `mint_suppressed_total`) so the bound stays visible instead of silent — a mint that
+        never happened must still be readable, or nobody can tell a quiet estate from a
+        blind one. `_incident` calls this inside its `write_txn`, so the check and the
+        insert share one lock exactly as the dedupe does. 0 on either bound turns it off
+        (the file's convention for an unnamed window); both off is the pre-2026-12-16 shape.
+        """
+        cooldown_h, per_day = self._mint_admission()
+        if not cooldown_h and not per_day:
+            return False
+        key = self.incident_key(title)
+        now_s = now()
+        reason = None
+        if cooldown_h:
+            last = self._setting(f"mint_last:{key}")
+            if last:
+                age_h = (datetime.now(timezone.utc)
+                         - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds() / 3600.0
+                if age_h < cooldown_h:
+                    reason = "cooldown"
+        if reason is None and per_day:
+            raw = self._setting(f"mint_ledger:{key}") or "[]"
+            try:
+                stamps = [t for t in json.loads(raw)
+                          if (datetime.now(timezone.utc)
+                              - datetime.fromisoformat(str(t).replace("Z", "+00:00"))).total_seconds() < 86400]
+            except (ValueError, TypeError):
+                stamps = []
+            if len(stamps) >= per_day:
+                reason = "daily-cap"
+        if reason is not None:
+            self.wconn.execute(
+                "INSERT INTO settings(key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",
+                (f"mint_suppressed:{key}", "1"))
+            self.wconn.execute(
+                "INSERT INTO settings(key, value) VALUES ('mint_suppressed_total', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1",
+                ("1",))
+            return True
+        # Admitted: stamp the cause's mint memory before the caller's insert lands, so the
+        # next sweep sees this mint even if the incident closes within the hour.
+        self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                           (f"mint_last:{key}", now_s))
+        if per_day:
+            try:
+                stamps = [t for t in json.loads(self._setting(f"mint_ledger:{key}") or "[]")
+                          if (datetime.now(timezone.utc)
+                              - datetime.fromisoformat(str(t).replace("Z", "+00:00"))).total_seconds() < 86400]
+            except (ValueError, TypeError):
+                stamps = []
+            stamps.append(now_s)
+            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                               (f"mint_ledger:{key}", json.dumps(stamps)))
+        return False
+
     def _incident(self, title: str, intent: str) -> dict | None:
         dept = self.config["healing"]["incident_dept"]
         try:
@@ -1424,6 +1505,8 @@ class HousekeepingMixin:
         # lock, which is what `write_txn`'s own docstring says it is for.
         with write_txn(self.wconn):
             if self._incident_open(title):
+                return None
+            if self._mint_suppressed(title):
                 return None
             # `_add_work`, not `add_work`: the public one opens its own transaction and nesting it
             # inside this one raises "cannot start a transaction within a transaction". The

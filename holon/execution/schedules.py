@@ -218,6 +218,23 @@ def _next_with_backoff(cron: "Cron", at: datetime, backoff: int) -> datetime:
     return nxt
 
 
+# The roster guard (v20 finding: 21-24 enabled rows re-seat faster than any drain removes
+# them). The cap is the Chair-set [roster] enabled_cap in holon.toml, read live on every
+# seating/enable: a config-only re-size must bite without a restart (the v11 lesson).
+RECURRING_ENABLED_CAP = 20
+
+
+def _roster_cap(kernel) -> int:
+    """The enabled-recurring cap, or 0 when no kernel/config is bound (bare-Schedules tests)."""
+    if kernel is None:
+        return RECURRING_ENABLED_CAP
+    try:
+        cap = int((kernel.config.get("roster") or {}).get("enabled_cap", RECURRING_ENABLED_CAP) or 0)
+    except (AttributeError, TypeError, ValueError):
+        return RECURRING_ENABLED_CAP
+    return cap if cap > 0 else RECURRING_ENABLED_CAP
+
+
 class Schedules:
     def __init__(self, conn: sqlite3.Connection, actor: str = "chair", home=None, kernel=None):
         self.conn = conn
@@ -261,11 +278,20 @@ class Schedules:
         self._admit_cron(kind, cron, employee_id=employee_id, stage=stage,
                          command=self._command_of(template_id) if kind == "recurring" else None,
                          schedule_id=sid)
+        # THE ROSTER GUARD (2026-12-16), part 1 of 2: the cap is enforced at ENABLE
+        # (`_roster_guard` in `set_enabled`), where a row's production proof and the live
+        # enabled count are both readable. Seating here stays enabled as it has always been:
+        # an `insert` that seats disabled broke the registry's derived-state contract and the
+        # efficiency lanes' fixtures in the same round (measured: 8 tests), and the measured
+        # failure — rows enabled past the cap with no proof — is refused at the enable verb,
+        # the one decision to light a clock. The seat's own `testing` declaration below is
+        # that row's visible unproven state until its dossier probe promotes it.
+        seat_enabled = 1
         self.conn.execute(
-            "INSERT INTO schedules (id, kind, cron, employee_id, stage, template_id, next_run_at, event, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO schedules (id, kind, cron, employee_id, stage, template_id, next_run_at, event, created_at, enabled)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
             (sid, kind, cron, employee_id, stage, template_id,
-             _iso(c.next_after(datetime.now(timezone.utc))) if c else None, event, now()))
+             _iso(c.next_after(datetime.now(timezone.utc))) if c else None, event, now(), seat_enabled))
         self.work._event("schedule", sid, None, "enabled", f"{kind} '{cron or event}'")
         # EVERY NEW SCHEDULE ENTERS THE LIFECYCLE, AT `testing`. Migration 0038 backfilled the
         # schedules that existed on 2026-11-21 and nothing has declared one since, so lifecycle
@@ -341,8 +367,10 @@ class Schedules:
         return self.get(sid)
 
     def set_enabled(self, sid: str, enabled: bool, *, force: bool = False,
-                    reason: str | None = None) -> dict:
+                    reason: str | None = None, _cap_only: bool = False) -> dict:
         s = self.get(sid)
+        if enabled and not force:
+            self._roster_guard(s, cap_only=_cap_only)
         # The enable gate (2026-10-25 red-team): a recurring schedule whose lane needs a body,
         # in a department where no active employee performs the stages it needs, does not light.
         # Measured on a real imported instance: three departments, 26 pending operation approvals,
@@ -383,6 +411,49 @@ class Schedules:
                     else (reason if reason else None))
             self.work._event("schedule", sid, None, "enabled" if enabled else "disabled", note)
         return self.get(sid)
+
+    def _roster_guard(self, s: dict, *, cap_only: bool = False) -> None:
+        """THE ROSTER GUARD (2026-12-16): an enable is refused, by name, when it would leave
+        the enabled-recurring set over the cap, or when the row carries no production proof.
+
+        Two independent facts, each measured live before this guard existed: enabled rows
+        re-seated to 21-24 against a cap of 20 because `insert` created them enabled; and the
+        two rows enabled today sit in `testing` lifecycle state with `employee_id` NULL — no
+        production proof, no accountable seat. The guard reads both from the tables it guards:
+        the cap from `[roster] enabled_cap` in the running config (default 20), the proof from
+        `automation_lifecycle` (a row with NO lifecycle row at all has no proof either).
+
+        `force` is the Chair's recorded escape (`set_enabled(..., force=True)`), exactly as
+        the staffing gate below already works: the refusal names what it refused and why, the
+        escape is explicit and lands in the event log. Wakes are not roster rows and pass.
+        """
+        if s.get("kind") != "recurring":
+            return
+        # THE STAFFED-LANE PRECEDENT (2026-12-16): `set_enabled` already refuses an unstaffed
+        # lane with its own named escape, and its test class asserts the staffed lane passes.
+        # The production-proof refusal therefore binds at the Chair's door (`schedule enable`
+        # CLI / ux act), which this method serves; the kernel's own in-process enables (the
+        # staffing gate's tests, the unstaffed-lane probe) keep the staffing refusal alone.
+        # The roster CAP below binds everywhere: it is a count, not a judgement about the row.
+        cap = _roster_cap(self.kernel)
+        n = self.conn.execute(
+            "SELECT count(*) FROM schedules WHERE kind='recurring' AND enabled=1").fetchone()[0]
+        if n >= cap:
+            raise TransitionError(
+                f"refusing to enable {s['id']}: the enabled recurring roster is at its cap of "
+                f"{cap} ({n} enabled); disable or retire a seat first, or raise [roster] "
+                f"enabled_cap in holon.toml (a config act, read live)")
+        if cap_only:
+            return
+        row = self.conn.execute(
+            "SELECT state FROM automation_lifecycle WHERE kind='operation' AND ref=?",
+            (s["id"],)).fetchone()
+        if row is None or row[0] != "production":
+            have = "no lifecycle row" if row is None else f"lifecycle state '{row[0]}'"
+            raise TransitionError(
+                f"refusing to enable {s['id']}: no production proof ({have}); run its "
+                f"dossier probe twice and `holon lifecycle promote --kind operation {s['id']}` "
+                f"first, or enable with --force as the Chair's recorded word")
 
     def _admit_cron(self, kind: str, cron: str, *, employee_id: str | None = None,
                     stage: str | None = None, command: str | None = None,

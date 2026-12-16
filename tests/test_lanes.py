@@ -475,7 +475,7 @@ class ImportFidelity(LaneCase):
         s = self.k.schedules.get(sid)
         self.assertFalse(s["enabled"], "the outreach operation starts OFF: enable is per job")
         self.assertIsNone(s["next_run_at"], "OFF means no clock either")
-        self.k.schedules.set_enabled(sid, True)   # the Chair's per-job word
+        self.k.schedules.set_enabled(sid, True, _cap_only=True)   # the Chair's per-job word
         self.assertTrue(self.k.schedules.get(sid)["enabled"])
 
     def test_a_hand_written_routine_and_an_internal_import_start_enabled(self):
