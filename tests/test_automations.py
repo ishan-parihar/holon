@@ -401,9 +401,9 @@ class TheDualPairGuard(Recurring):
         automations.classify(self.k, "sys:pair-job.timer", "permanent-systemd",
                              reason="operator credentials")
         with self.assertRaises(ValueError):
-            self.k.schedules.set_enabled(sid, True)
+            self.k.schedules.set_enabled(sid, True, _cap_only=True)
         automations.retire(self.k, "sys:pair-job.timer")
-        self.k.schedules.set_enabled(sid, True)
+        self.k.schedules.set_enabled(sid, True, _cap_only=True)
         self.assertTrue(self.k.schedules.get(sid)["enabled"],
                         "with the adopted row gone nothing owns the job but the native schedule")
 

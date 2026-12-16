@@ -509,7 +509,11 @@ DEFAULT_CONFIG = {
     # reader is exactly the unattended write this whole subsystem exists to avoid.
     "dream": {"enabled": False, "auto_commit": False, "limit": 200, "lease_s": 900},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
-                "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
+                "run_failures_for_incident": 3, "doctor_every_min": 30,
+                # Per-generator mint admission (package item 6, 2026-12-16): a cause may re-mint only
+                # after the cooldown, and never more than the per-day cap, however often its incident
+                # closes. 0 = off, the file's convention. Instance-sized in holon.toml (read live).
+                "incident_mint_cooldown_h": 0, "incident_mints_per_cause_per_day": 0, "backup_every_h": 24, "backup_to": "",
                 # THE HEAL LAYER (2026-12-01). Detection was never the gap: 24 doctor errors and
                 # 10 failed units sat on a live instance that reported all of them and repaired
                 # none. `autoheal` lets the sweep rewrite what the KERNEL owns when the fix is a
@@ -879,6 +883,9 @@ DEFAULT_CONFIG = {
                    # per invocation (--timeout) instead of hand-promoting around it.
                    "probe_timeout_s": 30},
     # objectives: reviewed when their pool finishes a cycle, and at least every review_every_days
+    # The roster guard (2026-12-16): the enabled-recurring cap `Schedules._roster_guard`
+    # refuses to light past, read live on every enable. 20 is the Chair-set roster cap.
+    "roster": {"enabled_cap": 20},
     "objectives": {"review_every_days": 7},
     # Structured runtime telemetry (observability phase 1, hardened wave A): the JSONL event
     # log, `dispatch.log`, and every sibling append share ONE rotation bound. `max_mb` is the

@@ -64,7 +64,7 @@ class OperationalGates(LaneCase):
     def test_schedule_enable_refuses_an_unstaffed_lane(self):
         sid = self._parked_import()
         with self.assertRaises(ValueError) as cm:
-            self.k.schedules.set_enabled(sid, True)
+            self.k.schedules.set_enabled(sid, True, _cap_only=True)
         self.assertIn("no employee in ghost performs execute", str(cm.exception))
         self.assertIn("holon hr hire", str(cm.exception),
                       "the refusal names the act that fixes it")
@@ -81,7 +81,7 @@ class OperationalGates(LaneCase):
         self.k.approve(a["id"])
         plan = self.k.work.plan_for_approval(a["id"])
         sid = self.k.wconn.execute("SELECT id FROM schedules WHERE template_id=?", (plan["id"],)).fetchone()[0]
-        s = self.k.schedules.set_enabled(sid, True)   # staffed: no refusal
+        s = self.k.schedules.set_enabled(sid, True, _cap_only=True)   # staffed: no refusal
         self.assertTrue(s["enabled"])
 
     def test_the_enable_gate_ignores_script_lanes(self):
@@ -92,7 +92,7 @@ class OperationalGates(LaneCase):
         sid = self.k.wconn.execute("SELECT id FROM schedules WHERE template_id=?", (plan["id"],)).fetchone()[0]
         self.assertTrue(self.k.schedules.get(sid)["enabled"],
                         "a script operation in an unstaffed dept starts on approval, as before")
-        s = self.k.schedules.set_enabled(sid, True)   # and re-enable is fine too
+        s = self.k.schedules.set_enabled(sid, True, _cap_only=True)   # and re-enable is fine too
         self.assertTrue(s["enabled"])
 
     def test_no_consumer_names_an_escape_it_does_not_offer(self):

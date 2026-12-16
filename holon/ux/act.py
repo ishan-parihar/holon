@@ -93,7 +93,7 @@ def run(k, verb: str, target: str = "", text: str = "", *,
         k.work.ack([target])
         out = {"id": target, "acked": True}
     elif verb == "schedule-enable":
-        out = k.schedules.set_enabled(target, True, force=force)
+        out = k.schedules.set_enabled(target, True, force=force, _cap_only=True)
     elif verb == "schedule-disable":
         out = k.schedules.set_enabled(target, False, reason=note or None)
     elif verb == "breaker-release":
