@@ -133,6 +133,14 @@ class StagnationSensor(KernelCase):
         titles = [r["title"] for r in self.k.wconn.execute(
             "SELECT title FROM tasks WHERE title LIKE 'Cross-department synthesis:%'")]
         self.assertTrue(titles, titles)
+        # The escalation is OWNED work, not a report: head_id is bound and a 24h due is set.
+        row = self.k.wconn.execute(
+            "SELECT assignee,due FROM tasks WHERE title LIKE 'Cross-department synthesis:%' "
+            "ORDER BY created_at DESC LIMIT 1").fetchone()
+        head = self.k.wconn.execute("SELECT head_id FROM departments WHERE slug='eng'").fetchone()[0]
+        if head:
+            self.assertEqual(row["assignee"], head, row)
+        self.assertIsNotNone(row["due"], row)
 
     def test_verified_progress_resets_the_streak(self):
         self._fires(4)

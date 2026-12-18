@@ -729,9 +729,14 @@ def stagnation_scan(k, *, now: datetime | None = None) -> dict:
                         f"Department `{slug}` is in an unreflective loop: {why}. Distil what "
                         "failed across departments, write the structured lesson into the org "
                         "knowledge base, and recommend the exact strategic adjustment (retire "
-                        "the loop, change its lane, or re-scope the objective).",
+                        "the loop, change its lane, or re-scope the objective). The department "
+                        "head owns the triage; an unowned signal is not a closed loop.",
                         dept=dept["id"], source="kernel", task_class="improvement",
-                        requested_by="kernel:stagnation")
+                        requested_by="kernel:stagnation", assignee=dept.get("head_id"),
+                        due=_iso(now + timedelta(hours=24)),
+                        acceptance="within 24h: name the failing schedule(s), land a verified "
+                                   "fix or file a schedule-retire proposal with the measured "
+                                   "evidence, and record the post-change artifact count")
                 except Exception:
                     pass
                 briefing.push_p0(k, key, title,
