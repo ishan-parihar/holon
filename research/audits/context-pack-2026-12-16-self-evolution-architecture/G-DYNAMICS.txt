@@ -1,0 +1,25 @@
+# forces, measured, not anecdotes (live DB, 2026-12-16 21:40+05:30 IST)
+
+## Triage failure mode under load (the false-negative risk)
+- withholding guardrail: doctor was 16-18 ERR with 25-293 open approvals; heal verdicts almost never flip any check — only isolation.reach and breaker.unreleasable are 'agent', the rest default to 'report'.
+- starvation alarm: approval.starvation counts WORKS awaiting approval (i.e. in-flight backlog), not individual waiting humans. With >1400 ready chains and 'needs_input'
+  converging to 1,480, the starvation signal reports an aggregate that never clears; chair cannot tell whether a pending item is novel, blocked, or redundant.
+
+## The fan-out problem
+- 36 employees, 13 departments, 2 departments headless (LifeOS, Pioneer), 1 CEO seat (Ava) owns BOTH the Executive Office and carries executor+head+planner+steward.
+- There is NO chief-of-staff / deputy / auditor seat and no dept-scoped authority rows. authority rows are GLOBAL: emp_01M79F2CZ39QVKGMF9HG9D3B92 (Tess) has
+  max_grade=1 on improvement/skill-refinement (explicit), but wildcard-rows of HODs grant 2 (chair wildcard grants 4). No dept scoping exists.
+- All other depts are head + researcher + executor. No dept has a verifier-labelled head distinct from executor/planner/researcher/steward roles filled by one person.
+
+## Closed loops already engineered but NOT closed
+- balance.py (integrity/) reads delivery vs Telegram context for a week and writes report only. Never blocks, never escalates, nobody owns outcome.
+- dreaming (capabilities/dream): file_fallback with review_dir ~/holon/data/dreaming/review/, auto_commit=False. Intended for self-consolidation; no consumer.
+- reflection (capabilities/reflection): llm summarizer object, no automatic feed into prompts/skills.
+- playbook refinements: PROCEED_THRESHOLD 30 accumulated approvals before a refinement is even PROPOSED. At 365/24h approve rate, that is <2h of approvals — yet zero refinements have landed and the Ava approval queue above shows them stalled at skill-refinement/skill drift classes.
+- doctor + watch_probe know failures the tick produces. They report; nothing routes a failed check to a body that can act on it with authority.
+
+## Telegram snapshot (owner-pasted 2026-12-16 ~19:09-21:15 IST, unedited)
+- Pulse 4,834-4,836 open works | 1,511-1,512 questions | 181-182 incidents open | 0-1 merge-audits pending.
+- 'Needs you' 8 -> 1 in ~2h. Ava-approval blockers on G3/G2 approvals, all improvement/skill-refinement/operation- script-lane classes.
+- 2 new/recurring CRITICAL lines: OSS Growth 0 artifact-verified results (6 recurring firings + 2 outputs / 7d) and Career Pipeline 72% fail rate (168/234 runs / 7d).
+- NEITHER has an authored remediation path in automation; both are verified failures from doctor-class checks that nobody is closing.

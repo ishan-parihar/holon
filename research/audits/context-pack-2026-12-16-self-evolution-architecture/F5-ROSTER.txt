@@ -1,0 +1,128 @@
+# roster & authority (2026-12-16 21:40+05:30 IST)
+
+## departments (13, 11 headed)
+
+- Architectural Leads: head=set, employees=3
+- Career Pipeline: head=set, employees=3
+- Community LoO: head=set, employees=4
+- Executive Office: head=set, employees=3
+- Freelance Agency: head=set, employees=3
+- LifeOS: head=NONE, employees=0
+- Operations: head=set, employees=3
+- Opportunity Recon: head=set, employees=3
+- Oss Growth: head=set, employees=3
+- Pioneer: head=NONE, employees=0
+- Platform Ops: head=set, employees=4
+- Tools: head=set, employees=4
+- Trading Ops: head=set, employees=3
+
+## employees (36)
+
+Architectural Leads | ARC-checker | ["researcher", "verifier"] | active | conc=3
+Architectural Leads | ARC-lead | ["head", "steward"] | active | conc=1
+Architectural Leads | Sena | ["executor", "planner"] | active | conc=3
+Career Pipeline | CAR-checker | ["researcher", "verifier"] | active | conc=3
+Career Pipeline | CAR-lead | ["head", "steward"] | active | conc=1
+Career Pipeline | Nila | ["executor", "planner"] | active | conc=3
+Community LoO | LoO Checker | ["researcher", "verifier"] | active | conc=3
+Community LoO | LoO Conversational | ["executor"] | active | conc=2
+Community LoO | LoO Lead | ["head", "steward"] | active | conc=1
+Community LoO | LoO Maker | ["executor", "planner"] | active | conc=3
+Executive Office | Ava | ["executor", "head", "planner", "steward"] | active | conc=2
+Executive Office | Uma | ["researcher"] | active | conc=3
+Executive Office | Vik | ["verifier"] | active | conc=3
+Freelance Agency | FRE-checker | ["researcher", "verifier"] | active | conc=3
+Freelance Agency | FRE-lead | ["head", "steward"] | active | conc=1
+Freelance Agency | Remy | ["executor", "planner"] | active | conc=3
+Operations | Ops Checker | ["researcher", "verifier"] | active | conc=3
+Operations | Ops Lead | ["head", "steward"] | active | conc=3
+Operations | Ops Maker | ["executor", "planner"] | active | conc=3
+Opportunity Recon | OPP-checker | ["researcher", "verifier"] | active | conc=3
+Opportunity Recon | OPP-lead | ["head", "steward"] | active | conc=1
+Opportunity Recon | OPP-maker | ["executor", "planner"] | active | conc=3
+Oss Growth | Cato | ["researcher", "verifier"] | active | conc=3
+Oss Growth | Iris | ["head", "steward"] | active | conc=1
+Oss Growth | Nyx | ["executor", "planner"] | active | conc=3
+Platform Ops | Ada | ["executor", "planner"] | active | conc=3
+Platform Ops | Juno | ["executor", "planner"] | active | conc=3
+Platform Ops | Rook | ["head", "steward"] | probation | conc=1
+Platform Ops | Ves | ["researcher", "verifier"] | probation | conc=1
+Tools | Cara | ["researcher", "verifier"] | active | conc=3
+Tools | Milo | ["executor", "planner"] | active | conc=3
+Tools | Oto | ["executor", "planner", "researcher", "verifier"] | active | conc=3
+Tools | Tess | ["head", "steward"] | active | conc=1
+Trading Ops | TRD-checker | ["researcher", "verifier"] | probation | conc=1
+Trading Ops | TRD-lead | ["head", "steward"] | probation | conc=1
+Trading Ops | TRD-maker | ["executor", "planner"] | probation | conc=1
+
+## authority rows (max_grade by class)
+
+- chair :: * :: 1 rows, max_grade=4
+- emp:emp_01M4RAJZB7EPSJDH2HKE17F0JN :: * :: 1 rows, max_grade=2
+- emp:emp_01M4RAJZB7EPSJDH2HKE17F0JN :: improvement :: 1 rows, max_grade=2
+- emp:emp_01M4RAJZB7EPSJDH2HKE17F0JN :: skill-refinement :: 1 rows, max_grade=2
+- emp:emp_01M5DYT6K005920WY8YWRPCK93 :: * :: 1 rows, max_grade=3
+- emp:emp_01M5DYT6K005920WY8YWRPCK93 :: improvement :: 1 rows, max_grade=3
+- emp:emp_01M5DYT6K005920WY8YWRPCK93 :: incident :: 1 rows, max_grade=3
+- emp:emp_01M5DYT6K005920WY8YWRPCK93 :: repair :: 1 rows, max_grade=3
+- emp:emp_01M5DYT6K005920WY8YWRPCK93 :: skill-refinement :: 1 rows, max_grade=3
+- emp:emp_01M5DYT6K005920WY8YWRPCK93 :: social-publishing-fix :: 1 rows, max_grade=3
+- emp:emp_01M5DYT6K005920WY8YWRPCK93 :: defect :: 1 rows, max_grade=2
+- emp:emp_01M76P6W92AKXZ3PPDG1QV8CS1 :: * :: 1 rows, max_grade=2
+- emp:emp_01M76P6W92AKXZ3PPDG1QV8CS1 :: improvement :: 1 rows, max_grade=2
+- emp:emp_01M76P6W92AKXZ3PPDG1QV8CS1 :: skill-refinement :: 1 rows, max_grade=2
+- emp:emp_01M76Z7AQ959B30E0K6RD5HQGJ :: * :: 1 rows, max_grade=2
+- emp:emp_01M76Z7AQ959B30E0K6RD5HQGJ :: improvement :: 1 rows, max_grade=2
+- emp:emp_01M76Z7AQ959B30E0K6RD5HQGJ :: routine-repair :: 1 rows, max_grade=2
+- emp:emp_01M76Z7B08AESSPVZW0851EPCD :: * :: 1 rows, max_grade=2
+- emp:emp_01M76Z7B08AESSPVZW0851EPCD :: improvement :: 1 rows, max_grade=2
+- emp:emp_01M76Z7B08AESSPVZW0851EPCD :: skill-refinement :: 1 rows, max_grade=2
+- emp:emp_01M76Z7BDPGS2R8PSNPVJDSJD0 :: improvement :: 1 rows, max_grade=3
+- emp:emp_01M76Z7BDPGS2R8PSNPVJDSJD0 :: * :: 1 rows, max_grade=2
+- emp:emp_01M76Z7BPJ1MGAJ3HNGKWNS2KQ :: * :: 1 rows, max_grade=2
+- emp:emp_01M76Z7BPJ1MGAJ3HNGKWNS2KQ :: improvement :: 1 rows, max_grade=2
+- emp:emp_01M76Z7BPJ1MGAJ3HNGKWNS2KQ :: skill-refinement :: 1 rows, max_grade=2
+- emp:emp_01M779BRBFDFN867EJWSHC3NT7 :: * :: 1 rows, max_grade=2
+- emp:emp_01M779BRBFDFN867EJWSHC3NT7 :: improvement :: 1 rows, max_grade=2
+- emp:emp_01M779BRBFDFN867EJWSHC3NT7 :: skill-refinement :: 1 rows, max_grade=2
+- emp:emp_01M79F2CZ39QVKGMF9HG9D3B92 :: * :: 1 rows, max_grade=2
+- emp:emp_01M79F2CZ39QVKGMF9HG9D3B92 :: daily-quote-verification :: 1 rows, max_grade=2
+- emp:emp_01M79F2CZ39QVKGMF9HG9D3B92 :: verify-social-publish :: 1 rows, max_grade=2
+- emp:emp_01M79F2CZ39QVKGMF9HG9D3B92 :: improvement :: 1 rows, max_grade=1
+- emp:emp_01M79F2CZ39QVKGMF9HG9D3B92 :: skill-refinement :: 1 rows, max_grade=1
+- emp:emp_01M85S48GKZ4BKN39T9B8P0SHS :: * :: 1 rows, max_grade=2
+- emp:emp_01M85S48GKZ4BKN39T9B8P0SHS :: defect :: 1 rows, max_grade=2
+- emp:emp_01M85S48GKZ4BKN39T9B8P0SHS :: improvement :: 1 rows, max_grade=2
+- emp:emp_01M85S48GKZ4BKN39T9B8P0SHS :: incident :: 1 rows, max_grade=2
+- emp:emp_01M85S48GKZ4BKN39T9B8P0SHS :: repair :: 1 rows, max_grade=2
+- emp:emp_01M9VCFK5TE0ZQ94MHGXN7QRYA :: drift-escalation :: 1 rows, max_grade=2
+- emp:emp_01M9VCFK5TE0ZQ94MHGXN7QRYA :: refit-audit :: 1 rows, max_grade=2
+- emp_01M5DYT6K005920WY8YWRPCK93 :: defect :: 1 rows, max_grade=3
+- emp_01M5DYT6K005920WY8YWRPCK93 :: improvement :: 1 rows, max_grade=3
+- emp_01M5DYT6K005920WY8YWRPCK93 :: incident :: 1 rows, max_grade=3
+- emp_01M5DYT6K005920WY8YWRPCK93 :: repair :: 1 rows, max_grade=3
+- emp_01M5DYT6K005920WY8YWRPCK93 :: skill-refinement :: 1 rows, max_grade=3
+- emp_01M5DYT6K005920WY8YWRPCK93 :: social-publishing-fix :: 1 rows, max_grade=3
+
+## enabled recurring (with task title)
+
+- 0 11 * * * sch_01M6NG94DX production plan: Routine: daily-apply-digest
+- 17 5 * * * sch_01M76WZDPJ production plan: Operation: Reddit job-lead scan
+- 30 3 * * * sch_01M779SGZH production plan: Operation: credibility-funnel-triage
+- 0 6 * * * sch_01M7DYGEVP production plan: Operation: capability integrity: daily gate
+- 0 8 * * * sch_01M8A09JVF production plan: Operation: Daily read-only department record export (script lane, no 
+- 0 7 * * * sch_01M8BVB8PB production plan: Operation: Keep the fleet in sync on a cron, not on a body
+- 0 10 * * * sch_01M8D7J79E production plan: Operation: Digest dependency preflight (cron, daily 10:00)
+- 30 12 * * * sch_01M99ST1DD production plan: Operation: estate-integrity-daily
+- */5 * * * * sch_01M9BA6MEW production plan: Operation: Sweep heartbeat tick freshness every 5 minutes (recurring 
+- 0 9 * * 1 sch_01M9M2BYSF production plan: Operation: Measure approval gate latency weekly
+- 30 * * * * sch_01M9MF2C0Z production plan: Operation: Operation: Sweep the isolation.reach doctor check hourly a
+- 0 * * * * sch_01M9PVYBZT production plan: Operation: Seat hourly failed-unit sweep for unit.failed
+- 0 9 * * * sch_01M9Q5WQTJ production plan: Operation: Daily script-lane snapshot of opportunity-recon rejection_
+- 0 9 * * 1 sch_01M9QNS76K production plan: Operation: Weekly timer liveness check for loo-events-notify
+- 0 9 * * * sch_01M9RCX63N production plan: Operation: Recurring read-only audit for illegible script failures
+- 15 9 * * 1 sch_01M9SPSBBM production plan: Operation: Weekly loo-events-notify refusal-ledger check
+- 5 * * * * sch_01M9WBGD55 production plan: Operation: Hourly liveness check on sole failed-unit sweep
+- 17 3 * * * sch_01M9VZMC8T testing plan: Seat daily SLO verifier as enabled production recurring operation (co
+- 4,19,34,49 * * * * sch_01M9X80GJR testing plan: Operation: Trading Ops: ledger-sync (15m VPS read-only pull)
+- 17 * * * * sch_01M9YAEY0T testing plan: Operation: Seat the hourly telegram.serve sweep at minute 17

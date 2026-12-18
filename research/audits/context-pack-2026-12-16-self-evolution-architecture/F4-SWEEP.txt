@@ -1,0 +1,60 @@
+                out.append({"authority_expired": expired, "rerouted": len(moved)})
+        # Policy-gated internal approvals (`[governance] internal_approve_*`): routine plans at
+        # or under the grade ceiling inside the named classes are decided by the policy, with
+        # `policy:internal_approve` as the recorded decider — the same escape
+        # `operation_auto_approve` uses. Anything that would arm an operation, split a
+        # decomposition, or carry an `apply` payload is held for a person: auto-approving those
+        # would bypass the gate the payload exists to pass through.
+        gov = self.config.get("governance") or {}
+        max_grade = int(gov.get("internal_approve_max_grade", 0) or 0)
+        classes = list(gov.get("internal_approve_classes") or [])
+        # Hourly, like every other sweep in this function: `_efficiency_audit` itself runs
+        # every tick, and an ungated decide loop would spend the whole ready queue in minutes.
+        ia_due = not self._setting("internal_approve_ts") or self._setting(
+            "internal_approve_ts") <= (now - timedelta(hours=1)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        if max_grade > 0 and classes and ia_due:
+            with write_txn(self.wconn):
+                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('internal_approve_ts', ?)",
+                                   (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
+            marks = ",".join("?" * len(classes))
+            rows = self.wconn.execute(
+                "SELECT id, grade, coalesce(task_class,'*') AS tc FROM tasks "
+                "WHERE stage='approve' AND status='ready' AND grade<=? "
+                f"AND coalesce(task_class,'*') IN ({marks}) ORDER BY grade, created_at",
+                [max_grade, *classes]).fetchall()
+            decided = 0
+            for r in rows[:25]:  # bounded per cycle: the sweep cannot spend the queue in one pass
+                try:
+                    plan = self.work.plan_for_approval(r["id"])
+                    body = (plan.get("output") or {}).get("body") or {}
+                    if body.get("apply") or body.get("command") or body.get("cron") \
+                            or body.get("kind") == "decompose":
+                        continue
+                    self.decide(r["id"], "approve",
+                                f"auto-approved by [governance] internal_approve: "
+                                f"G{r['grade']} {r['tc']} inside the pre-authorized classes",
+                                decider="policy:internal_approve")
+                    decided += 1
+                except Exception:
+                    continue  # a row that cannot be decided stays for its approver
+            if decided:
+                out.append({"internal_approve": decided, "scanned": len(rows)})
+        # The unreflective-loop sensor (`[cadence] stagnation_every_h`): departments with
+        # declared objectives whose recurring work keeps firing with zero verified progress
+        # escalate — a synthesis task opens and a Tier-1 briefing row queues.
+        s_every_h = float((self.config.get("cadence") or {}).get("stagnation_every_h", 24) or 0)
+        if s_every_h > 0:
+            last = self._setting("stagnation_ts")
+            if not last or last <= (now - timedelta(hours=s_every_h)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"):
+                rep = efficiency.stagnation_scan(self, now=now)
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('stagnation_ts', ?)",
+                                       (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
+                if rep.get("stagnant") or rep.get("escalated"):
+                    out.append({"stagnation": rep})
+        return out
+
+    def _efficiency_quarantined(self, slug: str, name: str) -> bool:
+        """Whether the upgrade guard's cooldown still covers this artifact (refinement skips it)."""

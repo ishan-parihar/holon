@@ -1,0 +1,116 @@
+        # one lane's calibration, so it keeps the configured `pass_p` deliberately.
+        c, bar = self.config["playbooks"], float(self.decider.cfg["pass_p"])
+        out = []
+        for name, dept_id in self.wconn.execute(
+                "SELECT DISTINCT playbook, dept_id FROM tasks WHERE stage IS NULL AND playbook IS NOT NULL").fetchall():
+            slug = self._dept_slug(dept_id)
+            pb = playbooks.read(self.skills, slug, name) if slug else None
+            if not pb:
+                continue
+            if self._efficiency_quarantined(slug, name):
+                continue  # the upgrade guard reverted this artifact; refinement waits out the cooldown
+            title = f"Refine playbook: {name}"
+            last = self.wconn.execute("SELECT max(created_at) FROM tasks WHERE stage IS NULL AND title=?",
+                                      (title,)).fetchone()[0] or ""
+            if self._incident_open(title):
+                continue
+            ev = self.playbook_evidence(name, dept_id, pb["version"], last)
+            why = []
+            if ev["verify_fails"]:
+                why.append(f"{len(ev['verify_fails'])} run(s) failed verification")
+            if ev["disagreements"]:
+                why.append(f"the rubric judge passed {len(ev['disagreements'])} run(s) a verifier failed: the rubric "
+                           "misses what matters")
+            weak = [x for x in ev["criteria"] if x["n"] >= int(c["min_judged"]) and x["mean"] < bar]
+            if weak:
+                why.append(f"{len(weak)} criterion(s) average below {bar}")
+            if ev["runs"] >= int(c["refine_after"]):
+                why.append(f"{ev['runs']} runs on v{pb['version']} to consolidate")
+            if why:
+                out.append(self._refinement(title, name, slug, pb, ev, why))
+        for slug, task_class, n in self._unwritten_class_playbooks():
+            out.append(self._refinement(f"Write playbook: {playbooks.for_class(task_class)}",
+                                        playbooks.for_class(task_class), slug, None,
+                                        {"task_class": task_class, "verified": n},
+                                        [f"{n} verified results in class {task_class} and no playbook yet"]))
+        return [o for o in out if o]
+
+    def _unwritten_class_playbooks(self) -> list[tuple[str, str, int]]:
+        out = []
+        for dept_id, task_class, n in self.wconn.execute(
+                "SELECT w.dept_id, w.task_class, count(DISTINCT w.id) FROM outputs o JOIN tasks s ON s.id=o.task_id "
+                "JOIN tasks w ON w.id=s.parent_id WHERE o.kind='execute' AND o.verified=1 AND w.dept_id IS NOT NULL "
+                "AND w.task_class IS NOT NULL AND w.task_class NOT IN ('objective','playbook-refinement','incident',"
+                "'retro') AND w.playbook IS NULL GROUP BY w.dept_id, w.task_class HAVING count(DISTINCT w.id)>=?",
+                (int(self.config["playbooks"]["class_after"]),)).fetchall():
+            slug = self._dept_slug(dept_id)
+            if not playbooks.read(self.skills, slug, playbooks.for_class(task_class)) and not self.wconn.execute(
+                    "SELECT 1 FROM tasks WHERE stage IS NULL AND title=?",
+                    (f"Write playbook: {playbooks.for_class(task_class)}",)).fetchone():
+                out.append((slug, task_class, n))
+        return out
+
+    def _refinement(self, title: str, name: str, slug: str, pb: dict | None, ev: dict, why: list[str]) -> dict:
+        if pb:
+            crit = "\n".join(f"- {x['criterion']}: mean p={x['mean']:.2f} over {x['n']} ({x['passed']} passed)"
+                             for x in ev["criteria"]) or "- (no judgments yet)"
+            fails = "\n".join(f"- {f['work']}: {f['note'][:400]}" for f in ev["verify_fails"][:5]) or "- none"
+            learned = "\n".join(f"- {x[:400]}" for x in ev["learned"][-12:]) or "- none recorded"
+            vnotes = "\n".join(f"- {x[:600]}" for x in ev["verifier_notes"][-6:]) or "- none"
+            gold = (f"{ev['gold']['work_id']}: {(ev['gold']['summary'] or '')[:600]}" if ev.get("gold") else "none yet")
+            body = (f"The playbook `{name}` (v{pb['version']}) needs refining: {'; '.join(why)}.\n\n"
+                    f"Runs on v{pb['version']}: {ev['runs']} ({ev['done']} done, {ev['failed']} failed).\n\n"
+                    f"Rubric judgments per criterion:\n{crit}\n\nVerifier failures:\n{fails}\n\n"
+                    f"What the runs learned and proposed (executors):\n{learned}\n\n"
+                    f"What verifiers checked (their notes, passes included):\n{vnotes}\n\n"
+                    f"Gold standard (the last verified result): {gold}\n\n"
+                    f"Current protocol (`holon skill show {name} --dept {slug}`):\n\n{pb['protocol'][:3000]}\n\n"
+                    f"Current rubric:\n" + "\n".join(f"- {c}" for c in pb["rubric"]))
+        else:
+            body = (f"Task class `{ev['task_class']}` has {ev['verified']} verified results in this department and no "
+                    f"playbook. Distil one from them (their results and verifier notes: `holon task list --dept "
+                    f"{slug}`): the objective, the protocol that worked, and a rubric of checkable criteria.")
+        intent = (body + f"\n\nPlan the change as writes to `skill:{name}/SKILL.md` and `skill:{name}/rubric.md` "
+                  "(a playbook skill: frontmatter `kind: playbook`, sections `## Objective`, `## Protocol`, "
+                  "`## Lessons`; rubric lines start with `- `). Tie every change to the evidence. Sharpen criteria "
+                  "that pass when they should not; retire ones that measure nothing; add what verifiers keep "
+                  "catching. The kernel bumps the version when the change is verified, and later runs are judged "
+                  "against it, so the next refinement can see whether this one helped.")
+        w = self.work.add_work(title, intent[:20000], dept=slug, source="kernel", requested_by="kernel", priority=2,
+                               task_class="playbook-refinement",
+                               acceptance=f"skill:{name} is updated, `holon skill check --dept {slug}` is clean, and "
+                                          "each change cites the evidence it answers")
+        return {"refinement": w["id"], "playbook": name, "why": why}
+
+    def _skill_refinements(self) -> list[dict]:
+        """Each stage-brief skill in use gets refinement work when its evidence calls for it (OPEN-3).
+
+        The sibling of `_playbook_refinements` for the skills every agent reads. A skill whose runs
+        keep failing verification, or whose loaded runs were reworked past the configured bar, opens
+        a `skill-refinement` task through the full pipeline; the change lands only once verified. A
+        skill no run loaded has no evidence and is never guessed at.
+        """
+        c = self.config.get("skills", {})
+        bar = int(c.get("refine_after_failures", 3))
+        rework_bar = int(c.get("refine_after_rework", 2))
+        out: list[dict] = []
+        for name, dept in self.wconn.execute(
+                "SELECT DISTINCT skill, dept FROM run_skills").fetchall():
+            slug = self._dept_slug(dept) if dept else None
+            if slug and self._efficiency_quarantined(slug, name):
+                continue  # the upgrade guard reverted this artifact; refinement waits out the cooldown
+            title = f"Refine skill: {name}"
+            if self._incident_open(title):
+                continue
+            last = self.wconn.execute(
+                "SELECT max(created_at) FROM tasks WHERE stage IS NULL AND title=?", (title,)).fetchone()[0] or ""
+            ev = self.skill_evidence(name, dept, last)
+            why = []
+            if len(ev["verify_fails"]) >= bar:
+                why.append(f"{len(ev['verify_fails'])} run(s) that loaded it failed verification")
+            if len(ev["reworked"]) >= rework_bar:
+                why.append(f"{len(ev['reworked'])} loaded run(s) were reworked")
+            if not why:
+                continue
+            intent = (f"The skill `{name}` needs refining: {'; '.join(why)}.\n\n"
+                      f"Runs that loaded it: {ev['runs']} ({ev['done']} succeeded, {ev['failed']} failed).\n\n"
