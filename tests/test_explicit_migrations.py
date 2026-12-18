@@ -67,6 +67,18 @@ class AnExplicitMigrationIsNotASideEffect(unittest.TestCase):
                          "a current database must not be re-migrated or refused")
         c.close()
 
+    def test_0048_slo_snapshots_is_applied_and_queryable(self):
+        """A scheduled SLO check must land in the ledger, not only in JSON sidecars."""
+        c = self._conn()
+        db.init_or_check(c, "work")
+        self.assertIn("slo_snapshots", {r[0] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")})
+        cols = {r[1] for r in c.execute("PRAGMA table_info(slo_snapshots)")}
+        for col in ("checked_at", "verdict", "doctor_err", "unowned_gt24h",
+                    "ready_total", "verified_artifacts_7d", "report_json"):
+            self.assertIn(col, cols, f"slo_snapshots carries the SLO field {col}")
+        c.close()
+
     def test_a_read_only_open_of_a_stale_database_refuses(self):
         """A read-only door must not write, and must not quietly read a schema it does not match."""
         c = self._conn()
