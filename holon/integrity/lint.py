@@ -1301,9 +1301,13 @@ def pack_heal(k, f: Findings) -> None:
     """
     from holon.integrity import heal as _heal
 
-    doctor_src = Path(__file__).resolve().parent / "doctor.py"
-    src = doctor_src.read_text(errors="replace")
-    emitted = set(re.findall(r'add\("[a-z]+",\s*"([a-z_]+\.[a-z_]+)"', src))
+    # Host checks are emitted from hostcheck.py, not doctor.py. Reading only doctor.py marked
+    # their heal dispositions stale on every strict lint run (six false positives).
+    src = "\n".join(p.read_text(errors="replace") for p in
+                    (Path(__file__).resolve().parent / "doctor.py",
+                     Path(__file__).resolve().parent / "hostcheck.py"))
+    emitted = set(re.findall(r'add\([^,]+,\s*"([a-z_]+\.[a-z_]+)"', src))
+    emitted |= set(re.findall(r'"check":\s*"([a-z_]+\.[a-z_]+)"', src))
     classified = (set(_heal.AGENT_CHECKS) | set(_heal.CHAIR_CHECKS)
                   | set(_heal.SETTING_CHECKS) | set(_heal.AUTO_CAPABLE_CHECKS)
                   | set(getattr(_heal, "_REPORT_OK", ())))
