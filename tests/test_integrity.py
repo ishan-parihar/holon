@@ -3574,6 +3574,8 @@ class MarkdownTables(KernelCase):
             "docs/scrub-probe.md",
             # moved into docs/archive/ by 3874eef; the citer is itself archived:
             "docs/design/2026-11-16-job-outreach/ROUND-11-17.md",
+            # the lifeos-plane project's own measured build record, quoted from its AS-SENT pack:
+            "docs/RECON.md",
         }
         broken: dict[str, list[str]] = {}
         for p in docs:
