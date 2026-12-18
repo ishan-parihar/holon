@@ -889,10 +889,13 @@ def gated_task_ids(conn: sqlite3.Connection) -> list[str]:
         "      ELSE 'work:' || w.id END), 'work:' || w.id))"
         + ("  OR EXISTS ("
            "    SELECT 1 FROM automation_gates g "
+           # A schedule gate follows the stage that schedule actually dispatched, not every
+           # ready stage beneath the same root. The wider join let one wake's efficacy gate
+           # hold later approve/plan stages that the schedule never ran (F-02).
            "    JOIN (SELECT DISTINCT d.schedule_id AS sid FROM dispatches d "
-           "          JOIN runs r ON r.id = d.run_id JOIN tasks st ON st.id = r.task_id "
-           "          WHERE st.parent_id = w.id AND d.schedule_id IS NOT NULL) s "
-           "      ON g.subject_key = 'schedule:' || s.sid "
+           "          JOIN runs r ON r.id = d.run_id "
+           "          WHERE r.task_id = t.id AND d.schedule_id IS NOT NULL) s "
+           "      ON g.subject_key = 'schedule:' || s.sid AND g.stage = t.stage "
            "    WHERE g.state='gated')" if _have_sched else "")
         + ")"
     )

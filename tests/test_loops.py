@@ -2528,6 +2528,23 @@ class AClaimableQuestionMatchesTheClaimCase(KernelCase):
             self.assertIn(clause, src,
                           f"_claimable_for must apply the claim's own conditions: missing {clause}")
 
+    def test_work_assigned_to_this_body_by_bare_id_is_claimable(self):
+        """F-01: `work.claim` binds a non-approve assignee as the BARE employee id, while the
+        wake probe bound the prefixed ref for both, so assigned-ready work read unclaimable."""
+        k = self.k
+        w = self.add(dept="eng", task_class="demo")
+        k.work._add_stage(w, "execute", [])
+        st = k.wconn.execute("SELECT id FROM tasks WHERE parent_id=? AND stage='execute'",
+                             (w["id"],)).fetchone()[0]
+        emp = k.org.hire(name="Own An Assignee", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        k.wconn.execute("UPDATE employees SET status='active' WHERE id=?", (emp,))
+        k.wconn.execute("UPDATE tasks SET assignee=? WHERE id=?", (emp, st))
+        k.wconn.commit()
+        self.assertTrue(k._claimable_for(emp, "execute", set()),
+                        "work assigned to this body must be visible to the wake probe")
+
     def test_a_gate_on_the_only_work_flips_the_answer(self):
         """The consequence: with the wrong `narrowed` the breaker sentence is suppressed and a
         breaker-held body reads as an empty queue. The gate must change the answer."""

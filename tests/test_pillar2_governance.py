@@ -266,6 +266,16 @@ class PolicyGatedInternalApprovals(KernelCase):
         from holon.execution.kernel_lib import DEFAULT_CONFIG
         self.assertEqual(DEFAULT_CONFIG["governance"]["internal_approve_max_grade"], 0)
 
+    def test_payload_rows_do_not_starve_a_newer_clean_row(self):
+        """Old rows[:25] pre-slicing: 25 payload rows ahead of a clean row meant the clean row
+        never reached the window, however clean it was. The sweep scans until it DECIDES."""
+        for _ in range(25):
+            self._improvement_approval(grade=1, apply={"kind": "operation"})
+        clean = self._improvement_approval(grade=1)
+        self.k._efficiency_audit()
+        self.assertEqual(self.k.work.get(clean["id"])["status"], "done",
+                         "a clean row behind held payload rows must still reach the sweep")
+
 
 if __name__ == "__main__":
     unittest.main()
