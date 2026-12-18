@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from holon.cli import main as cli_main
-from holon.execution import automations
+from holon.execution import automations, lifecycle
 from tests.helpers import KernelCase
 
 
@@ -160,6 +160,12 @@ class TrustDisposition(KernelCase):
     def test_schedule_enable_refuses_while_the_host_unit_is_active(self):
         row = self._unit(exec_start="/opt/job/feed_bridge.py")
         s = self._recurring("Twin", command="python3 /opt/job/feed_bridge.py")
+        # This guard tests the active-unit rule, so the fixture must first clear the
+        # independent roster's testing→production proof gate introduced with admission control.
+        lc = lifecycle.Lifecycle(self.k.wconn)
+        if lc.state_of("operation", s["id"]) != "testing":
+            lc.set_state("operation", s["id"], "testing", actor="chair")
+        lc.set_state("operation", s["id"], "production", actor="chair", dossier="d", probed=True)
         # an internalize-candidate only blocks while its host unit is still ACTIVE —
         # the host probe is the seam, stubbed here because systemd is not under test
         with mock.patch.object(automations, "host_state", return_value="active"):
