@@ -2988,6 +2988,21 @@ class AScheduleKeyedGateStopsTheWorkItCreatedCase(unittest.TestCase):
             "VALUES ('schedule:other','verify','gated','operational',2)")
         self.assertEqual(breaker.gated_task_ids(self.conn), [])
 
+    def test_a_schedule_gate_follows_the_stage_the_schedule_ran(self):
+        """F-02: the old join reached every ready stage under the same root, so one wake's
+        efficacy gate held approve/plan stages that schedule never dispatched."""
+        self.conn.execute("INSERT INTO tasks VALUES ('a1','w1','approve','ready',NULL,'')")
+        self.conn.execute("INSERT INTO tasks VALUES ('e1','w1','execute','ready',NULL,'')")
+        self.conn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak) "
+            "VALUES ('schedule:sch_x','verify','gated','operational',2)")
+        self.conn.execute("INSERT INTO dispatches VALUES ('d1','sch_x','r1')")
+        self.conn.execute("INSERT INTO runs VALUES ('r1','s1','failed','efficacy','','')")
+        self.conn.execute("INSERT INTO dispatches VALUES ('d2','sch_x','r2')")
+        self.conn.execute("INSERT INTO runs VALUES ('r2','e1','succeeded','','','')")
+        self.assertEqual(breaker.gated_task_ids(self.conn), ["s1"],
+                         "only the stage the gated schedule actually ran is held")
+
     def test_the_template_arm_still_works_without_dispatch_tables(self):
         """A fixture that builds only `tasks` must still get the original answer rather than an
         OperationalError -- the schedule arm is an addition, not a new requirement."""

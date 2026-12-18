@@ -1847,7 +1847,11 @@ class HousekeepingMixin:
                 f"AND coalesce(task_class,'*') IN ({marks}) ORDER BY grade, created_at",
                 [max_grade, *classes]).fetchall()
             decided = 0
-            for r in rows[:25]:  # bounded per cycle: the sweep cannot spend the queue in one pass
+            scanned = 0
+            for r in rows:
+                if decided >= 25:
+                    break  # bounded decisions per cycle, not a bounded scan
+                scanned += 1
                 try:
                     plan = self.work.plan_for_approval(r["id"])
                     body = (plan.get("output") or {}).get("body") or {}
@@ -1862,7 +1866,8 @@ class HousekeepingMixin:
                 except Exception:
                     continue  # a row that cannot be decided stays for its approver
             if decided:
-                out.append({"internal_approve": decided, "scanned": len(rows)})
+                out.append({"internal_approve": decided, "scanned": scanned,
+                            "skipped_payload": max(0, scanned - decided)})
         # The unreflective-loop sensor (`[cadence] stagnation_every_h`): departments with
         # declared objectives whose recurring work keeps firing with zero verified progress
         # escalate — a synthesis task opens and a Tier-1 briefing row queues.

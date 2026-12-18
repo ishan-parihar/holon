@@ -600,8 +600,10 @@ class ChecksMixin:
         # defect, and here it also suppressed the sentence that would have named the cause.
         _who = self.org.employee(employee_id)
         _dept = (_who or {}).get("dept_id")
-        # `emp:<id>` is the ref the claim's own query binds for `t.approver` and `t.assignee`;
-        # the employee row carries no `ref` column, so reading one there yielded None.
+        # Match the claim's two reference forms exactly: an approve stage routes by the
+        # employee REF (`emp:<id>`), while every other assignee is the BARE employee id.
+        # Binding the ref for both made an assigned-ready execute/plan stage invisible to
+        # the wake probe even though `work.claim` could claim it (F-01).
         _ref = f"emp:{employee_id}"
         _classes = (_who or {}).get("task_classes") or []
         rows = self.wconn.execute(
@@ -618,8 +620,8 @@ class ChecksMixin:
             # "any class" rather than "no class".
             + ("AND (t.task_class IS NULL OR t.task_class IN ("
                + ",".join("?" * len(_classes)) + "))" if _classes else ""),
-            [*stages, _ref, _dept, _ref, *_classes] if _classes else
-            [*stages, _ref, _dept, _ref]).fetchall()
+            [*stages, employee_id, _dept, _ref, *_classes] if _classes else
+            [*stages, employee_id, _dept, _ref]).fetchall()
         return any(r[0] not in backed for r in rows)
 
     def backed_off(self) -> list[str]:
