@@ -374,6 +374,7 @@ from .evolve import (
     cmd_evolve_due,
     cmd_evolve_incidents,
     cmd_evolve_kernel_gate,
+    cmd_evolve_kernel_mutate,
     cmd_evolve_status,
 )
 

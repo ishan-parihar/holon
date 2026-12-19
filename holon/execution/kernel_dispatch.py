@@ -641,6 +641,32 @@ class DispatchMixin:
                            f"(max {emp['max_concurrency']})")
         return "; ".join(why) or "no claimable work"
 
+    def allocate_dispatch_batch(self, items: list[dict], max_slots: int) -> list[dict]:
+        """Select up to `max_slots` candidates respecting 60/25/15 anti-starvation lane quotas.
+
+        Active only when `[control_plane] enabled = true` and `immune.allocate_slots` is bound;
+        otherwise returns `items[:max_slots]` unchanged (legacy FIFO/priority order).
+        """
+        from holon.core import runtime_hooks
+        from holon.execution import plane_bridge as _pb
+        slots = max(0, int(max_slots))
+        if slots == 0 or not items:
+            return []
+        alloc_fn = runtime_hooks.get("immune.allocate_slots")
+        if not _pb.is_control_plane_enabled(self.config) or alloc_fn is None:
+            return list(items[:slots])
+        buckets: dict[str, list[dict]] = {"operational": [], "immune": [], "evolution": []}
+        for item in items:
+            lane = _pb.classify_dispatch_lane(item.get("task_class"), str(item.get("title") or ""))
+            buckets[lane].append(item)
+        demand = {lane: len(rows) for lane, rows in buckets.items()}
+        imm_cfg = dict(self.config.get("immune") or {})
+        quotas = alloc_fn(slots, demand, config=imm_cfg)
+        selected: list[dict] = []
+        for lane in ("operational", "evolution", "immune"):
+            selected.extend(buckets[lane][: int(quotas.get(lane, 0))])
+        return selected
+
     def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None,
                  dispatch_id: str | None = None) -> dict | None:
         emp = self.org.employee(employee_id)
@@ -1256,13 +1282,22 @@ class DispatchMixin:
         # through a plan, and an instance that declares the bound must have it enforced where the
         # spawning actually happens.
         deferred_scripts = []
-        for (sid,) in self.wconn.execute("SELECT id FROM tasks WHERE status='ready' AND stage='execute' AND "
-                                         "lane='script' ORDER BY priority, created_at").fetchall():
-            if sid in self.backed_off():
-                continue
+        script_rows = self.wconn.execute(
+            "SELECT id, task_class, title FROM tasks WHERE status='ready' AND stage='execute' AND "
+            "lane='script' ORDER BY priority, created_at"
+        ).fetchall()
+        backed = set(self.backed_off())
+        ready_scripts = [
+            {"id": r["id"], "task_class": r["task_class"], "title": r["title"]}
+            for r in script_rows if r["id"] not in backed
+        ]
+        remaining_cap = max(0, spawn_cap - spawned) if spawn_cap else len(ready_scripts)
+        chosen_scripts = self.allocate_dispatch_batch(ready_scripts, remaining_cap)
+        chosen_ids = {item["id"] for item in chosen_scripts}
+        deferred_scripts.extend(item["id"] for item in ready_scripts if item["id"] not in chosen_ids)
+        for item in chosen_scripts:
+            sid = item["id"]
             if spawn_cap and spawned >= spawn_cap:
-                # The stage stays READY: it is deferred, not consumed. A cap that ran the stage
-                # out of existence would silently drop work rather than hold it for the next tick.
                 deferred_scripts.append(sid)
                 continue
             if foreground:

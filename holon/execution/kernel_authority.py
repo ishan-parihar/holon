@@ -241,6 +241,39 @@ class AuthorityMixin:
     # ── decisions (the Chair's gate, and any delegated approver's) ────────
     def decide(self, ref: str, decision: str, note: str | None = None, recurring: bool = False,
                review_run: str | None = None, decider: str | None = None) -> dict:
+        if decision == "approve":
+            from holon.execution import plane_bridge as _pb
+            try:
+                _appr = self.work.resolve_approval(ref)
+                _wk = self.work.get(_appr["parent_id"])
+                _pbody = ((self.work.plan_for_approval(_appr["id"]) or {}).get("output") or {}).get("body") or {}
+                _dslug = self._dept_slug(_wk.get("dept_id"))
+                _ak = str(_pbody.get("action_kind") or "").strip().lower()
+                if not _ak and str(_wk.get("task_class") or "").strip().lower() == "objective":
+                    _ak = "objective.approve"
+                if _ak in _pb.BOARD_ONLY_ACTIONS or _ak == "kernel.mutate":
+                    _alt = _pb.actor_altitude_for(self, decider or self.actor, _wk.get("dept_id"))
+                    _gate = _pb.check_contract_scoped(
+                        self,
+                        dept_slug=_dslug,
+                        action_kind=_ak,
+                        actor_altitude=_alt,
+                        process_id=str(_pbody.get("process_id") or _wk.get("project_ref") or ""),
+                        task_id=_appr["id"],
+                        work_id=_wk["id"],
+                        target_id=_wk["id"],
+                        summary=f"approve {_ak} denied for altitude {_alt} on {_wk.get('title') or _wk['id']}",
+                        requested_by=decider or self.actor,
+                    )
+                    if _gate is not None and not _gate["allowed"]:
+                        raise TransitionError(
+                            f"contract_denied ({_gate['code']}): {_gate['reason']}"
+                            + (f" — {_gate['remediation']}" if _gate.get("remediation") else "")
+                        )
+            except TransitionError:
+                raise
+            except Exception:
+                pass
         out = self.work.decide(ref, decision, note, recurring, review_run, decider=decider)
         work, approval = out["work"], out["approval"]
         if out["operations"]:

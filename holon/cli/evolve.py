@@ -20,7 +20,10 @@ from holon.planes.evolution import (
     list_mutations,
     list_scopes,
     list_trials,
+    prepare_worktree,
+    promote_mutation,
     rank_candidates,
+    run_constitutional_checks,
 )
 from holon.planes.governance.gate_queue import default_gate_db_path, list_requests
 from holon.planes.immune import (
@@ -224,3 +227,68 @@ def cmd_evolve_kernel_gate(args, k):
         for m in mutations
     ] or ["no kernel mutations recorded"]
     return _emit(args, payload, args.fmt, lines)
+
+
+@command(
+    "evolve kernel-mutate",
+    "chair",
+    "run CEO Constitutional Kernel Gate in isolated git worktree",
+    arg("--id", dest="mut_id", required=True, help="mutation identifier"),
+    arg("--repo", dest="repo", required=True, help="kernel git repository path"),
+    arg("--patch-file", dest="patch_file", default=None, help="patch file to apply via git apply"),
+    arg("--apply-cmd", dest="apply_cmd", default=None, help="command run inside worktree to apply change"),
+    arg("--test-cmd", dest="test_cmd", default=None, help="test command to run inside worktree"),
+    arg("--promote", action="store_true", help="ff-merge and tag pre-evo-<id> when all gates pass"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
+    mutates=True,
+)
+def cmd_evolve_kernel_mutate(args, k):
+    import subprocess
+    repo = Path(args.repo).resolve()
+    db_path = default_kernel_gate_db_path(Path(k.home.root))
+    prep = prepare_worktree(db_path, repo, args.mut_id)
+    wt = Path(prep["worktree_path"])
+    try:
+        if args.patch_file:
+            p = Path(args.patch_file).resolve()
+            subprocess.run(["git", "apply", str(p)], cwd=str(wt), check=True, capture_output=True, text=True)
+        elif args.apply_cmd:
+            subprocess.run(args.apply_cmd, cwd=str(wt), shell=True, check=True, capture_output=True, text=True)
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=str(wt), check=True, capture_output=True, text=True
+        ).stdout.strip()
+        if dirty:
+            subprocess.run(["git", "add", "-A"], cwd=str(wt), check=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", f"evo(kernel): {args.mut_id}"],
+                cwd=str(wt), check=True, capture_output=True,
+            )
+    except subprocess.CalledProcessError as exc:
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(repo), capture_output=True)
+        payload = {"id": args.mut_id, "status": "rejected", "reason": f"apply failed: {exc}"}
+        _emit(args, payload, args.fmt, [f"{args.mut_id} [rejected] apply failed"])
+        return 1
+
+    checked = run_constitutional_checks(db_path, args.mut_id, test_cmd=args.test_cmd)
+    if checked["status"] != "passed":
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(repo), capture_output=True)
+        _emit(
+            args,
+            checked,
+            args.fmt,
+            [f"{checked['id']} [{checked['status']}] {checked.get('reason', '')}"],
+        )
+        return 1
+
+    if args.promote:
+        promoted = promote_mutation(db_path, args.mut_id, repo, promote_mode="ff_merge", cleanup_worktree=True)
+        _emit(
+            args,
+            promoted,
+            args.fmt,
+            [f"{promoted['id']} [promoted] tag={promoted.get('rollback_tag')}"],
+        )
+        return 0
+
+    _emit(args, checked, args.fmt, [f"{checked['id']} [passed] worktree={wt}"])
+    return 0

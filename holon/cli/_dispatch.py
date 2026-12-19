@@ -357,6 +357,8 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     """`broker`: set by the broker (isolation.py) for an agent's request: who it is comes only from its
     token or key, only agent commands run, and file arguments come from the request."""
     from holon.execution.security import AuthError
+    from holon.planes.runtime_wiring import install_plane_hooks
+    install_plane_hooks()
     argv = _positional_flags(list(argv) if argv is not None else list(sys.argv[1:]))
     argv = _observe_summary_default(argv)
     args = _parse(argv)

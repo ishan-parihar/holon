@@ -328,6 +328,9 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[skills]` | `refine_after_rework` | 2 | loaded runs of one skill that were reworked before its refinement is due |
 | `[objectives]` | `review_every_days` | 7 | an objective is reviewed when its pool finishes a cycle, and at least this often while anything moves |
 | `[control_plane]` | `enabled` | false | opt-in Phase 7 supervisor hook running `run_control_plane_cycle` after each tick; `false` leaves legacy supervisor ticks unchanged |
+| `[control_plane]` | `enqueue_evolution` | false | when `enabled = true`, materialize due `EvolutionTrigger` rows into deduplicated `evolution`-lane tasks carrying fresh-init briefs |
+| `[graph]` | `validate_objective_links` | false | validate task `objective_id` / `process_ref` bindings in `Work._add_work` (automatically active when `layout_mode == "multi_repo"`) |
+| `[graph]` | `strict_objective_binding` | false | raise an error instead of emitting an `objective_unlinked` warning event when a non-system task omits or breaks an objective binding |
 | `[immune]` | `base_cooldown_h` | 6.0 | base quiet window (hours) after an immune incident is resolved/suppressed; doubles exponentially on reopen |
 | `[immune]` | `max_cooldown_h` | 168.0 | maximum exponential backoff quiet window (hours) for recurring immune incidents |
 | `[immune]` | `operational_min_pct` | 60 | minimum reserved share (%) of worker slots for operational work |

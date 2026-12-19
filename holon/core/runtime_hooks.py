@@ -16,6 +16,32 @@ _LOCK = threading.RLock()
 _HOOKS: dict[str, Any] = {}
 _CHANNELS: dict[str, dict[str, Any]] = {}
 
+# Canonical Phase 8B inversion slots allowing L2 (`holon.execution`) to invoke
+# L1 (`holon.graph`) and L3 (`holon.planes`) capabilities without upward imports.
+PLANE_HOOK_NAMES: tuple[str, ...] = (
+    "governance.authorize",
+    "governance.enqueue_gate",
+    "graph.validate_task_binding",
+    "immune.record_failure",
+    "immune.allocate_slots",
+    "evolution.record_op",
+    "evolution.record_sub_review",
+    "evolution.record_review_completed",
+)
+
+
+def plane_hooks_installed() -> bool:
+    """Return True when all canonical Phase 8B plane hooks are currently bound."""
+    with _LOCK:
+        return all(_HOOKS.get(name) is not None for name in PLANE_HOOK_NAMES)
+
+
+def clear_plane_hooks() -> None:
+    """Unregister all canonical Phase 8B plane hooks (mainly for tests)."""
+    with _LOCK:
+        for name in PLANE_HOOK_NAMES:
+            _HOOKS.pop(name, None)
+
 
 def register(name: str, value: Any) -> None:
     """Bind a named hook/callback provider (replaces any prior binding for `name`)."""

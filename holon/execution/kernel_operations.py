@@ -874,6 +874,10 @@ class OperationsMixin:
                            f"`{cmd[:300]}`\n\n{why}")
             return self.submit(run["id"], {"outcome": "failure", "summary": why,
                                            "documentation": why}, 2)
+        from holon.execution import plane_bridge as _pb
+        _denied = _pb.enforce_script_run_gate(self, node, run, cmd)
+        if _denied is not None:
+            return _denied
         rdir = self.home.run_dir(run["id"])
         rdir.mkdir(parents=True, exist_ok=True)
         if self.isolation:
@@ -960,7 +964,7 @@ class OperationsMixin:
         # runtime dir the diff reads those bookkeeping writes as the command's own -- an
         # honest `touch t.txt` breached its approval on `work.db-wal` and closed failed
         # (measured 2026-12-09). The command did not write the ledger; the kernel did.
-        db = str(self.home.work_db)
+        db = str(getattr(self, "work_db_path", self.home.work_db))
         measured = [p for p in measured if p != db and not p.startswith(db + "-")]
         # Same rule for the observability bookkeeping (phase 1): `.clock/tick_state.json`
         # and `execution/runtime/{state.json,logs/}` are written by the kernel and the

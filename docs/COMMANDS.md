@@ -362,6 +362,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon evolve due` `--altitude` `--format` | any | list due N-ops, staleness, and interrupt evolution reviews (read-only) |
 | `holon evolve incidents` `--status` `--repo` `--format` | any | list fingerprinted immune_incidents and cross-venture clusters (read-only) |
 | `holon evolve kernel-gate` `--format` <action> | any | show CEO Constitutional Kernel Mutation Gate history (read-only) |
+| `holon evolve kernel-mutate` `--id` `--repo` `--patch-file` `--apply-cmd` `--test-cmd` `--promote` `--format` | chair | run CEO Constitutional Kernel Gate in isolated git worktree |
 | `holon evolve status` `--format` | any | show Phase 5 immune, evolution ledger, crystallization & kernel-gate summary (read-only) |
 | `holon janitor apply` `--repo` `--max-blob-mb` `--batch-id` `--apply` `--format` | chair | quarantine movable janitor findings reversibly (dry-run unless --apply is passed) |
 | `holon janitor rollback` `--format` <batch_id> | chair | restore every file quarantined under a janitor batch ID with SHA-256 verification |

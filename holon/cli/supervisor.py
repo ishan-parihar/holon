@@ -138,6 +138,8 @@ def cmd_supervisor(args, k):
     from holon.execution.supervisor import (ChildManager, KernelWriter, Supervisor,
                                             WorkerPool, install_signal_handlers)
     home = k.home.root
+    from holon.planes.runtime_wiring import install_plane_hooks
+    install_plane_hooks()
     cfg = dict(k.config.get("supervisor", {}))
     cm = ChildManager(home,
                       backoff_base=float(cfg.get("restart_backoff_s", 1)),
@@ -175,11 +177,30 @@ def cmd_supervisor(args, k):
                                             if env.get("PYTHONPATH") else "")
             os.execve(sys.executable, [sys.executable, "-m", "holon"] + sys.argv[1:], env)
     control_plane_fn = None
-    if bool((k.config.get("control_plane") or {}).get("enabled", False)):
+    cp_cfg = dict(k.config.get("control_plane") or {})
+    if bool(cp_cfg.get("enabled", False)):
+        enqueue_evo = bool(cp_cfg.get("enqueue_evolution", False))
+
         def control_plane_fn():
             from holon.planes.evolution.cycle import run_control_plane_cycle
-            return run_control_plane_cycle(k.home.root, config_raw=k.config, readonly=True)
-    sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=k.tick,
+            return run_control_plane_cycle(
+                k.home.root,
+                config_raw=k.config,
+                readonly=not enqueue_evo,
+                enqueue_evolution=enqueue_evo,
+                enqueue_kernel=k if enqueue_evo else None,
+            )
+
+    from holon.execution.pool import KernelPool
+    from holon.core.topology import layout_mode as _layout_mode
+    kpool = None
+    tick_fn = k.tick
+    if _layout_mode(home) == "multi_repo":
+        kpool = KernelPool.for_home(k.home, actor=k.actor)
+        tick_fn = lambda: kpool.tick_all(
+            global_max_slots=int(cfg.get("max_workers", 24) or 24)
+        )
+    sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=tick_fn,
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
                      drift_check_s=float(cfg.get("drift_check_s", 10)),
@@ -193,6 +214,8 @@ def cmd_supervisor(args, k):
     try:
         out = sup.run(max_seconds=args.max_seconds or None)
     finally:
+        if kpool is not None:
+            kpool.close()
         k._spawn_override = None
         k._broker_restarter = None
         # finishes already queued (the pool drained above) still get their checks

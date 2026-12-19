@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from holon.core import contract, vocab
+from holon.core import contract, runtime_hooks, vocab
 from holon.core.db import log_event, now, write_txn
 from holon.execution import breaker, failure
 from holon.core.ids import new_id
@@ -152,6 +152,11 @@ class Work:
         # because the heartbeat runs the working tree: switching a new gate on has to be a
         # deliberate config act, not a side effect of importing a module.
         self.breaker = None
+        # Phase 8B opt-in objective binding checks (set by Kernel in multi_repo mode or
+        # when [graph] validate_objective_links = true).
+        self.validate_objective_links: bool = False
+        self.strict_objective_binding: bool = False
+        self.objective_graph_loader: Callable[[], Any] | None = None
 
     # ── primitives ────────────────────────────────────────────────────────
     def _event(self, entity: str, entity_id: str, frm: str | None, to: str | None, note: str | None = None,
@@ -396,6 +401,35 @@ class Work:
         dept_id = self._dept_id(dept)
         if parent and not objective_id:  # work under an objective serves it, however deep
             objective_id = parent["objective_id"] or (parent["id"] if parent["task_class"] == "objective" else None)
+        _exempt_classes = {"incident", "repair", "evolution", "board", "skill-refinement", "improvement"}
+        _obj_warn: str | None = None
+        if self.validate_objective_links and (str(task_class or "").strip().lower() not in _exempt_classes):
+            _vfn = runtime_hooks.get("graph.validate_task_binding")
+            if _vfn is not None:
+                _graph = None
+                if self.objective_graph_loader is not None:
+                    try:
+                        _graph = self.objective_graph_loader()
+                    except Exception:
+                        _graph = None
+                if not objective_id:
+                    if self.strict_objective_binding:
+                        raise ValueError(
+                            "strict task binding requires objective_id "
+                            "(bind to `<venture>:OB-xxx` or `holding:IN-xxx` via `holon graph tree`)"
+                        )
+                    _obj_warn = (
+                        "objective_unlinked: task created without objective_id; "
+                        "bind to `<venture>:OB-xxx` or `holding:IN-xxx`"
+                    )
+                elif _graph is not None:
+                    _res = _vfn(_graph, objective_id, None, strict=False)
+                    if not _res.ok:
+                        _msg = "; ".join(_res.errors)
+                        _rem = "; ".join(_res.remediation)
+                        if self.strict_objective_binding:
+                            raise ValueError(f"{_msg}" + (f" — {_rem}" if _rem else ""))
+                        _obj_warn = f"objective_unlinked: {_msg}"
         if assignee:
             emp = self.conn.execute("SELECT dept_id, status FROM employees WHERE id=?", (assignee,)).fetchone()
             if emp is None or emp["status"] == "retired":
@@ -422,6 +456,8 @@ class Work:
             self.conn.execute("UPDATE tasks SET blocked_reason=? WHERE id=?", (blocked_reason, tid))
         self._event("task", tid, None, status, f"work from {source}" + (f", blocked on {len(pending)}" if pending else ""),
                     trace_id=tid)
+        if _obj_warn:
+            self._event("task", tid, None, None, _obj_warn, actor="kernel", trace_id=tid)
         work = self.get(tid)
         if status == "open" and expand:
             self._expand(work)
@@ -2131,6 +2167,22 @@ class Work:
             if node["status"] == "claimed":
                 self._set(node["id"], "ready", note, f"emp:{run['employee_id']}" if run["employee_id"] else None)
         return self.get(node["id"])
+
+    def block_for_gate(self, run_id: str, note: str, *, blocked_reason: str | None = None) -> dict:
+        """Close a run as failed and halt both stage (`cancelled`) and work (`blocked`) with no retry loop."""
+        with write_txn(self.conn):
+            run = self._close_run(run_id, "failed", exit_code=2)
+            node = self.get(run["task_id"])
+            if node["status"] not in TERMINAL:
+                self._set(node["id"], "cancelled", note, "kernel",
+                          blocked_reason=blocked_reason or note)
+            work_id = node.get("parent_id")
+            if work_id:
+                parent = self.get(work_id)
+                if parent["status"] not in TERMINAL:
+                    self._set(parent["id"], "blocked", note, "kernel",
+                              blocked_reason=blocked_reason or note)
+        return self.get(work_id or node["id"])
 
     def repoint_plan(self, plan_id: str, out_id: str, body: dict, *, workdir: str | None = None,
                      workdir_provided: bool = False, note: str = "") -> None:
