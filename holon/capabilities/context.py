@@ -445,6 +445,22 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     if node.get("blocked_reason") and node["stage"]:
         body += f"\n\n**Why this stage exists:** {node['blocked_reason']}"
     b.add("Task", body)
+    # Opt-in Phase 8 objective compass injection for multi-repo v2 workspaces (budget-capped,
+    # fail-open, zero impact on legacy_single instances).
+    try:
+        from holon.core.topology import layout_mode as _layout_mode
+        if _layout_mode(home.root) == "multi_repo":
+            from holon.graph import context_inject as _ci, loader as _gl, validator as _gv
+            _scope_slug = task_dept or (employee.get("dept") if employee else None)
+            _g = _gl.load_workspace_graph(home.root, venture=_scope_slug)
+            _rep = _gv.validate_workspace(_g)
+            _compass = _ci.render_objective_compass(
+                _rep, altitude="emp", scope=_scope_slug, max_chars=min(1600, max(300, budget // 8)),
+            )
+            if _compass and _compass.strip():
+                b.add("Objective compass", _compass.strip())
+    except Exception as _exc:
+        b.degraded.append(f"objective compass skipped: {type(_exc).__name__}")
     for title, text in extra or []:
         b.add(title, text)
 
