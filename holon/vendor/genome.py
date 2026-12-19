@@ -57,7 +57,7 @@ except ImportError:  # Windows: Guarded falls back to an exclusive-create lock f
 
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
-            "close", "installs", "kb", "transients", "wf", "feed", "wake"}  # commands with a --json form
+            "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity")
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
@@ -161,9 +161,79 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.19-1"
+VERSION = "2026.12.20-1"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
+
+# ---------------------------------------------------------------- sensitive file dictionary
+#
+# Single canonical pattern list shared by E310 (lint_sensitive), E315 (compile inline guard),
+# and ignore_runtime() (.gitignore managed block). Local `.env`/`.env.*` files are allowed on
+# disk ONLY when properly git-ignored; example templates are always exempt.
+SENSITIVE_LOCAL_ALLOWED = (".env", ".env.*")
+SENSITIVE_EXAMPLE_EXEMPT = (".env.example", ".env.sample", ".env.template")
+SENSITIVE_DICT_PATTERNS = (
+    "*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore",
+    "*.token", "credentials*.json", "service-account*.json",
+    "id_rsa", "id_ed25519", "id_ecdsa", "*.secret", "*.secret.*",
+    "web_auth.json", "telegram*.json", ".netrc",
+)
+SENSITIVE_DIR_SEGMENTS = ("secrets",)
+
+
+def _sensitive_cfg(cfg=None) -> tuple[tuple[str, ...], set[str], tuple[str, ...]]:
+    """(local_allowed_patterns, example_exempt_lower, all_dict_patterns) with additive config."""
+    local = list(SENSITIVE_LOCAL_ALLOWED)
+    exempt = {x.casefold() for x in SENSITIVE_EXAMPLE_EXEMPT}
+    extra: list[str] = []
+    if cfg is not None:
+        cl = cfg.get("sensitive", "allowed_local_patterns", None)
+        if isinstance(cl, list):
+            for p in cl:
+                if isinstance(p, str) and p.strip() and p.strip() not in local:
+                    local.append(p.strip())
+        ce = cfg.get("sensitive", "example_exemptions", None)
+        if isinstance(ce, list):
+            for p in ce:
+                if isinstance(p, str) and p.strip():
+                    exempt.add(p.strip().casefold())
+        cx = cfg.get("sensitive", "extra_patterns", None)
+        if isinstance(cx, list):
+            extra = [p.strip() for p in cx if isinstance(p, str) and p.strip()]
+    # Additive only: base SENSITIVE_DICT_PATTERNS can never be disabled by config.
+    return tuple(local), exempt, SENSITIVE_DICT_PATTERNS + tuple(extra)
+
+
+def sensitive_match(rel: str, cfg=None) -> str | None:
+    """Return the reason string if repo-relative path `rel` matches a sensitive pattern, else None.
+
+    Example templates (`.env.example`, `.env.sample`, `.env.template` and any configured
+    `sensitive.example_exemptions`) are always exempt so normal project templates never false-positive.
+    """
+    norm = rel.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    if not norm:
+        return None
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return None
+    base = parts[-1]
+    base_cf = base.casefold()
+    local_pats, exempt, dict_pats = _sensitive_cfg(cfg)
+    if base_cf in exempt:
+        return None
+    for seg in parts[:-1]:
+        if seg.casefold() in SENSITIVE_DIR_SEGMENTS:
+            return f"inside `{seg}/`"
+    for pat in local_pats:
+        if fnmatch.fnmatch(base_cf, pat.casefold()):
+            return f"matches `{pat}`"
+    for pat in dict_pats:
+        if fnmatch.fnmatch(base_cf, pat.casefold()):
+            return f"matches `{pat}`"
+    return None
 # ---------------------------------------------------------------- project seed
 #
 # The cold-start foundation. A genome scaffold answers "what did this project decide
@@ -268,6 +338,8 @@ CONFIG_KEYS = {
     "project": {"surfaces", "state", "custom"},
     "docs": {"required", "sections", "max_lines", "min_lines", "require_toc"},
     "outline": {"zones", "gate"},
+    "code_budgets": {"enabled", "max_lines", "max_chars", "extensions", "exclude", "mode", "by_ext"},
+    "sensitive": {"allowed_local_patterns", "example_exemptions", "extra_patterns"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
@@ -427,12 +499,13 @@ class Cfg:
         self.parent = par if isinstance(par, str) else None
         self.kinds = dict(data.get("kinds", {}))
         self.views = dict(data.get("views", {}))
-        # `[hooks.<cmd>]` and `[rules.<id>]` are open sub-tabled sections like kinds/views:
+        # `[hooks.<cmd>]`, `[rules.<id>]`, and `[typology.<class>]` are open sub-tabled sections:
         # their member names are the repo's own, so they are stored whole, not key-checked.
         self.hooks = data.get("hooks") or {}
         self.rules = data.get("rules") or {}
+        self.typology = data.get("typology") or {}
         self.unknown = [] if legacy else \
-            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views", "hooks", "rules")] + \
+            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views", "hooks", "rules", "typology")] + \
             [f"[paths] {k}" for k in raw if k not in DEFAULT_PATHS and k not in RETIRED_PATHS] + \
             [f"[{s}] {k}" for s, keys in CONFIG_KEYS.items() if isinstance(data.get(s), dict)
              for k in data[s] if k not in keys]
@@ -1678,8 +1751,19 @@ def pointer_exists(cfg: Cfg, t: str, files: list[str]) -> bool:
 
 
 def is_archived(cfg: Cfg, rel: str) -> bool:
+    rel_n = rel.replace("\\", "/")
+    while rel_n.startswith("./"):
+        rel_n = rel_n[2:]
+    rel_n = rel_n.lstrip("/")
     arch = cfg.paths["archive"].rstrip("/") + "/"
-    return rel.startswith(arch) or "/archive/" in f"/{rel}"
+    if rel_n.startswith(arch) or "/archive/" in f"/{rel_n}":
+        return True
+    t_arch = getattr(cfg, "typology", {}).get("archive_dir")
+    if isinstance(t_arch, str) and t_arch.strip():
+        ta = t_arch.strip().strip("/") + "/"
+        if rel_n.startswith(ta):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- records
@@ -2002,7 +2086,25 @@ def listed_docs(cfg: Cfg) -> list[Path]:
     return list(out.values())
 
 
-def corpus(cfg: Cfg) -> list[Path]:
+def archive_corpus(cfg: Cfg) -> list[Path]:
+    """Archived markdown files, returned ONLY when the caller passes `--include-archive`."""
+    roots = [cfg.path("archive")]
+    t_arch = getattr(cfg, "typology", {}).get("archive_dir")
+    if isinstance(t_arch, str) and t_arch.strip():
+        roots.append(cfg.root / t_arch.strip().strip("/"))
+    seen, out = set(), []
+    for base in roots:
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*.md")):
+            k = f.resolve()
+            if k not in seen and f.is_file() and f.stat().st_size < 1_500_000:
+                seen.add(k)
+                out.append(f)
+    return out
+
+
+def corpus(cfg: Cfg, *, include_archive: bool = False) -> list[Path]:
     """Every live doc `ask` may answer from.
 
     The gap this closed, measured 2026-12-02: `genome ask "how is it built"` could not
@@ -2035,10 +2137,12 @@ def corpus(cfg: Cfg) -> list[Path]:
     files += cfg.globs(cfg.get("core", "ask_globs", []))
     if "records" in cfg.modules:
         files += [r["path"] for r in records(cfg)]
+    if include_archive:
+        files += archive_corpus(cfg)
     seen, out = set(), []
     for f in files:
         k = f.resolve()
-        if k not in seen and f.is_file() and f.stat().st_size < 1_500_000 and not is_archived(cfg, cfg.rel(f)):
+        if k not in seen and f.is_file() and f.stat().st_size < 1_500_000 and (include_archive or not is_archived(cfg, cfg.rel(f))):
             seen.add(k)
             out.append(f)
     return out
@@ -2087,9 +2191,9 @@ def enabled_plan(cfg: Cfg, rel: str) -> bool:
     return False
 
 
-def ask_rank(cfg: Cfg, question: str, k: int = 6) -> list[tuple[float, Path, str, int, int, str]]:
+def ask_rank(cfg: Cfg, question: str, k: int = 6, *, include_archive: bool = False) -> list[tuple[float, Path, str, int, int, str]]:
     q = toks(question)
-    secs = [(f, *s) for f in corpus(cfg) for s in chunks(f)]
+    secs = [(f, *s) for f in corpus(cfg, include_archive=include_archive) for s in chunks(f)]
     df: dict[str, int] = {}
     stoks = []
     for f, h, a, b, body in secs:
@@ -2173,10 +2277,14 @@ def cmd_context(args) -> None:
         f = cfg.root / args.path
         hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:args.k]
     else:
+        inc_arch = bool(getattr(args, "include_archive", False))
         if args.index or cfg.get("core", "ask_index", False):
             hits, ents = index_ask(cfg, q, args.k)
+            if inc_arch:
+                arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
+                hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
         else:
-            hits = ask_rank(cfg, q, args.k)
+            hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
     if for_pats:
         bump = []
         for s, f, h, a, b, body in hits:
@@ -2319,10 +2427,14 @@ def cmd_ask(args) -> None:
             print(f"ask --all: no card matches in {cards_dir(cfg)} — `genome federate` at the meta root builds them")
         return
     ents: list[dict] = []
+    inc_arch = bool(getattr(args, "include_archive", False))
     if args.index or cfg.get("core", "ask_index", False):  # BM25 from the rebuildable index; also finds entities
         hits, ents = index_ask(cfg, q, args.k)
+        if inc_arch:
+            arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
+            hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
     else:
-        hits = ask_rank(cfg, q, args.k)
+        hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
     if args.json:
         jprint({"question": q, "routing": [{"question": a, "answer": b} for a, b in route], "entities": ents,
                 "hits": [{"score": round(s, 1), "path": cfg.rel(f), "start": a, "end": b, "heading": h}
@@ -2544,6 +2656,7 @@ def lint_core(cfg: Cfg) -> list[str]:
     # about git, not an option, so it runs everywhere too.
     out += lint_dir_names(cfg)
     out += lint_tracked_but_ignored(cfg)
+    out += lint_sensitive(cfg)
     out += lint_ci_triggers(cfg)
     # E020: every dated plan and audit has a transients row, and every terminal row says
     # where its durable knowledge went. This is a LINT and not only a mint gate because
@@ -3466,6 +3579,46 @@ def lint_tracked_but_ignored(cfg: Cfg) -> list[str]:
     return out
 
 
+def lint_sensitive(cfg: Cfg) -> list[str]:
+    """E310: a `.env` or sensitive-dictionary file is tracked, staged, or unignored on disk.
+
+    Local `.env`/`.env.*` files are allowed on disk ONLY when properly git-ignored.
+    Example templates (`.env.example`, `.env.sample`, `.env.template`, plus any
+    `sensitive.example_exemptions`) are always exempt so normal project templates never
+    false-positive. Non-git directories have no `.gitignore` contract and are skipped.
+    """
+    if not is_git(cfg):
+        return []
+    seen: dict[str, set[str]] = {}
+
+    def _scan(cmd: tuple[str, ...], state: str, require_exists: bool = False) -> None:
+        raw = sh(cfg.root, *cmd)
+        for f in raw.split("\0"):
+            f = f.strip()
+            if not f:
+                continue
+            if require_exists and not os.path.lexists(cfg.root / f):
+                continue
+            reason = sensitive_match(f, cfg)
+            if reason:
+                seen.setdefault(f, set()).add(state)
+
+    _scan(("git", "ls-files", "-z"), "tracked", require_exists=True)
+    _scan(("git", "diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"), "staged", require_exists=False)
+    _scan(("git", "ls-files", "--others", "--exclude-standard", "-z"), "unignored", require_exists=True)
+
+    out: list[str] = []
+    for f in sorted(seen):
+        states = "/".join(sorted(seen[f]))
+        reason = sensitive_match(f, cfg) or "sensitive pattern"
+        if "tracked" in seen[f] or "staged" in seen[f]:
+            fix = f"`git rm --cached {f}` + add to .gitignore (and rotate if ever committed/pushed)"
+        else:
+            fix = f"add `{f}` (or its pattern) to .gitignore or move it outside the repo (`chmod 600`)"
+        out.append(f"E310 {f} is {states} and {reason} — {fix}")
+    return out
+
+
 # W018: GitHub Actions quota guard (operator ruling 2026-12). Private-repo
 # minutes are metered, and an agent's bare `git push` must never be what spends
 # them — so a workflow may only fire on things the operator deliberately
@@ -3683,6 +3836,10 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
         out += lint_currency(cfg)     # W202: banned vocabulary outside its exemptions
         out += lint_rules(cfg)        # E213: a declared rule that can never fire
         out += lint_alternation(cfg)  # W203: the open alternation cycles
+        if isinstance(getattr(cfg, "typology", None), dict) and cfg.typology.get("enabled"):
+            out += lint_typology(cfg)
+        if cfg.get("code_budgets", "enabled", False):
+            out += lint_code_budgets(cfg)
     return out
 
 
@@ -4261,6 +4418,17 @@ REMEDIATION: dict[str, str] = {
     # -- G: the defect is in the repo's plumbing or in the code itself.
     "E305": "G",   # regenerable bulk / an oversized file is tracked in git
     "E309": "G",   # a file is tracked AND ignored at the same time
+    "E310": "X",   # sensitive file tracked, staged, or unignored on disk
+    "E315": "X",   # compiled doc refused to inline sensitive or git-ignored file
+    "E030": "G",   # polyglot code file exceeds [code_budgets] in error mode
+    "W030": "G",   # polyglot code file exceeds [code_budgets] in warn mode
+    "E601": "A",   # classified doc sits outside its declared allowed_dirs
+    "E602": "H",   # classified doc is missing required frontmatter fields
+    "E603": "T",   # doc exceeds typology max_chars budget (error)
+    "W603": "T",   # doc exceeds typology max_chars budget (warn)
+    "W604": "A",   # directory exceeds typology max_flat_files
+    "W605": "A",   # ephemeral doc past grace/TTL ready for `genome archive`
+    "W606": "A",   # multiple competing state docs
     "E306": "G",   # a layout rule: root placement, suffix, required dir file, stale term
     "E307": "G",   # a tracked symlink points out of the repo
     "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation
@@ -5471,16 +5639,50 @@ def scaffold_roles(cfg: Cfg) -> list[str]:
     return made
 
 
+_SENSITIVE_GI_BEGIN = "# genome sensitive & local secrets (begin)"
+_SENSITIVE_GI_END = "# genome sensitive & local secrets (end)"
+
+
+def _sensitive_gitignore_block() -> list[str]:
+    """Canonical managed .gitignore block matching SENSITIVE_* constants."""
+    lines = [_SENSITIVE_GI_BEGIN]
+    for pat in SENSITIVE_LOCAL_ALLOWED:
+        lines.append(pat)
+    for pat in SENSITIVE_EXAMPLE_EXEMPT:
+        lines.append(f"!{pat}")
+    for pat in SENSITIVE_DICT_PATTERNS:
+        lines.append(pat)
+    for seg in SENSITIVE_DIR_SEGMENTS:
+        lines.append(f"{seg}/")
+    lines.append(_SENSITIVE_GI_END)
+    return lines
+
+
 def ignore_runtime(root: Path) -> list[str]:
-    """Locks, temp files, recon tokens and read marks are machine state: never committed."""
+    """Locks, temp files, recon tokens, read marks, and sensitive patterns are never committed."""
     gi = root / ".gitignore"
-    have = read(gi).splitlines()
+    text = read(gi)
+    have = text.splitlines()
+    changes: list[str] = []
     want = [g for g in ("*.genome-lock", "*.genome-tmp", ".genome/") if g not in have]
-    if not want:
-        return []
-    with open(gi, "a") as f:
-        f.write("\n# genome runtime state (locks, temp files, recon tokens, read marks)\n" + "\n".join(want) + "\n")
-    return [f".gitignore (+{', '.join(want)})"]
+    if want:
+        text = text + ("\n" if text and not text.endswith("\n") else "")
+        text += "\n# genome runtime state (locks, temp files, recon tokens, read marks)\n" + "\n".join(want) + "\n"
+        changes.append(f".gitignore (+{', '.join(want)})")
+    block_text = "\n".join(_sensitive_gitignore_block()) + "\n"
+    if _SENSITIVE_GI_BEGIN in text and _SENSITIVE_GI_END in text:
+        pat = re.compile(re.escape(_SENSITIVE_GI_BEGIN) + r".*?" + re.escape(_SENSITIVE_GI_END) + r"\n?", re.S)
+        new_text = pat.sub(block_text, text, count=1)
+        if new_text != text:
+            text = new_text
+            changes.append(".gitignore (updated sensitive block)")
+    else:
+        text = text + ("\n" if text and not text.endswith("\n") else "")
+        text += "\n" + block_text
+        changes.append(".gitignore (+sensitive block)")
+    if changes:
+        gi.write_text(text)
+    return changes
 
 
 def wt_hooks(root: Path) -> list[str]:
@@ -8280,6 +8482,1003 @@ def lint_agent_load(cfg) -> list[str]:
             out.append(f"E021 {who} holds {len(items)} active workflow rows: "
                        f"{', '.join(items)} — one agent, one active row; finish or release one")
     return out
+# ---------------------------------------------------------------- typology, compiler, auto-archive & code budgets
+
+TYPOLOGY_CLASSES = ("core_context", "structure", "state", "record", "ephemeral", "evidence", "archive")
+TYPOLOGY_TERMINAL = frozenset(("done", "completed", "closed", "archived", "rejected", "superseded", "cancelled", "resolved"))
+TYPOLOGY_META_KEYS = frozenset(("profile", "enabled", "auto_archive_grace_days", "default_ttl_days", "archive_dir"))
+TYPOLOGY_CLASS_KEYS = frozenset((
+    "allowed_dirs", "required_frontmatter", "max_chars", "max_flat_files",
+    "compile_target", "compile_block", "immutable", "exclude_from_hot_context",
+    "budget_mode", "canonical_files",
+))
+
+DEFAULT_CODE_EXTENSIONS = (
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".java", ".kt",
+    ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php", ".sh", ".sql",
+)
+CODE_BUDGET_SKIP_DIRS = frozenset((
+    ".git", "node_modules", ".venv", "venv", "dist", "build", "target",
+    "vendor", "archive", "__pycache__", ".genome",
+))
+CODE_SYMBOL_RE = re.compile(
+    r"^(?:(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class)\b|"
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\b|"
+    r"func\b|def\s+\w+|class\s+\w+|"
+    r"export\s+(?:const|let|var|interface|type|enum)\b)",
+    re.M,
+)
+
+BEGIN_END_RE = re.compile(
+    r"(<!--\s*genome:begin\s+([A-Za-z0-9_.:-]+)\s*-->\n?)(.*?)(<!--\s*genome:end\s+\2\s*-->)",
+    re.S,
+)
+INLINE_DIRECTIVE_RE = re.compile(r"<!--\s*genome:inline\s+([^\s>]+)\s*-->")
+
+TYPOLOGY_PROFILES: dict[str, dict[str, dict]] = {
+    "minimal": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs"], "canonical_files": ["docs/ARCHITECTURE.md"], "max_chars": 24000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "docs/handoff"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+                  "max_chars": 12000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        "record": {"allowed_dirs": ["docs/decisions", "docs/regressions"], "required_frontmatter": ["id", "state"],
+                   "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit"], "required_frontmatter": ["status", "ttl_days"],
+                      "max_chars": 16000, "max_flat_files": 15, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research"], "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    "library": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs"], "canonical_files": ["docs/ARCHITECTURE.md"], "max_chars": 28000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "docs/handoff"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+                  "max_chars": 12000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        "record": {"allowed_dirs": ["docs/decisions", "docs/regressions", "docs/adrs"],
+                   "required_frontmatter": ["id", "state"], "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/rfcs"],
+                      "required_frontmatter": ["status", "ttl_days"], "max_chars": 16000, "max_flat_files": 15, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "benchmarks"], "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    "saas": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs"], "canonical_files": ["docs/ARCHITECTURE.md", "docs/RUNBOOK.md"],
+                      "max_chars": 28000, "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "docs/handoff"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+                  "max_chars": 14000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        "record": {"allowed_dirs": ["docs/decisions", "docs/regressions", "docs/adrs"],
+                   "required_frontmatter": ["id", "state"], "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/incidents"],
+                      "required_frontmatter": ["status", "ttl_days"], "max_chars": 16000, "max_flat_files": 15, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research"], "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    "holon-venture": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 14000,
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs", "objectives", "guards", "processes"],
+                      "canonical_files": ["docs/ARCHITECTURE.md"], "max_chars": 24000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": ["."], "canonical_files": ["PROGRESS.md"],
+                  "max_chars": 12000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        "record": {"allowed_dirs": ["adrs", "docs/decisions", "docs/regressions"],
+                   "required_frontmatter": ["id", "state"], "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/reports"],
+                      "required_frontmatter": ["status", "ttl_days"], "max_chars": 12000, "max_flat_files": 12, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research"], "max_flat_files": 25, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    "holon-holding": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs", "guards", "goal-pipeline"],
+                      "canonical_files": ["docs/ARCHITECTURE.md"], "max_chars": 28000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "board/packs"], "canonical_files": ["PROGRESS.md"],
+                  "max_chars": 14000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        "record": {"allowed_dirs": ["adrs", "docs/decisions", "docs/regressions"],
+                   "required_frontmatter": ["id", "state"], "immutable": True, "max_flat_files": 50, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/design"],
+                      "required_frontmatter": ["status", "ttl_days"], "max_chars": 16000, "max_flat_files": 20, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research"], "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+}
+
+_COMPETING_STATE_NAMES = frozenset(("PROGRESS.md", "STATUS.md", "STATE.md", "CURRENT_STATE.md"))
+_DATE_PREFIX_RE = re.compile(r"^(\d{4})-(\d{2})-\d{2}\b")
+_DATE_ANY_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+
+
+def _typology_raw(cfg: Cfg) -> dict:
+    raw = getattr(cfg, "typology", None)
+    return raw if isinstance(raw, dict) else {}
+
+
+def resolve_typology(cfg: Cfg) -> dict:
+    """Resolve effective typology settings by merging profile defaults with `[typology]` overrides."""
+    raw = _typology_raw(cfg)
+    prof_name = str(raw.get("profile") or "minimal")
+    base_prof = TYPOLOGY_PROFILES.get(prof_name, TYPOLOGY_PROFILES["minimal"])
+    classes: dict[str, dict] = {}
+    for cls in TYPOLOGY_CLASSES:
+        merged = dict(base_prof.get(cls, {}))
+        ov = raw.get(cls)
+        if isinstance(ov, dict):
+            for k, v in ov.items():
+                if k in TYPOLOGY_CLASS_KEYS:
+                    merged[k] = v
+        classes[cls] = merged
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "profile": prof_name if prof_name in TYPOLOGY_PROFILES else "minimal",
+        "auto_archive_grace_days": int(raw.get("auto_archive_grace_days", 7)),
+        "default_ttl_days": int(raw.get("default_ttl_days", 14)),
+        "archive_dir": str(raw.get("archive_dir") or "archive").strip().strip("/") or "archive",
+        "classes": classes,
+    }
+
+
+def _norm_rel(rel: str) -> str:
+    norm = rel.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
+def _in_allowed_dirs(rel: str, allowed_dirs: list[str]) -> bool:
+    rel_n = _norm_rel(rel)
+    parent = rel_n.rsplit("/", 1)[0] if "/" in rel_n else "."
+    for d in allowed_dirs:
+        dn = _norm_rel(str(d)).rstrip("/") or "."
+        if dn == ".":
+            if "/" not in rel_n:
+                return True
+        elif parent == dn or parent.startswith(dn + "/") or rel_n.startswith(dn + "/"):
+            return True
+    return False
+
+
+def _typology_docs(cfg: Cfg) -> list[Path]:
+    """All markdown docs in the repo outside heavy/hidden dirs (including archive when needed)."""
+    out: list[Path] = []
+    for dirpath, dirs, files in os.walk(cfg.root):
+        dirs[:] = sorted(d for d in dirs if d not in HEAVY_DIRS and not d.startswith("."))
+        for fn in sorted(files):
+            if fn.lower().endswith(".md"):
+                out.append(Path(dirpath) / fn)
+    return out
+
+
+def _doc_class(cfg: Cfg, rel: str, fm: dict[str, str], tcfg: dict) -> str | None:
+    """Infer a doc's typology class from frontmatter first, then archive/canonical/dir conventions."""
+    rel_n = _norm_rel(rel)
+    for k in ("doc_class", "typology_class"):
+        val = (fm.get(k) or "").strip().lower()
+        if val in TYPOLOGY_CLASSES:
+            return val
+    ta = tcfg["archive_dir"]
+    if rel_n.startswith(ta + "/") or is_archived(cfg, rel_n):
+        return "archive"
+    name = rel_n.rsplit("/", 1)[-1]
+    if name in ("INDEX.md", "README.md") and "/" in rel_n:
+        return None
+    for cls in ("core_context", "state", "structure", "record", "ephemeral", "evidence"):
+        spec = tcfg["classes"].get(cls, {})
+        cfiles = [str(x) for x in spec.get("canonical_files", [])]
+        if rel_n in cfiles or name in cfiles:
+            return cls
+    if name in _COMPETING_STATE_NAMES and "/" not in rel_n:
+        return "state"
+    for cls in ("record", "ephemeral", "evidence", "structure"):
+        spec = tcfg["classes"].get(cls, {})
+        adirs = [str(x) for x in spec.get("allowed_dirs", [])]
+        if adirs and _in_allowed_dirs(rel_n, adirs):
+            return cls
+    return None
+
+
+def _parse_iso_date(s: str) -> dt.date | None:
+    m = _DATE_ANY_RE.search(str(s or ""))
+    if not m:
+        return None
+    try:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _doc_date(rel: str, fm: dict[str, str], path: Path) -> dt.date | None:
+    for k in ("completed_at", "closed_at", "updated", "updated_at", "date", "created", "created_at"):
+        d = _parse_iso_date(fm.get(k, ""))
+        if d is not None:
+            return d
+    d = _parse_iso_date(rel.rsplit("/", 1)[-1])
+    if d is not None:
+        return d
+    try:
+        return dt.date.fromtimestamp(path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _live_inbound_refs(cfg: Cfg, target_rel: str) -> list[str]:
+    """Return live (non-archived, non-self) markdown/source files referencing `target_rel`."""
+    rel_n = _norm_rel(target_rel)
+    base = rel_n.rsplit("/", 1)[-1]
+    hits: list[str] = []
+    for p in _typology_docs(cfg):
+        prel = _norm_rel(cfg.rel(p))
+        if prel == rel_n or is_archived(cfg, prel):
+            continue
+        text = read(p)
+        if is_tombstone(text):
+            continue
+        if rel_n in text:
+            hits.append(prel)
+            continue
+        # Check markdown link or backtick pointer targeting the basename when unique enough
+        for _, tok in pointers(text, set()):
+            if _norm_rel(tok) == rel_n or (("/" not in tok) and tok == base and rel_n.endswith("/" + base)):
+                hits.append(prel)
+                break
+    return sorted(set(hits))
+
+
+def _is_git_ignored(cfg: Cfg, rel: str) -> bool:
+    if not is_git(cfg):
+        return False
+    rc, _, _ = sh_checked(cfg.root, "git", "check-ignore", "-q", _norm_rel(rel))
+    return rc == 0
+
+
+def _ephemeral_archivable(cfg: Cfg, p: Path, rel: str, fm: dict[str, str], tcfg: dict,
+                          as_of: dt.date | None = None) -> tuple[bool, str]:
+    """Return (is_archivable, reason) for an ephemeral doc based on terminal grace or TTL expiry."""
+    now_d = as_of or dt.date.today()
+    status = (fm.get("status") or fm.get("state") or "").strip().lower()
+    doc_d = _doc_date(rel, fm, p)
+    if doc_d is None:
+        return False, ""
+    age = (now_d - doc_d).days
+    grace = tcfg["auto_archive_grace_days"]
+    if status in TYPOLOGY_TERMINAL and age >= grace:
+        return True, f"terminal `{status}` ({age}d >= grace {grace}d)"
+    ttl_raw = fm.get("ttl_days")
+    try:
+        ttl = int(str(ttl_raw).strip()) if ttl_raw not in (None, "") else tcfg["default_ttl_days"]
+    except ValueError:
+        ttl = tcfg["default_ttl_days"]
+    if ttl > 0 and age >= ttl and status not in ("active", "living", "pinned"):
+        return True, f"expired TTL ({age}d >= ttl_days {ttl})"
+    return False, ""
+
+
+def _categorize_bucket(rel: str, fm: dict[str, str]) -> str:
+    name = rel.rsplit("/", 1)[-1]
+    m = _DATE_PREFIX_RE.match(name)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}"
+    d = _parse_iso_date(fm.get("date", "") or fm.get("created", "") or fm.get("created_at", ""))
+    if d is not None:
+        return f"{d.year:04d}-{d.month:02d}"
+    for k in ("topic", "doc_class", "typology_class", "category"):
+        v = (fm.get(k) or "").strip()
+        if v:
+            return slugify(v, 32) or "misc"
+    return "undated"
+
+
+# ---------------------------------------------------------------- lint_typology
+
+def lint_typology(cfg: Cfg, *, as_of: dt.date | None = None) -> list[str]:
+    """Validate declarative 7-class document typology when `[typology] enabled = true`."""
+    tcfg = resolve_typology(cfg)
+    if not tcfg["enabled"]:
+        return []
+    out: list[str] = []
+    docs = _typology_docs(cfg)
+    state_docs: list[str] = []
+    dir_counts: dict[str, list[tuple[str, dict[str, str]]]] = {}
+
+    for p in docs:
+        rel = _norm_rel(cfg.rel(p))
+        text = read(p)
+        if is_tombstone(text):
+            continue
+        fm = frontmatter(text)
+        cls = _doc_class(cfg, rel, fm, tcfg)
+        if cls is None:
+            continue
+        spec = tcfg["classes"].get(cls, {})
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else "."
+        name = rel.rsplit("/", 1)[-1]
+        if cls != "archive" and name not in ("INDEX.md", "README.md"):
+            dir_counts.setdefault(parent, []).append((rel, fm))
+
+        if cls == "state":
+            state_docs.append(rel)
+
+        # E601: doc sits outside declared allowed_dirs
+        adirs = [str(x) for x in spec.get("allowed_dirs", [])]
+        if adirs and not _in_allowed_dirs(rel, adirs):
+            target = adirs[0].rstrip("/")
+            dest = f"{target}/{name}" if target != "." else name
+            remedy = f"`genome archive --apply` or `mv {rel} {dest}`" if cls == "archive" else f"`mv {rel} {dest}`"
+            out.append(f"E601 {rel} is class `{cls}` outside allowed_dirs {adirs} — move to `{dest}` ({remedy})")
+
+        # E602: missing required frontmatter fields
+        req_fm = [str(x) for x in spec.get("required_frontmatter", [])]
+        if req_fm and cls != "archive":
+            missing = [k for k in req_fm if not str(fm.get(k, "")).strip()]
+            if missing:
+                out.append(f"E602 {rel} (class `{cls}`) missing required frontmatter: {', '.join(missing)}")
+
+        # E603 / W603: doc exceeds class max_chars budget
+        max_chars = spec.get("max_chars")
+        if isinstance(max_chars, (int, float)) and max_chars > 0 and len(text) > int(max_chars):
+            mode = str(spec.get("budget_mode") or ("error" if cls in ("core_context", "state") else "warn")).lower()
+            code = "E603" if mode == "error" else "W603"
+            out.append(f"{code} {rel} (class `{cls}`) is {len(text)} chars > max_chars {int(max_chars)} — "
+                       f"split or archive history (never drop invariants)")
+
+        # W605: ephemeral doc ready for reversible auto-archive
+        if cls == "ephemeral":
+            ready, reason = _ephemeral_archivable(cfg, p, rel, fm, tcfg, as_of=as_of)
+            if ready:
+                refs = _live_inbound_refs(cfg, rel)
+                if not refs:
+                    out.append(f"W605 {rel} is {reason} with 0 live inbound links — `genome archive --apply`")
+
+    # W604: directory exceeds max_flat_files
+    for drel, items in sorted(dir_counts.items()):
+        if drel == ".":
+            continue
+        cap = None
+        for cls in ("ephemeral", "record", "evidence", "structure"):
+            spec = tcfg["classes"].get(cls, {})
+            adirs = [str(x) for x in spec.get("allowed_dirs", [])]
+            if adirs and _in_allowed_dirs(drel + "/_probe.md", adirs) and spec.get("max_flat_files"):
+                cap = int(spec["max_flat_files"])
+                break
+        if cap is not None and len(items) > cap:
+            buckets: dict[str, int] = {}
+            for r, fm in items:
+                bk = _categorize_bucket(r, fm)
+                buckets[bk] = buckets.get(bk, 0) + 1
+            plan = ", ".join(f"{bk}/ ({n})" for bk, n in sorted(buckets.items())[:5])
+            out.append(f"W604 {drel}/ holds {len(items)} flat docs > max_flat_files {cap} — "
+                       f"`genome categorize --dir {drel}` groups into {plan} + INDEX.md")
+
+    # W606: multiple competing state docs
+    if len(state_docs) > 1:
+        uniq = sorted(set(state_docs))
+        # Allow a repo to intentionally list one canonical doc under root and a separate handoff doc only if
+        # both are NOT competing root state docs; otherwise flag clearly.
+        root_states = [s for s in uniq if "/" not in s]
+        if len(root_states) > 1:
+            out.append(f"W606 competing state docs found: {', '.join(root_states)} — "
+                       f"keep one canonical state doc and archive the rest")
+        elif len(uniq) > 1:
+            out.append(f"W606 competing state docs found: {', '.join(uniq)} — "
+                       f"keep one canonical state doc or consolidate via `genome compile`")
+    return out
+
+
+# ---------------------------------------------------------------- polyglot code budgets
+
+def _code_budget_cfg(cfg: Cfg) -> dict:
+    raw = cfg.sec.get("code_budgets") or {}
+    exts_raw = raw.get("extensions")
+    if isinstance(exts_raw, str):
+        exts = tuple(e.strip().lower() if e.strip().startswith(".") else "." + e.strip().lower()
+                     for e in exts_raw.split(",") if e.strip())
+    elif isinstance(exts_raw, list) and exts_raw:
+        exts = tuple(str(e).strip().lower() if str(e).strip().startswith(".") else "." + str(e).strip().lower()
+                     for e in exts_raw if str(e).strip())
+    else:
+        exts = DEFAULT_CODE_EXTENSIONS
+    mode = str(raw.get("mode") or "warn").lower()
+    if mode not in ("warn", "error"):
+        mode = "warn"
+    by_ext = raw.get("by_ext") if isinstance(raw.get("by_ext"), dict) else {}
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "max_lines": int(raw.get("max_lines", 800)),
+        "max_chars": int(raw.get("max_chars", 32000)),
+        "extensions": exts,
+        "exclude": [str(x) for x in (raw.get("exclude") or [])],
+        "mode": mode,
+        "by_ext": by_ext,
+    }
+
+
+def scan_code_budgets(cfg: Cfg) -> dict:
+    """Measure line count, char count, and symbol density across configured polyglot extensions."""
+    bcfg = _code_budget_cfg(cfg)
+    ext_set = set(bcfg["extensions"])
+    skip_dirs = set(CODE_BUDGET_SKIP_DIRS)
+    tcfg = resolve_typology(cfg)
+    skip_dirs.add(tcfg["archive_dir"].split("/")[0])
+    scanned = 0
+    violations: list[dict] = []
+    for dirpath, dirs, files in os.walk(cfg.root):
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("."))
+        for fn in sorted(files):
+            ext = Path(fn).suffix.lower()
+            if ext not in ext_set:
+                continue
+            p = Path(dirpath) / fn
+            rel = _norm_rel(cfg.rel(p))
+            if any(gmatch(rel, g, cfg) for g in bcfg["exclude"]):
+                continue
+            if sensitive_match(rel, cfg):
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            scanned += 1
+            ov = bcfg["by_ext"].get(ext) if isinstance(bcfg["by_ext"].get(ext), dict) else {}
+            max_lines = int(ov.get("max_lines", bcfg["max_lines"]))
+            max_chars = int(ov.get("max_chars", bcfg["max_chars"]))
+            lines = len(text.splitlines())
+            chars = len(text)
+            if lines <= max_lines and chars <= max_chars:
+                continue
+            symbols = len(CODE_SYMBOL_RE.findall(text))
+            split_hint = "split by subsystem/module" if symbols >= 8 else "extract helpers or data tables"
+            violations.append({
+                "path": rel, "ext": ext, "lines": lines, "max_lines": max_lines,
+                "chars": chars, "max_chars": max_chars, "symbols": symbols,
+                "hint": split_hint,
+                "mode": bcfg["mode"],
+            })
+    return {"scanned": scanned, "mode": bcfg["mode"], "max_lines": bcfg["max_lines"],
+            "max_chars": bcfg["max_chars"], "violations": violations}
+
+
+def lint_code_budgets(cfg: Cfg) -> list[str]:
+    bcfg = _code_budget_cfg(cfg)
+    if not bcfg["enabled"]:
+        return []
+    rep = scan_code_budgets(cfg)
+    code = "E030" if rep["mode"] == "error" else "W030"
+    out: list[str] = []
+    for v in rep["violations"]:
+        reasons = []
+        if v["lines"] > v["max_lines"]:
+            reasons.append(f"{v['lines']} lines > {v['max_lines']}")
+        if v["chars"] > v["max_chars"]:
+            reasons.append(f"{v['chars']} chars > {v['max_chars']}")
+        out.append(f"{code} {v['path']} ({', '.join(reasons)}; {v['symbols']} top-level symbols) — {v['hint']}")
+    return out
+
+
+def cmd_budgets(args) -> None:
+    cfg = find_cfg()
+    rep = scan_code_budgets(cfg)
+    if getattr(args, "json", False):
+        jprint(rep)
+        return
+    vs = rep["violations"]
+    print(f"budgets: scanned {rep['scanned']} file(s), {len(vs)} monolith(s) "
+          f"(max_lines={rep['max_lines']}, max_chars={rep['max_chars']}, mode={rep['mode']})")
+    cap = len(vs) if getattr(args, "all", False) else min(len(vs), 25)
+    for v in vs[:cap]:
+        print(f"  {v['path']}  {v['lines']}L / {v['chars']}B / {v['symbols']} sym  — {v['hint']}")
+    if len(vs) > cap:
+        print(f"  … and {len(vs) - cap} more (--all)")
+
+
+# ---------------------------------------------------------------- Option-A deterministic compiler
+
+def _render_typology_map(tcfg: dict) -> str:
+    rows = [
+        "| Class | Allowed dirs | Required frontmatter | Max chars | Flags |",
+        "|---|---|---|---|---|",
+    ]
+    for cls in TYPOLOGY_CLASSES:
+        s = tcfg["classes"].get(cls, {})
+        adirs = ", ".join(f"`{d}`" for d in s.get("allowed_dirs", [])) or "—"
+        rfm = ", ".join(f"`{k}`" for k in s.get("required_frontmatter", [])) or "—"
+        mc = str(int(s["max_chars"])) if s.get("max_chars") else "—"
+        flags = []
+        if s.get("immutable"):
+            flags.append("immutable")
+        if s.get("exclude_from_hot_context"):
+            flags.append("cold")
+        if s.get("compile_block"):
+            flags.append(f"block:{s['compile_block']}")
+        rows.append(f"| `{cls}` | {adirs} | {rfm} | {mc} | {', '.join(flags) or '—'} |")
+    return "\n".join(rows) + "\n"
+
+
+def _render_structure_map(cfg: Cfg, tcfg: dict) -> str:
+    entries: list[str] = []
+    for p in sorted(cfg.root.iterdir(), key=lambda x: x.name):
+        if p.name.startswith(".") or p.name in HEAVY_DIRS or p.name == "__pycache__":
+            continue
+        rel = _norm_rel(cfg.rel(p))
+        if sensitive_match(rel, cfg) or _is_git_ignored(cfg, rel):
+            continue
+        if p.is_dir():
+            count = sum(1 for _ in p.iterdir() if not _.name.startswith("."))
+            entries.append(f"- `{rel}/` ({count} item(s))")
+    rep = scan_code_budgets(cfg)
+    lines = ["### Top-level layout", "", *(entries or ["- (empty)"]), "",
+             "### Code budget summary", "",
+             f"- Scanned: {rep['scanned']} file(s)",
+             f"- Exceeding budget ({rep['max_lines']}L / {rep['max_chars']}B): {len(rep['violations'])}",
+             f"- Archive root: `{tcfg['archive_dir']}/`"]
+    return "\n".join(lines) + "\n"
+
+
+def _render_state_rollup(cfg: Cfg, tcfg: dict, *, as_of: dt.date | None = None) -> str:
+    open_ephem: dict[str, int] = {}
+    archivable = 0
+    recent_records: list[str] = []
+    archive_count = 0
+    for p in _typology_docs(cfg):
+        rel = _norm_rel(cfg.rel(p))
+        text = read(p)
+        if is_tombstone(text):
+            continue
+        fm = frontmatter(text)
+        cls = _doc_class(cfg, rel, fm, tcfg)
+        if cls == "ephemeral":
+            st = (fm.get("status") or fm.get("state") or "unspecified").strip().lower()
+            open_ephem[st] = open_ephem.get(st, 0) + 1
+            ready, _ = _ephemeral_archivable(cfg, p, rel, fm, tcfg, as_of=as_of)
+            if ready and not _live_inbound_refs(cfg, rel):
+                archivable += 1
+        elif cls == "record":
+            rid = fm.get("id") or fm.get("ID") or p.stem
+            rst = fm.get("state") or fm.get("Status") or "unknown"
+            recent_records.append(f"- `{rid}` [{rst}] `{rel}`")
+        elif cls == "archive" and p.name != "INDEX.md":
+            archive_count += 1
+    tr_open = 0
+    if cfg.has("transients"):
+        tr_open = sum(1 for r in load_transients(cfg) if r.get("status") == "open")
+    monoliths = len(scan_code_budgets(cfg)["violations"])
+    ephem_summary = ", ".join(f"{k}: {v}" for k, v in sorted(open_ephem.items())) or "none"
+    lines = [
+        f"- Profile: `{tcfg['profile']}`",
+        f"- Ephemeral docs by status: {ephem_summary}",
+        f"- Archivable ephemerals (0 live inbound refs): {archivable}",
+        f"- Open `TRANSIENTS.md` rows: {tr_open}",
+        f"- Archived docs: {archive_count}",
+        f"- Code monoliths exceeding budget: {monoliths}",
+    ]
+    if recent_records:
+        lines += ["", "Recent records:", *sorted(recent_records)[-10:]]
+    return "\n".join(lines) + "\n"
+
+
+def _render_archive_index(cfg: Cfg, bucket_dir: Path) -> str:
+    rows = ["| File | Archived from | Reason | Archived at |", "|---|---|---|---|"]
+    for p in sorted(bucket_dir.glob("*.md")):
+        if p.name in ("INDEX.md", "README.md"):
+            continue
+        fm = frontmatter(read(p))
+        rows.append(
+            f"| `{p.name}` | `{fm.get('archived_from', '—')}` | "
+            f"{fm.get('archive_reason', '—')} | `{fm.get('archived_at', '—')}` |"
+        )
+    return "\n".join(rows) + "\n"
+
+
+def _apply_begin_end(text: str, block: str, body: str) -> tuple[str, bool]:
+    """Replace `<!-- genome:begin <block> --> ... <!-- genome:end <block> -->` preserving framing prose."""
+    body_n = body if body.endswith("\n") else body + "\n"
+    new_block = f"<!-- genome:begin {block} -->\n{body_n}<!-- genome:end {block} -->"
+    for m in BEGIN_END_RE.finditer(text):
+        if m.group(2) == block:
+            updated = text[:m.start()] + new_block + text[m.end():]
+            return updated, updated != text
+    updated = (text.rstrip("\n") + "\n\n" + new_block + "\n").lstrip("\n")
+    return updated, updated != text
+
+
+def _check_inline_safety(cfg: Cfg, rel_doc: str, text: str) -> list[str]:
+    """E315: refuse to inline any sensitive or git-ignored file via `<!-- genome:inline ... -->`."""
+    errs: list[str] = []
+    for m in INLINE_DIRECTIVE_RE.finditer(text):
+        target = _norm_rel(m.group(1))
+        reason = sensitive_match(target, cfg)
+        if reason:
+            errs.append(f"E315 {rel_doc} attempts to inline sensitive file `{target}` ({reason})")
+        elif _is_git_ignored(cfg, target):
+            errs.append(f"E315 {rel_doc} attempts to inline git-ignored file `{target}`")
+    return errs
+
+
+def compile_docs(cfg: Cfg, *, check: bool = False, dry_run: bool = False, as_of: dt.date | None = None) -> dict:
+    """Deterministically compile marker-wrapped blocks across configured typology targets."""
+    tcfg = resolve_typology(cfg)
+    errors: list[str] = []
+    changed: list[str] = []
+    checked: list[str] = []
+    targets: list[tuple[str, str]] = []
+    for cls in ("core_context", "structure", "state"):
+        spec = tcfg["classes"].get(cls, {})
+        tgt = spec.get("compile_target")
+        blk = spec.get("compile_block")
+        if isinstance(tgt, str) and tgt.strip() and isinstance(blk, str) and blk.strip():
+            targets.append((_norm_rel(tgt), blk.strip()))
+    # Check existing target files for E315 sensitive/ignored targets and inline directives
+    for rel, blk in targets:
+        reason = sensitive_match(rel, cfg)
+        if reason:
+            errors.append(f"E315 compile target `{rel}` matches sensitive pattern ({reason})")
+            continue
+        if _is_git_ignored(cfg, rel):
+            errors.append(f"E315 compile target `{rel}` is git-ignored")
+            continue
+        p = cfg.root / rel
+        if p.is_file():
+            errs = _check_inline_safety(cfg, rel, read(p))
+            if errs:
+                errors.extend(errs)
+                continue
+        if blk == "typology_map":
+            body = _render_typology_map(tcfg)
+        elif blk == "structure_map":
+            body = _render_structure_map(cfg, tcfg)
+        elif blk == "state_rollup":
+            body = _render_state_rollup(cfg, tcfg, as_of=as_of)
+        else:
+            continue
+        existing = read(p) if p.is_file() else ""
+        # Only auto-create target if it already exists OR has its marker, OR explicitly declared in typology
+        if not p.is_file() and not _typology_raw(cfg).get("enabled"):
+            continue
+        if not p.is_file():
+            title = Path(rel).stem.replace("_", " ").replace("-", " ").title()
+            existing = f"# {title}\n"
+        updated, did_change = _apply_begin_end(existing, blk, body)
+        checked.append(rel)
+        if did_change:
+            changed.append(rel)
+            if not check and not dry_run:
+                atomic_write(p, updated)
+
+    # Archive bucket INDEX.md compilation
+    arch_root = cfg.root / tcfg["archive_dir"]
+    if arch_root.is_dir():
+        for bdir in sorted(d for d in arch_root.iterdir() if d.is_dir() and not d.name.startswith(".")):
+            idx_rel = _norm_rel(cfg.rel(bdir / "INDEX.md"))
+            if sensitive_match(idx_rel, cfg) or _is_git_ignored(cfg, idx_rel):
+                errors.append(f"E315 archive index `{idx_rel}` is sensitive or git-ignored")
+                continue
+            existing = read(bdir / "INDEX.md") if (bdir / "INDEX.md").is_file() else f"# Archive {bdir.name}\n"
+            body = _render_archive_index(cfg, bdir)
+            updated, did_change = _apply_begin_end(existing, "archive_index", body)
+            checked.append(idx_rel)
+            if did_change:
+                changed.append(idx_rel)
+                if not check and not dry_run:
+                    atomic_write(bdir / "INDEX.md", updated)
+
+    return {"checked": checked, "changed": changed, "errors": errors, "check": check, "dry_run": dry_run}
+
+
+def cmd_compile(args) -> None:
+    cfg = find_cfg()
+    rep = compile_docs(cfg, check=bool(getattr(args, "check", False)),
+                       dry_run=bool(getattr(args, "dry_run", False)))
+    if getattr(args, "json", False):
+        jprint(rep)
+    else:
+        for e in rep["errors"]:
+            print(e, file=sys.stderr)
+        if rep["changed"]:
+            verb = "would update" if (rep["dry_run"] or rep["check"]) else "updated"
+            print(f"compile: {verb} {len(rep['changed'])} file(s): {', '.join(rep['changed'])}")
+        else:
+            print(f"compile: clean ({len(rep['checked'])} target(s) checked)")
+    if rep["errors"]:
+        raise SystemExit(ERR)
+    if rep["check"] and rep["changed"]:
+        raise SystemExit(1)
+
+
+# ---------------------------------------------------------------- reversible auto-archive & categorize
+
+def _moves_log_path(cfg: Cfg) -> Path:
+    return cfg.root / ".genome" / "archive_moves.jsonl"
+
+
+def _orig_backup_dir(cfg: Cfg) -> Path:
+    return cfg.root / ".genome" / "archive_orig"
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _append_move_entry(cfg: Cfg, entry: dict) -> None:
+    log_p = _moves_log_path(cfg)
+    log_p.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def _load_move_entries(cfg: Cfg) -> list[dict]:
+    log_p = _moves_log_path(cfg)
+    if not log_p.is_file():
+        return []
+    out: list[dict] = []
+    for ln in log_p.read_text(encoding="utf-8", errors="replace").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            out.append(json.loads(ln))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def auto_archive_plan(cfg: Cfg, *, as_of: dt.date | None = None) -> dict:
+    """Identify terminal/expired ephemeral docs with 0 live inbound links for reversible archiving."""
+    tcfg = resolve_typology(cfg)
+    candidates: list[dict] = []
+    skipped_referenced: list[dict] = []
+    for p in _typology_docs(cfg):
+        rel = _norm_rel(cfg.rel(p))
+        if is_archived(cfg, rel):
+            continue
+        text = read(p)
+        if is_tombstone(text):
+            continue
+        fm = frontmatter(text)
+        if _doc_class(cfg, rel, fm, tcfg) != "ephemeral":
+            continue
+        ready, reason = _ephemeral_archivable(cfg, p, rel, fm, tcfg, as_of=as_of)
+        if not ready:
+            continue
+        refs = _live_inbound_refs(cfg, rel)
+        doc_d = _doc_date(rel, fm, p) or (as_of or dt.date.today())
+        bucket = f"{doc_d.year:04d}-{doc_d.month:02d}"
+        dst = f"{tcfg['archive_dir']}/{bucket}/{p.name}"
+        row = {"src": rel, "dst": dst, "bucket": bucket, "reason": reason, "refs": refs}
+        if refs:
+            skipped_referenced.append(row)
+        else:
+            candidates.append(row)
+    return {"candidates": candidates, "skipped_referenced": skipped_referenced, "archive_dir": tcfg["archive_dir"]}
+
+
+def apply_auto_archive(cfg: Cfg, *, as_of: dt.date | None = None) -> dict:
+    """Execute reversible auto-archive plan: backup original bytes, stamp frontmatter, move, index, log."""
+    plan = auto_archive_plan(cfg, as_of=as_of)
+    tcfg = resolve_typology(cfg)
+    moved: list[dict] = []
+    ts_day = (as_of or dt.date.today()).isoformat()
+    orig_dir = _orig_backup_dir(cfg)
+    existing_n = len(_load_move_entries(cfg))
+    for i, c in enumerate(plan["candidates"], 1):
+        src = cfg.root / c["src"]
+        dst = cfg.root / c["dst"]
+        if not src.is_file() or dst.exists():
+            continue
+        raw_bytes = src.read_bytes()
+        sha = _sha256_bytes(raw_bytes)
+        move_id = f"AM-{existing_n + i:04d}"
+        orig_dir.mkdir(parents=True, exist_ok=True)
+        (orig_dir / f"{move_id}.bak").write_bytes(raw_bytes)
+        stamped = set_front(raw_bytes.decode("utf-8", errors="replace"), {
+            "archived_at": ts_day,
+            "archive_reason": c["reason"],
+            "archived_from": c["src"],
+        })
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(dst, stamped)
+        src.unlink()
+        entry = {
+            "id": move_id, "kind": "archive", "src": c["src"], "dst": c["dst"],
+            "sha256": sha, "dst_sha256": _sha256_bytes(dst.read_bytes()),
+            "ts": now(), "reason": c["reason"], "rolled_back": False,
+        }
+        _append_move_entry(cfg, entry)
+        moved.append(entry)
+    # Refresh archive bucket INDEX.md and PROGRESS.md rollup if configured
+    if moved:
+        compile_docs(cfg, check=False, dry_run=False, as_of=as_of)
+    return {"moved": moved, "skipped_referenced": plan["skipped_referenced"], "archive_dir": tcfg["archive_dir"]}
+
+
+def rollback_archive_move(cfg: Cfg, target: str) -> dict:
+    """Restore an archived or categorized file verbatim and verify SHA-256."""
+    entries = _load_move_entries(cfg)
+    active = [e for e in entries if not e.get("rolled_back")]
+    if not active:
+        die("no active archive/categorize moves to roll back")
+    if target == "last":
+        entry = active[-1]
+    else:
+        entry = next((e for e in reversed(active) if e.get("id") == target), None)
+        if entry is None:
+            die(f"no active move id `{target}` in {_moves_log_path(cfg)}")
+    src = cfg.root / entry["src"]
+    dst = cfg.root / entry["dst"]
+    bak = _orig_backup_dir(cfg) / f"{entry['id']}.bak"
+    if bak.is_file():
+        data = bak.read_bytes()
+    elif dst.is_file():
+        data = dst.read_bytes()
+    else:
+        die(f"cannot roll back {entry['id']}: neither {entry['dst']} nor backup exists")
+    got_sha = _sha256_bytes(data)
+    want_sha = entry["sha256"] if bak.is_file() else entry.get("dst_sha256", entry["sha256"])
+    if got_sha != want_sha:
+        die(f"SHA-256 mismatch rolling back {entry['id']}: expected {want_sha[:12]}, got {got_sha[:12]}")
+    src.parent.mkdir(parents=True, exist_ok=True)
+    tmp = src.with_name(f".{src.name}.genome-tmp.{os.getpid()}.{next(_TMP_SEQ)}")
+    tmp.write_bytes(data)
+    os.replace(tmp, src)
+    if dst.is_file():
+        dst.unlink()
+    if bak.is_file():
+        bak.unlink()
+    # Mark entry rolled_back in ledger
+    for e in entries:
+        if e.get("id") == entry["id"]:
+            e["rolled_back"] = True
+            e["rolled_back_at"] = now()
+    atomic_write(_moves_log_path(cfg), "".join(json.dumps(e, sort_keys=True) + "\n" for e in entries))
+    # Refresh compiled archive indices / state rollup
+    if entry.get("kind") == "archive":
+        compile_docs(cfg, check=False, dry_run=False)
+    return {"id": entry["id"], "restored": entry["src"], "removed": entry["dst"], "sha256": got_sha}
+
+
+def cmd_typology_archive(args) -> None:
+    """Entry point for `genome archive` supporting manual, auto-archive, and --rollback modes."""
+    cfg = find_cfg()
+    if getattr(args, "rollback", None):
+        res = rollback_archive_move(cfg, str(args.rollback))
+        if getattr(args, "json", False):
+            jprint(res)
+        else:
+            print(f"rolled back {res['id']}: restored `{res['restored']}` (sha256 {res['sha256'][:12]})")
+        return
+    if getattr(args, "path", None):
+        if not getattr(args, "reason", None):
+            die("manual archive requires --reason <text>")
+        return cmd_archive(args)
+    apply_it = bool(getattr(args, "apply", False)) and not bool(getattr(args, "dry_run", False))
+    if apply_it:
+        res = apply_auto_archive(cfg)
+    else:
+        res = auto_archive_plan(cfg)
+    if getattr(args, "json", False):
+        jprint(res)
+        return
+    if apply_it:
+        print(f"archive --apply: moved {len(res['moved'])} doc(s), skipped {len(res['skipped_referenced'])} referenced")
+        for m in res["moved"]:
+            print(f"  {m['id']}  {m['src']} → {m['dst']}  ({m['reason']})")
+    else:
+        print(f"archive (dry-run): {len(res['candidates'])} candidate(s), "
+              f"{len(res['skipped_referenced'])} skipped (live refs)")
+        for c in res["candidates"]:
+            print(f"  {c['src']} → {c['dst']}  ({c['reason']})")
+    for s in res["skipped_referenced"]:
+        print(f"  SKIP {s['src']} (referenced by: {', '.join(s['refs'][:3])})")
+
+
+def categorize_plan(cfg: Cfg, target_dir: str | None = None) -> dict:
+    """Plan progressive bucketing for directories exceeding `max_flat_files`."""
+    tcfg = resolve_typology(cfg)
+    dirs_to_check: list[tuple[Path, int]] = []
+    if target_dir:
+        d = (cfg.root / _norm_rel(target_dir)).resolve()
+        if not d.is_dir() or cfg.root.resolve() not in (d, *d.parents):
+            die(f"categorize: `{target_dir}` is not a directory inside this repo")
+        dirs_to_check.append((d, 0))  # explicit --dir forces plan even below cap
+    else:
+        seen_dirs: set[Path] = set()
+        for cls in ("ephemeral", "record", "evidence", "structure"):
+            spec = tcfg["classes"].get(cls, {})
+            cap = int(spec.get("max_flat_files") or 0)
+            if not cap:
+                continue
+            for ad in spec.get("allowed_dirs", []):
+                d = (cfg.root / _norm_rel(str(ad))).resolve()
+                if d.is_dir() and d not in seen_dirs and d != cfg.root.resolve():
+                    seen_dirs.add(d)
+                    dirs_to_check.append((d, cap))
+    moves: list[dict] = []
+    blocked: list[dict] = []
+    for d, cap in dirs_to_check:
+        files = [f for f in sorted(d.iterdir())
+                 if f.is_file() and f.suffix.lower() == ".md" and f.name not in ("INDEX.md", "README.md")
+                 and not f.name.startswith(".")]
+        if cap and len(files) <= cap:
+            continue
+        drel = _norm_rel(cfg.rel(d))
+        for f in files:
+            rel = _norm_rel(cfg.rel(f))
+            text = read(f)
+            if is_tombstone(text):
+                continue
+            fm = frontmatter(text)
+            bucket = _categorize_bucket(rel, fm)
+            dst = f"{drel}/{bucket}/{f.name}"
+            refs = _live_inbound_refs(cfg, rel)
+            row = {"src": rel, "dst": dst, "dir": drel, "bucket": bucket,
+                   "blocked_referenced": bool(refs), "refs": refs}
+            if refs:
+                blocked.append(row)
+            else:
+                moves.append(row)
+    return {"moves": moves, "blocked": blocked}
+
+
+def apply_categorize(cfg: Cfg, target_dir: str | None = None) -> dict:
+    plan = categorize_plan(cfg, target_dir=target_dir)
+    moved: list[dict] = []
+    touched_dirs: set[str] = set()
+    existing_n = len(_load_move_entries(cfg))
+    for i, m in enumerate(plan["moves"], 1):
+        src = cfg.root / m["src"]
+        dst = cfg.root / m["dst"]
+        if not src.is_file() or dst.exists():
+            continue
+        raw_bytes = src.read_bytes()
+        sha = _sha256_bytes(raw_bytes)
+        move_id = f"CM-{existing_n + i:04d}"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dst)
+        entry = {
+            "id": move_id, "kind": "categorize", "src": m["src"], "dst": m["dst"],
+            "sha256": sha, "dst_sha256": sha, "ts": now(),
+            "reason": f"categorize into {m['bucket']}/", "rolled_back": False,
+        }
+        _append_move_entry(cfg, entry)
+        moved.append(entry)
+        touched_dirs.add(m["dir"])
+    for drel in sorted(touched_dirs):
+        d = cfg.root / drel
+        rows = [f"# Index — `{drel}/`", "", "| Bucket | Files |", "|---|---|"]
+        for sub in sorted(x for x in d.iterdir() if x.is_dir() and not x.name.startswith(".")):
+            cnt = sum(1 for x in sub.glob("*.md") if x.name not in ("INDEX.md", "README.md"))
+            rows.append(f"| `{sub.name}/` | {cnt} |")
+        atomic_write(d / "INDEX.md", "\n".join(rows) + "\n")
+    return {"moved": moved, "blocked": plan["blocked"], "indexed_dirs": sorted(touched_dirs)}
+
+
+def cmd_categorize(args) -> None:
+    cfg = find_cfg()
+    target_dir = getattr(args, "dir", None)
+    apply_it = bool(getattr(args, "apply", False)) and not bool(getattr(args, "dry_run", False))
+    res = apply_categorize(cfg, target_dir=target_dir) if apply_it else categorize_plan(cfg, target_dir=target_dir)
+    if getattr(args, "json", False):
+        jprint(res)
+        return
+    if apply_it:
+        print(f"categorize --apply: moved {len(res['moved'])} doc(s), blocked {len(res['blocked'])} referenced")
+        for m in res["moved"]:
+            print(f"  {m['id']}  {m['src']} → {m['dst']}")
+    else:
+        print(f"categorize (dry-run): {len(res['moves'])} move(s), {len(res['blocked'])} blocked (referenced)")
+        for m in res["moves"]:
+            print(f"  {m['src']} → {m['dst']}")
+    for b in res["blocked"]:
+        print(f"  BLOCKED {b['src']} (referenced by: {', '.join(b['refs'][:3])})")
 # ---------------------------------------------------------------- agents commands
 
 def agent_id(args) -> str:
@@ -12936,12 +14135,14 @@ def main() -> None:
     s.add_argument("--k", type=int, default=6)
     s.add_argument("--for", dest="for_name", help="reweight these core.context_for_<name> surfaces first")
     s.add_argument("--index", action="store_true", help="pack from BM25 in .genome/index.db instead of the in-memory rank")
+    s.add_argument("--include-archive", action="store_true", help="include archived docs (excluded from hot context by default)")
     s.add_argument("--show", type=int, nargs="?", const=60, default=0, help="print the best section (N lines)")
     s = add("ask", cmd_ask, "question → the owning sections (path:lines)")
     s.add_argument("question", nargs="+")
     s.add_argument("--k", type=int, default=6)
     s.add_argument("--all", action="store_true", help="search the cards of every federated repo (repo:<name>#<class> pointers)")
     s.add_argument("--index", action="store_true", help="rank with BM25 from .genome/index.db (also searches entities)")
+    s.add_argument("--include-archive", action="store_true", help="include archived docs (excluded from hot context by default)")
     s.add_argument("--show", type=int, nargs="?", const=60, default=0, help="print the best section (N lines)")
     s = add("new", cmd_new, "create an entity of a declared kind")
     s.add_argument("kind", nargs="?"); s.add_argument("--title"); s.add_argument("--set", action="append", metavar="FIELD=VALUE")
@@ -13031,9 +14232,22 @@ def main() -> None:
                    help="mint despite dated files with no transients row (M017)")
     s.add_argument("--reason", default=None,
                    help="with --force: why this mint is urgent. Printed, so it lands in the transcript")
-    s = add("archive", cmd_archive, "archive a doc (or one --section of it) with a reason")
-    s.add_argument("path"); s.add_argument("--reason", required=True)
+    s = add("archive", cmd_typology_archive, "archive a doc (manual with path --reason), auto-archive expired ephemerals (--apply/--dry-run), or --rollback")
+    s.add_argument("path", nargs="?"); s.add_argument("--reason")
     s.add_argument("--section"); s.add_argument("--generation"); s.add_argument("--by")
+    s.add_argument("--apply", action="store_true", help="auto-archive eligible expired ephemerals with 0 live inbound links")
+    s.add_argument("--dry-run", action="store_true", dest="dry_run", help="preview auto-archive without moving files")
+    s.add_argument("--rollback", metavar="MOVE_ID|last", help="restore an archived or categorized move verbatim (SHA-256 verified)")
+    s.add_argument("--json", action="store_true", help="machine-readable output (one JSON document)")
+    s = add("compile", cmd_compile, "deterministically update <!-- genome:begin/end --> blocks (typology/structure/state/archive)")
+    s.add_argument("--check", action="store_true", help="exit non-zero if compiled outputs drift from disk")
+    s.add_argument("--dry-run", action="store_true", dest="dry_run", help="report changes without writing files")
+    s = add("categorize", cmd_categorize, "group flat directories exceeding max_flat_files into YYYY-MM/ or topic/ buckets + INDEX.md")
+    s.add_argument("--dir", help="explicit directory to categorize (repo-relative)")
+    s.add_argument("--apply", action="store_true", help="execute non-referenced moves (default: dry-run)")
+    s.add_argument("--dry-run", action="store_true", dest="dry_run", help="preview moves without modifying files")
+    s = add("budgets", cmd_budgets, "polyglot source-file line/char/symbol budget report ([code_budgets])")
+    s.add_argument("--all", action="store_true", help="print every monolith finding")
     s = add("log", cmd_log, "worklog: append an entry (file form) or create the next numbered file")
     s.add_argument("entry"); s.add_argument("--body"); s.add_argument("--agent")
     s.add_argument("--body-file", help="the entry body from a markdown file (`-` = stdin)")

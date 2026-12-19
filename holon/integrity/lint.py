@@ -2926,6 +2926,17 @@ def pack_scrub(k, f: Findings) -> None:
     (gitignored, not the distribution)."""
     overlay = is_overlay()
     severity = "warning" if overlay else "error"
+    # E310 parity: tracked, staged, or unignored `.env` / sensitive-dictionary files are ALWAYS
+    # hard errors regardless of overlay status (example templates `.env.{example,sample,template}`
+    # and properly gitignored local `.env` files never trigger).
+    from holon.core.secrets import scan_repo_sensitive_files
+    for item in scan_repo_sensitive_files(DIST):
+        f.add("error", "scrub.sensitive", item["path"],
+              f"E310 {item['status']} sensitive file ({item['reason']}): never track, stage, or "
+              "leave unignored credential or `.env` files in the repository",
+              remediation="untrack with `git rm --cached <path>`, add to .gitignore, and move "
+                          "credentials outside the repository",
+              command=f"git rm --cached {item['path']}" if item["status"] in ("tracked", "staged") else "git check-ignore -v " + item["path"])
     # A tree the distribution does not carry is not the distribution: `_kernel/` is the operator's
     # audit working tree (gitignored, 145 MB, untracked as of 2026-11-13), and scanning it would
     # report the operator's own scratch files as leaks on every run. The gate must SEE the tracked

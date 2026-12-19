@@ -26,14 +26,14 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 # The vendored CLI and the distribution's own scripts/genome are the SAME build: a KB's verbs and the
 # repo's own lint must agree, or a KB can pass `holon kb run ... lint` and fail `scripts/genome lint`.
 # The pin is the guard for that (a test asserts the two files are byte-identical).
-# genome 2026.12.19-1 (vendored byte-identical from upstream project-genome):
-# adds PRAGMA synchronous=FULL on index.db, declarative [[kinds.<k>.rules]] cross-field
-# validation (E512 moved out of Python fork into goal-pipeline TOML), opt-in namespaced
-# cross-repo entity refs (<ns>:<ID> via [relations] external_ns), and read-only
-# project_genome.federation API. F1 rules (W00A/W00B, W006 date strip) are upstream.
-# Zero local patches remain in holon/vendor/genome.py.
+# genome 2026.12.20-1 (vendored byte-identical from upstream project-genome):
+# adds declarative 7-class `[typology]`, Option-A deterministic `compile` (`<!-- genome:begin/end -->`
+# zones + `E315` sensitive/gitignored inline refusal), reversible auto-`archive` (+ `--rollback`),
+# flat-dir `categorize`, polyglot `[code_budgets]` (`W030`/`E030`), universal `E310` sensitive-file
+# gate, and archive exclusion from `ask`/`context`. F1 rules (W00A/W00B, W006 date strip) are
+# upstream; `scripts/genome_apply_f1.py` is deprecated (do NOT run it on this build).
 # guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
-GENOME_SHA256 = "c1022ec2d8ed64932ce3967036e36c9f5e68860928ffbef8abb95c78f34c2db6"
+GENOME_SHA256 = "7f41492bc4bedbc8c9e2174666cf88a27f7370250c96638b77325cde9a305960"
 READ_VERBS = ("find", "view", "ask", "wake", "show", "lint")
 WRITE_VERBS = ("new", "move", "set", "link")
 JSON_VERBS = ("find", "ask", "show", "new")  # the verbs with a --json form
@@ -496,3 +496,97 @@ def federate_workspace_graphs(repo_map: dict[str, str | Path]) -> dict:
         "reverse_deps": reverse_deps,
         "orphans": sorted(qid for qid in entities if qid not in connected),
     }
+
+
+# ---------------------------------------------------------------- Phase 10B: genome 2026.12.20-1 wrappers
+
+def _run_genome_json(repo: Path | str, argv: list[str], *, timeout: int = 30) -> dict:
+    """Invoke the pinned vendored genome CLI inside `repo` and parse JSON or return structured text."""
+    cwd = Path(repo)
+    r = subprocess.run([sys.executable, _genome(), *argv], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    out = (r.stdout or "").strip()
+    err = (r.stderr or "").strip()
+    parsed = None
+    if out:
+        try:
+            parsed = json.loads(out)
+        except json.JSONDecodeError:
+            parsed = None
+    return {
+        "ok": r.returncode == 0,
+        "returncode": r.returncode,
+        "stdout": out,
+        "stderr": err,
+        "data": parsed,
+    }
+
+
+def compile_docs(repo: Path | str, *, check: bool = False, dry_run: bool = False) -> dict:
+    """Run vendored `genome compile` (`--check`, `--dry-run`, `--json`) on `repo`."""
+    argv = ["compile", "--json"]
+    if check:
+        argv.append("--check")
+    if dry_run:
+        argv.append("--dry-run")
+    return _run_genome_json(repo, argv)
+
+
+def archive_docs(repo: Path | str, *, apply: bool = False, dry_run: bool = False,
+                 rollback: str | None = None) -> dict:
+    """Run vendored `genome archive` (`--apply`, `--dry-run`, `--rollback <id|last>`) on `repo`."""
+    argv = ["archive"]
+    if rollback:
+        argv.extend(["--rollback", str(rollback)])
+    elif apply:
+        argv.append("--apply")
+    elif dry_run:
+        argv.append("--dry-run")
+    else:
+        argv.append("--dry-run")
+    return _run_genome_json(repo, argv)
+
+
+def categorize_docs(repo: Path | str, *, target_dir: str | None = None,
+                    apply: bool = False, dry_run: bool = False) -> dict:
+    """Run vendored `genome categorize` (`--dir`, `--apply`, `--dry-run`, `--json`) on `repo`."""
+    argv = ["categorize", "--json"]
+    if target_dir:
+        argv.extend(["--dir", str(target_dir)])
+    if apply:
+        argv.append("--apply")
+    elif dry_run:
+        argv.append("--dry-run")
+    else:
+        argv.append("--dry-run")
+    return _run_genome_json(repo, argv)
+
+
+def check_code_budgets(repo: Path | str) -> dict:
+    """Run vendored `genome budgets --json` on `repo`."""
+    return _run_genome_json(repo, ["budgets", "--json"])
+
+
+def lint_typology(repo: Path | str, *, fast: bool = True) -> dict:
+    """Run vendored `genome lint --json` (checks typology + E310 + code budgets) on `repo`."""
+    argv = ["lint", "--json"]
+    if fast:
+        argv.append("--fast")
+    return _run_genome_json(repo, argv)
+
+
+def ask_repo(repo: Path | str, query: str, *, include_archive: bool = False) -> dict:
+    """Run vendored `genome ask --json` on `repo`, excluding archive unless `include_archive=True`."""
+    argv = ["ask", "--json"]
+    if include_archive:
+        argv.append("--include-archive")
+    argv.append(query)
+    return _run_genome_json(repo, argv)
+
+
+def context_repo(repo: Path | str, query: str, *, include_archive: bool = False) -> dict:
+    """Run vendored `genome context` on `repo`, excluding archive unless `include_archive=True`."""
+    argv = ["context"]
+    if include_archive:
+        argv.append("--include-archive")
+    argv.append(query)
+    return _run_genome_json(repo, argv)

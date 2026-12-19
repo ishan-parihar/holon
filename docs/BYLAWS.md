@@ -350,6 +350,10 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[janitor]` | `max_git_blob_mb` | 5.0 | max single-file size (MB) allowed inside Git repos before flagging for media offload |
 | `[janitor]` | `quarantine_retention_days` | 30 | retention target (days) for reversible janitor quarantine batches |
 | `[janitor]` | `auto_apply` | false | keep false so janitor never mutates files without explicit `--apply` |
+| `[janitor]` | `respect_layout_manifest` | true | honor per-repo `layout.toml` (and optional `[layout]` overrides) during janitor scans |
+| `[janitor]` | `auto_categorize` | false | keep false so flat-dir categorization runs dry-run unless explicitly applied |
+| `[janitor]` | `auto_archive` | false | keep false so terminal/expired ephemeral archiving runs dry-run unless explicitly applied |
+| `[janitor]` | `default_max_flat_files` | 12 | default flat-file ceiling per directory before janitor flags categorization |
 | `[board]` | `budget_chars` | 24000 | maximum character budget of generated `BOARD_PACK.md` |
 | `[board]` | `freshness_days` | 7 | days before the latest Boardroom pack is flagged stale |
 | `[board]` | `default_cadence` | weekly | default cadence label for generated `BP-YYYY-WNN` packs |

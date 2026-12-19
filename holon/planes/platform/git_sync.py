@@ -20,8 +20,13 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from holon.core.secrets import (
+    is_sensitive_path,
+    scan_repo_sensitive_files,
+    scan_text_for_secrets,
+)
 from holon.core.shards import ShardRouter
-from holon.core.topology import SECRET_CONTENT_RE, SECRET_FILENAME_RE, TopologyPaths
+from holon.core.topology import TopologyPaths
 
 DEFAULT_MAX_GIT_BLOB_MB = 5.0
 DEFAULT_MIN_FREE_DISK_PCT = 10.0
@@ -50,10 +55,10 @@ def _disk_free_pct(path: Path) -> float:
 
 
 def scan_path_for_secrets(repo: Path, rel_path: str) -> str | None:
-    """Return a short reason string if `rel_path` matches a secret filename or content pattern."""
-    norm = rel_path.replace("\\", "/")
-    if SECRET_FILENAME_RE.search(norm):
-        return f"secret filename pattern: {norm}"
+    """Return a short reason string if `rel_path` matches a sensitive filename or content pattern."""
+    hit, reason = is_sensitive_path(rel_path)
+    if hit:
+        return f"sensitive path ({reason}): {rel_path}"
     full = repo / rel_path
     if not full.is_file():
         return None
@@ -66,8 +71,9 @@ def scan_path_for_secrets(repo: Path, rel_path: str) -> str | None:
     if b"\x00" in data[:1024]:
         return None
     text = data.decode("utf-8", errors="ignore")
-    if SECRET_CONTENT_RE.search(text):
-        return f"secret content pattern in {norm}"
+    kinds = scan_text_for_secrets(text)
+    if kinds:
+        return f"secret content pattern ({kinds[0]}) in {rel_path}"
     return None
 
 
@@ -99,6 +105,8 @@ def repo_status(repo: Path | str, *, max_git_blob_mb: float = DEFAULT_MAX_GIT_BL
     max_bytes = int(max_git_blob_mb * 1024 * 1024)
     oversized: list[dict] = []
     secrets: list[str] = []
+    # E310 parity: hard-fail on tracked, staged, or unignored `.env`/sensitive-dictionary files.
+    dirty_sec_paths: set[str] = set()
     for rel in dirty:
         full = p / rel
         if full.is_file():
@@ -111,6 +119,13 @@ def repo_status(repo: Path | str, *, max_git_blob_mb: float = DEFAULT_MAX_GIT_BL
         hit = scan_path_for_secrets(p, rel)
         if hit:
             secrets.append(hit)
+            dirty_sec_paths.add(rel)
+    for item in scan_repo_sensitive_files(p):
+        msg = f"E310 {item['status']} sensitive file ({item['reason']}): {item['path']}"
+        if item["path"] in dirty_sec_paths:
+            secrets = [msg if s.endswith(f": {item['path']}") else s for s in secrets]
+        else:
+            secrets.append(msg)
     return {
         "path": str(p),
         "is_git": True,

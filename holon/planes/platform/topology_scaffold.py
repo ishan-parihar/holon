@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 from typing import Iterable
 
+from holon.core.secrets import CANONICAL_GITIGNORE_SECURITY_BLOCK
 from holon.core.topology import (
     CANONICAL_ARCHIVED,
     CANONICAL_PLUGINS,
@@ -22,6 +23,7 @@ from holon.core.topology import (
     TopologyPaths,
     validate_slug,
 )
+from holon.planes.platform.layout_manifest import render_default_layout_toml
 
 CANONICAL_GITIGNORE = """# Runtime & ephemeral state (never commit)
 var/
@@ -57,15 +59,7 @@ __pycache__/
 *.tar.gz
 *.parquet
 
-# Secrets (never commit)
-.env
-.env.*
-*.key
-*.pem
-*.token
-telegram*.json
-secrets/
-"""
+""" + CANONICAL_GITIGNORE_SECURITY_BLOCK
 
 EXTERNAL_ACTIONS_CONTRACT_STUB = """# Fail-closed v1 external-action contract (signed via `holon permit sign`).
 schema_version = 1
@@ -180,17 +174,30 @@ def render_service_toml(slug: str, *, feeds: Iterable[dict] = ()) -> str:
 
 
 def render_genome_toml(kind: str, slug: str, *, external_ns: Iterable[str] = ("holding",)) -> str:
+    _ = slug
     ext = "[" + ", ".join(f'"{x}"' for x in external_ns) + "]"
+    profile = "holon-holding" if kind == "holding" else "holon-venture"
+    state_dirs = '["docs", ".", "board/packs"]' if kind == "holding" else '["docs", "."]'
     return (
         "[genome]\n"
         'modules = ["core", "records"]\n'
         "\n"
-        "[project]\n"
-        f'name = "{slug}"\n'
-        f'role = "{kind}"\n'
-        "\n"
         "[relations]\n"
         f"external_ns = {ext}\n"
+        "\n"
+        "[typology]\n"
+        f'profile = "{profile}"\n'
+        "enabled = true\n"
+        "\n"
+        "[typology.state]\n"
+        f"allowed_dirs = {state_dirs}\n"
+        'canonical_files = ["docs/PROGRESS.md"]\n'
+        'compile_target = "docs/PROGRESS.md"\n'
+        'compile_block = "state_rollup"\n'
+        "\n"
+        "[code_budgets]\n"
+        "enabled = true\n"
+        'mode = "warn"\n'
     )
 
 
@@ -198,12 +205,32 @@ def render_thin_agents_md(kind: str, slug: str) -> str:
     manifest = f"{kind}.toml" if kind in ("venture", "service", "holding") else "holon.plugin.toml"
     return (
         f"# AGENTS.md — {slug} ({kind})\n\n"
-        f"Thin cold-start pointer. Canonical config: `{manifest}` and `genome.toml`.\n\n"
+        f"Thin cold-start pointer. Canonical config: `{manifest}`, `layout.toml`, and `genome.toml`.\n\n"
         "- Objectives: `objectives/`\n"
         "- ADRs: `adrs/`\n"
         "- Guards: `guards/`\n"
         "- External action contract (fail-closed): `external_actions.contract.toml`\n"
-        "- Runtime data (gitignored): `var/`\n"
+        "- Runtime data (gitignored): `var/`\n\n"
+        "<!-- genome:begin typology_map -->\n"
+        "<!-- genome:end typology_map -->\n"
+    )
+
+
+def render_architecture_md(kind: str, slug: str) -> str:
+    return (
+        f"# Architecture — {slug} ({kind})\n\n"
+        "Canonical structural map compiled deterministically by `genome compile`.\n\n"
+        "<!-- genome:begin structure_map -->\n"
+        "<!-- genome:end structure_map -->\n"
+    )
+
+
+def render_progress_md(kind: str, slug: str) -> str:
+    return (
+        f"# Progress — {slug} ({kind})\n\n"
+        "Deterministic state rollup compiled by `genome compile`.\n\n"
+        "<!-- genome:begin state_rollup -->\n"
+        "<!-- genome:end state_rollup -->\n"
     )
 
 
@@ -338,16 +365,30 @@ def _install_blueprint(repo: Path, kind: str) -> None:
         dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
 
 
+def _compile_scaffold_docs(repo: Path) -> None:
+    """Pre-compile marker zones so newly scaffolded repos pass `genome compile --check` immediately."""
+    try:
+        from holon.capabilities import kb as _kb
+        _kb.compile_docs(repo)
+    except Exception:
+        pass
+
+
 def _scaffold_common(repo: Path, kind: str, slug: str, *, init_git: bool = True) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     for sub in REPO_SUBDIRS:
+        (repo / sub).mkdir(parents=True, exist_ok=True)
+    for sub in ("docs", "archive"):
         (repo / sub).mkdir(parents=True, exist_ok=True)
     _write_if_missing(repo / ".gitignore", CANONICAL_GITIGNORE)
     _write_if_missing(
         repo / "external_actions.contract.toml",
         EXTERNAL_ACTIONS_CONTRACT_STUB.replace('repo = ""', f'repo = "{slug}"', 1),
     )
+    _write_if_missing(repo / "layout.toml", render_default_layout_toml(kind, slug))
     _write_if_missing(repo / "AGENTS.md", render_thin_agents_md(kind, slug))
+    _write_if_missing(repo / "docs" / "ARCHITECTURE.md", render_architecture_md(kind, slug))
+    _write_if_missing(repo / "docs" / "PROGRESS.md", render_progress_md(kind, slug))
     ext_ns = () if kind == "holding" else ("holding", "service:opportunity-recon")
     _write_if_missing(repo / "genome.toml", render_genome_toml(kind, slug, external_ns=ext_ns))
     _install_blueprint(repo, kind)
@@ -369,6 +410,7 @@ def init_workspace(home: Path | str, *, org_name: str = "holon-holding",
     _write_if_missing(paths.holding_toml, render_holding_toml(org_name))
     _write_if_missing(paths.shared_registry_toml, render_shared_registry_toml())
     _write_if_missing(paths.roster_toml, "[roster]\nversion = 1\n")
+    _compile_scaffold_docs(paths.holding)
     return {"home": str(paths.home), "mode": paths.mode, "holding": str(paths.holding)}
 
 
@@ -381,6 +423,7 @@ def scaffold_venture(home: Path | str, slug: str, *,
     _scaffold_common(repo, "venture", validate_slug(slug), init_git=init_git)
     _write_if_missing(repo / "venture.toml", render_venture_toml(slug, subscribed_services=subscribed_services))
     paths.media(slug).mkdir(parents=True, exist_ok=True)
+    _compile_scaffold_docs(repo)
     return repo
 
 
@@ -399,6 +442,7 @@ def scaffold_service(home: Path | str, slug: str, *,
         if fp.name:
             fp.parent.mkdir(parents=True, exist_ok=True)
             fp.touch(exist_ok=True)
+    _compile_scaffold_docs(repo)
     return repo
 
 
