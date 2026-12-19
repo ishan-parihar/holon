@@ -1058,9 +1058,10 @@ class ADeadAgentIsReadableByTheDoctor(KernelCase):
         def add(sev, check, msg):
             found.append({"severity": sev, "check": check, "message": msg})
 
-        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+        from adapters.telegram import channel as tg_channel
+        with mock.patch.object(tg_channel, "_distribution_root", return_value=ROOT), \
              mock.patch("subprocess.run", side_effect=fake_run):
-            doc._telegram_surface(self.k, add)
+            tg_channel.doctor_checks(self.k, add)
         return [f for f in found if f["check"].startswith("telegram.")]
 
     BASE = {"token": True, "token_source": "/instance/telegram.json",
@@ -1463,7 +1464,7 @@ class AStaleApprovalIsEscalatedByAge(unittest.TestCase):
 
         with mock.patch.object(doc, "_plan_queue", return_value=rows), \
              mock.patch.object(doc, "_approve_sla_hours", return_value=hours), \
-             mock.patch.object(doc, "_telegram_surface", lambda k, a: None), \
+             mock.patch.object(doc, "_channel_surfaces", lambda k, a: None), \
              mock.patch.object(doc, "_smoke_findings", lambda k, a: None), \
              mock.patch.object(doc, "_code_dirty", lambda a: None), \
              mock.patch.object(doc, "_lifecycle_coverage", lambda k, a: None):
@@ -1541,9 +1542,10 @@ class Doctor(KernelCase):
         def add(sev, check, msg):
             found.append({"severity": sev, "check": check, "message": msg})
 
-        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+        from adapters.telegram import channel as tg_channel
+        with mock.patch.object(tg_channel, "_distribution_root", return_value=ROOT), \
              mock.patch("subprocess.run", side_effect=fake_run):
-            doc._telegram_surface(self.k, add)
+            tg_channel.doctor_checks(self.k, add)
         return found
 
     def test_the_dashboard_surface_is_checked_as_a_hard_blocker(self):
@@ -3862,9 +3864,10 @@ agents = ["emp_01M5DYT6K005920WY8YWRPCK93"]
         def add(sev, check, msg):
             found.append({"severity": sev, "check": check, "message": msg})
 
-        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+        from adapters.telegram import channel as tg_channel
+        with mock.patch.object(tg_channel, "_distribution_root", return_value=ROOT), \
              mock.patch("subprocess.run", side_effect=fake_run):
-            doc._telegram_surface(self.k, add)
+            tg_channel.doctor_checks(self.k, add)
         return found
 
     def test_both_surfaces_are_probed(self):
@@ -3888,9 +3891,10 @@ agents = ["emp_01M5DYT6K005920WY8YWRPCK93"]
                 return types.SimpleNamespace(returncode=0, stdout="", stderr="")
             return types.SimpleNamespace(returncode=0, stdout="OK", stderr="")
 
-        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+        from adapters.telegram import channel as tg_channel
+        with mock.patch.object(tg_channel, "_distribution_root", return_value=ROOT), \
              mock.patch("subprocess.run", side_effect=fake_run):
-            doc._telegram_surface(self.k, lambda *a: None)
+            tg_channel.doctor_checks(self.k, lambda *a: None)
         probes = [s for s in seen if "probe" in s and "holon_telegram.py" in s]
         self.assertEqual(2, len(probes), f"one probe per surface: {probes}")
         self.assertTrue(any("--surface dashboard" in s for s in probes))
@@ -4595,8 +4599,10 @@ class TheServeRunsTheCodeOnDisk(KernelCase):
              mock.patch("builtins.open", fake_open), \
              mock.patch.object(real_os, "sysconf", return_value=100), \
              mock.patch.object(doc, "_distribution_root", return_value=root):
+            from adapters.telegram import channel as tg_channel
             try:
-                doc._telegram_surface(self.k, add)
+                with mock.patch.object(tg_channel, "_distribution_root", return_value=root):
+                    tg_channel.doctor_checks(self.k, add)
             except Exception:
                 pass        # the token/probe half is not what this test is about
         return [f for f in findings if f["rule"] == "telegram.serve"]

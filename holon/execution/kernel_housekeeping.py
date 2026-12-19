@@ -22,7 +22,7 @@ from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.execution.kernel_lib import METRIC_ZERO_IS_OFF, _since_days
 from holon.execution.org import approver_ref
 from holon.integrity.heal import (AUTO_ISOLATION_CHECKS, AUTO_RELOCATE_CHECKS,
-                                  AUTO_RESTART_CHECKS)
+                                  all_auto_restart_checks)
 
 
 class HousekeepingMixin:
@@ -686,7 +686,7 @@ class HousekeepingMixin:
                     if autoheal and act.get("auto_capable"):
                         # THE SAME GUARD THE `auto` BRANCH CARRIES. An auto-capable act that keeps
                         # firing without clearing its finding is an oscillation, not a repair --
-                        # measured live 2026-12-09: `telegram.serve` "healed" 62 times in 7 days
+                        # measured live 2026-12-09: a stale channel serve "healed" 62 times in 7 days
                         # restarting a unit name that does not exist, and `isolation.reach`
                         # re-ran `isolation apply` every sweep while apply kept reporting failures.
                         # Without this check the deterministic attempt bypassed the guard entirely.
@@ -830,7 +830,7 @@ class HousekeepingMixin:
             return {"heal": "code.root", "healed": True, "recorded_root": running}
         if check in AUTO_RELOCATE_CHECKS:
             return self._heal_relocate(act, apply=apply, roots=roots or [])
-        if check in AUTO_RESTART_CHECKS:
+        if check in all_auto_restart_checks():
             return self._heal_restart(act, apply=apply)
         if check in AUTO_ISOLATION_CHECKS:
             return self._heal_isolation(act, apply=apply)
@@ -920,21 +920,17 @@ class HousekeepingMixin:
     _RESTART_UNITS = {"isolation.broker_stale": "holon-broker.service"}
 
     def _restart_units(self, check: str) -> list[str]:
-        """The live units a stale-daemon finding maps to — the doctor's own surface list.
-
-        `telegram.serve` is ONE check over EVERY configured surface (doctor.py `_telegram_surface`),
-        and the finding does not carry which surface went stale — so the heal restarts the same
-        set the doctor probes: the dashboard always, the conversational unit only when
-        `[conversational] enabled`, exactly the condition the check itself uses. Measured live
-        2026-12-09: the old mapping named `holon-telegram.service`, a unit that does not exist —
-        `systemctl restart` failed, `is-active` read `inactive`, the heal reported `healed` anyway,
-        and the stale serve kept serving old code while the sweep "repaired" it 62 times in 7 days.
-        """
-        if check == "telegram.serve":
-            units = ["holon-telegram-dashboard.service"]
-            if (self.config.get("conversational") or {}).get("enabled"):
-                units.append("holon-telegram-conversational.service")
-            return units
+        """Map a stale-daemon finding to systemd user units, including registered channel hooks."""
+        from holon.core import runtime_hooks
+        for ch in runtime_hooks.channels():
+            mapping = ch.get("heal_restart_checks") or {}
+            if check in mapping:
+                spec = mapping[check]
+                if callable(spec):
+                    return list(spec(check, self))
+                if isinstance(spec, (list, tuple)):
+                    return list(spec)
+                return [str(spec)]
         unit = self._RESTART_UNITS.get(check)
         return [unit] if unit else []
 

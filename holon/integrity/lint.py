@@ -2663,7 +2663,19 @@ TOKEN = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{20,}\b")
 # A repeated or sequential run (123456789, 1111111) is synthetic fixture data a writer
 # chose on the spot -- it is what a scrub leaves behind, and it is not the Chair's channel.
 SYNTHETIC = re.compile(r"\b1234(?:56789)?\b|\b(\d)\1{5,}\b")
-CHAT_ANCHOR = re.compile(r"(telegram:|chat_id|getChat|channels\s*=)", re.I)
+CHAT_ANCHOR = re.compile(r"(chat_id|getChat|channels\s*=)", re.I)
+
+
+def _chat_anchor_hit(line: str) -> bool:
+    """Match core generic channel anchors plus any registered channel plugin's anchor pattern."""
+    if CHAT_ANCHOR.search(line):
+        return True
+    from holon.core import runtime_hooks
+    for ch in runtime_hooks.channels():
+        pat = ch.get("lint_chat_anchor")
+        if pat is not None and pat.search(line):
+            return True
+    return False
 # Where the scrub law applies: published surface, not the kernel's own vendored copies (which are
 # generated) and not live state (which doctor owns).
 SCRUB_FILES = ("AGENTS.md", "README.md", "TODO.md")
@@ -2869,7 +2881,7 @@ def _scrub_hits(path: Path) -> list[tuple[str, str]]:
         if TOKEN.search(line):
             out.append(("token", "carries a bot-token shape; a token belongs in the instance's "
                                  "config, never in a published file"))
-        elif CHAT_ANCHOR.search(line) and CHAT_ID.search(line) and not SYNTHETIC.search(line):
+        elif _chat_anchor_hit(line) and CHAT_ID.search(line) and not SYNTHETIC.search(line):
             out.append(("chat_id", f"names a chat id (line {i}): the Chair's channel is instance "
                                    f"state, not a documented value"))
     return out
