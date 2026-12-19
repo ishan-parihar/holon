@@ -35,10 +35,13 @@ agent is at the end.
 | `holon/capabilities/{memory,context,skills}.py` | memory (**only writer of memory.db**), context bundles, the skills library |
 | `holon/capabilities/playbooks.py` | playbooks: a job's protocol and rubric as a versioned department skill (refined by the kernel's loop) |
 | `holon/capabilities/decisions.py` | the decision-model client (`[classifier]`): lane choice, rubric judge, triage, routing; every caller has a safe default |
+| `holon/graph/` | L1 federated objective graph engine: `models`, `loader`, `validator` (5-check gap validator), `qa_auditor`, `context_inject`, `task_link`, `adr_normalize`, blueprints |
+| `holon/planes/{immune,platform,registry,governance,evolution}/` | L3 native AOS planes: immune (`incidents`, `lane_quota`), platform (`git_sync`, `janitor`, `harnesses`, `control_config`, `topology_scaffold`), registry (`consolidate`, `skills`, `drivers`), governance (`contracts`, `authority`, `gate_queue`, `contract_audit`, `board`), evolution (`scheduler`, `briefs`, `crystallize`, `constitutional_gate`, `cycle`) |
+| `holon/ux/{views,exec_views,act,web_console}.py` | executive projections, Chair-gated actions, Web Command Center auth/session module |
 | `holon/skills/` | the standard skills library; role skills hold the stage briefs |
 | `holon/integrity/{lint,doctor,conformance,backup}.py` | the rubric, live-state checks, adapter conformance, backup/restore |
 | `holon/mcp.py` | the organization as MCP tools (stdio), for harnesses that mount MCP servers |
-| `holon/cli/` | the command registry and its actor classes (W1-3 split the old cli.py module into a package: a core holds the registry and plumbing, a dispatch module the parser, one module per domain) |
+| `holon/cli/` | the command registry and its actor classes (W1-3 split the old cli.py module into a package: a core holds the registry and plumbing, a dispatch module the parser, one module per domain; includes `board`, `permit`, `evolve`, `janitor`, `brief`, `harness`, `graph`, `workspace`) |
 | `adapters/<harness>/` | everything harness-specific: driver, installer, identity and skills sync |
 | `adapters/systemd/` | the heartbeat timer (`holon tick` every 2 minutes) |
 | `install.py` | cold start or upgrade of a machine: instance (SQLite + Chair key), launcher, user units; `tests/test_install.py` |

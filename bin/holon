@@ -17,8 +17,23 @@ ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 #
 # Resolution order, first match wins, so nothing that works today changes:
 #   1. HOLON_HOME already exported (the units, a shell that follows the onboarding runbook)
-#   2. HOME/holon -- the instance this launcher has always served and that install.py creates
+#   2. An enclosing multi-repo v2 root discovered by walking upward from $PWD
+#      (requires holon.toml + one of holding/ ventures/ services/ plugins/)
+#   3. HOME/holon -- the instance this launcher has always served and that install.py creates
 # An explicit --home still wins inside the kernel; this only supplies the DEFAULT.
+if [ -z "${HOLON_HOME:-}" ]; then
+  _dir=$(pwd -P 2>/dev/null || pwd)
+  while [ -n "$_dir" ]; do
+    if [ -f "$_dir/holon.toml" ] && { [ -d "$_dir/holding" ] || [ -d "$_dir/ventures" ] || [ -d "$_dir/services" ] || [ -d "$_dir/plugins" ]; }; then
+      HOLON_HOME="$_dir"
+      export HOLON_HOME
+      break
+    fi
+    [ "$_dir" = "/" ] && break
+    _dir=$(dirname "$_dir")
+  done
+  unset _dir
+fi
 if [ -z "${HOLON_HOME:-}" ] && [ -f "$HOME/holon/holon.toml" ]; then
   HOLON_HOME="$HOME/holon"
   export HOLON_HOME

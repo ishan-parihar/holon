@@ -39,6 +39,27 @@ class HomeNotSet(RuntimeError):
     pass
 
 
+_V2_TOPOLOGY_MARKERS = ("holding", "ventures", "services", "plugins")
+
+
+def _discover_enclosing_v2_home(start: Path | None = None) -> Path | None:
+    """Walk upward from `start` (default: cwd) to find an enclosing multi-repo `$HOLON_HOME`.
+
+    Requires BOTH `holon.toml` AND at least one v2 topology directory marker so a stray
+    `holon.toml` in an unrelated checkout is never mistaken for an instance root.
+    """
+    try:
+        cur = (start if start is not None else Path.cwd()).resolve()
+    except OSError:
+        return None
+    for candidate in (cur, *cur.parents):
+        if (candidate / "holon.toml").is_file() and any(
+            (candidate / marker).is_dir() for marker in _V2_TOPOLOGY_MARKERS
+        ):
+            return candidate
+    return None
+
+
 @dataclass(frozen=True)
 class Home:
     root: Path
@@ -47,6 +68,9 @@ class Home:
     def resolve(cls, explicit: str | os.PathLike | None = None) -> "Home":
         raw = explicit or os.environ.get("HOLON_HOME")
         if not raw:
+            found = _discover_enclosing_v2_home()
+            if found is not None:
+                return cls(found)
             raise HomeNotSet("HOLON_HOME is not set (export it or pass --home)")
         # A Home object stringified carries its repr ("Home(root=PosixPath('...')")
         # -- a cwd-relative path that bootstraps a phantom instance wherever the
