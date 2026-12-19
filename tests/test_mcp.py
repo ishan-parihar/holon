@@ -172,6 +172,7 @@ class Protocol(KernelCase):
                    "holon_schedule_list": {"id"},
                    "holon_operation_list": {"id"},
                    "holon_playbook_list": {"name"},
+                   "holon_board_list": {"pack_id"},
                    "holon_msg_inbox": {"id"},
                    "holon_events": {"id"}}
         self.assertTrue(listers.keys() <= exposed, "every id lister the fence promises is exposed")
@@ -182,7 +183,7 @@ class Protocol(KernelCase):
         # obtains the id it names — the set had drifted and this guard was red on a command that is
         # correct (pre-existing at 2fce74d; measured while landing `schedule show`).
         obtainable = {"id", "task_id", "employee", "slug", "dept", "ref", "objective_id",
-                      "stage", "root_id", "unit"}
+                      "stage", "root_id", "unit", "pack_id"}
         for c in REGISTRY:
             if c.path not in mcp.agent_commands():
                 continue
@@ -804,9 +805,12 @@ class OneArgSchemaNotTwo(KernelCase):
         """
         import inspect
         from holon import cli, mcp
+        from holon.core import runtime_hooks
         src = inspect.getsource(mcp._arg_schema)
-        self.assertIn("cli._arg_schema(", src,
-                      "mcp must delegate to cli's builder")
+        self.assertIn('runtime_hooks.get("cli._arg_schema")', src,
+                      "mcp must delegate to cli's builder via runtime_hooks")
+        self.assertIs(runtime_hooks.get("cli._arg_schema"), cli._core._arg_schema,
+                      "runtime_hooks must bind directly to cli._core._arg_schema")
         self.assertNotIn('kw.get("type") is int', src,
                          "a second type mapping is the drift this replaces")
         self.assertIn('kw.get("type") is float', inspect.getsource(cli._arg_schema),

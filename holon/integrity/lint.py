@@ -2251,7 +2251,11 @@ def pack_boundary(k, f: Findings) -> None:
 # The cache is content-addressed by the signature, so a stale entry can never be served: a changed
 # input is a different key. A cold or unwritable cache falls through to the subprocess, which is the
 # pre-cache behaviour rather than a failure.
-_GENOME_INPUTS = ("genome.toml", "genome", "goal-pipeline", "TODO.md", "docs", "tools", "scripts/genome")
+_GENOME_INPUTS = (
+    "genome.toml", "genome", "goal-pipeline", "TODO.md", "docs", "tools", "scripts/genome",
+    # genome 2026.12.20-1 enforces E310 against git index / working tree / .gitignore:
+    ".gitignore", ".git/HEAD", ".git/index",
+)
 _GENOME_SKIP = {"__pycache__", ".git"}
 
 

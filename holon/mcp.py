@@ -420,10 +420,13 @@ def tools(stage: str | None = None, role: str | None = None) -> list[dict]:
         # "blueprint" and the door could not tell them apart — a duplicate enum entry and a
         # subcommand a caller could not reach. The tail keeps one level per command.
         actions = sorted({" ".join(s.path[1:]) for s in subs})
+        # Put the family door's `action` discriminator LAST so a subcommand's own argument
+        # named `action` (e.g. `evolve crystallize`, `evolve kernel-gate`, `janitor docs`)
+        # cannot clobber the door's subcommand enum.
         schema: dict = {"type": "object",
-                        "properties": {"action": {"type": "string",
-                                                  "enum": actions},
-                                       **props}}
+                        "properties": {**props,
+                                       "action": {"type": "string",
+                                                  "enum": actions}}}
         if required:
             schema["required"] = required
         name = "holon_" + fam.replace("-", "_")
@@ -521,8 +524,10 @@ def call(name: str, arguments: dict) -> tuple[bool, str]:
     # so a name outside it is refused rather than served from the full registry
     cmds = [c for c in REGISTRY if c.path in agent_commands()]
     cmd = next((c for c in cmds if _tool_name(c.path) == name), None)
+    via_family_door = False
     if cmd is None:
         # the family door: one tool per family, chosen by `action`
+        via_family_door = True
         cmd = next((c for c in cmds if len(c.path) > 1 and _tool_name((c.path[0],)) == name
                     and " ".join(c.path[1:]) == arguments.get("action")), None)
         if cmd is None:
@@ -539,6 +544,8 @@ def call(name: str, arguments: dict) -> tuple[bool, str]:
         if spec is None:
             continue
         key, s, _, positional = spec
+        if via_family_door and key == "action":
+            continue
         if key not in arguments or arguments[key] is None:
             continue
         v = arguments[key]
