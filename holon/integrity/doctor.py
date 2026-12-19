@@ -2927,8 +2927,19 @@ def run(k) -> list[dict]:
     # schedule): an instance with no schedules is pre-clock, and arming its first one is the
     # Chair's act, not a defect for the heartbeat to escalate.
     from holon.core import vocab as _vocab
+    from holon.core.topology import layout_mode as _layout_mode
     _employees = q("SELECT id, name, roles FROM employees WHERE status IN ('active','probation')")
     _any_clock = q("SELECT 1 FROM schedules WHERE kind IN ('wake','recurring') LIMIT 1")
+    _any_live_clock = q("SELECT 1 FROM schedules WHERE kind IN ('wake','recurring') AND enabled=1 LIMIT 1")
+    _any_wake = q("SELECT 1 FROM schedules WHERE kind='wake' LIMIT 1")
+    _wave_paused = (
+        _layout_mode(k.home.root) == "multi_repo"
+        and getattr(k, "shard_id", None) not in (None, "holding", "legacy")
+        and not _any_live_clock
+        and not _any_wake
+    )
+    if _wave_paused:
+        _any_clock = []
     _unwoken = []
     for emp in _employees:
         try:

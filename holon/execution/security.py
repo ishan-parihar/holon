@@ -67,14 +67,53 @@ class Principal:
 
 
 class Auth:
-    def __init__(self, conn: sqlite3.Connection, home: Home):
+    # Keys whose authority is centralized in `var/db/holding.db` under `multi_repo`.
+    _HOLDING_KEYS = frozenset({"instance_id", "chair_key_hash", "chair_key_created_at"})
+
+    def __init__(self, conn: sqlite3.Connection, home: Home,
+                 work_db_path: Path | str | None = None):
         self.conn = conn
         self.home = home
+        self.work_db_path = Path(work_db_path) if work_db_path is not None else home.work_db
 
     # ── settings ──────────────────────────────────────────────────────────
+    def _holding_db_path(self) -> Path | None:
+        from holon.core.topology import TopologyPaths, layout_mode
+        if layout_mode(self.home.root) != "multi_repo":
+            return None
+        holding = TopologyPaths(self.home.root).holding_db
+        try:
+            if holding.resolve() == self.work_db_path.resolve():
+                return None
+        except OSError:
+            pass
+        return holding if holding.is_file() else None
+
+    def _holding_get(self, key: str) -> str | None:
+        if key not in self._HOLDING_KEYS:
+            return None
+        holding = self._holding_db_path()
+        if holding is None:
+            return None
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(f"file:{holding.resolve()}?mode=ro", uri=True, timeout=5.0)
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            return row[0] if row else None
+        except sqlite3.Error:
+            return None
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+
     def _get(self, key: str) -> str | None:
         r = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        return r[0] if r else None
+        if r is not None:
+            return r[0]
+        return self._holding_get(key)
 
     def _put(self, key: str, value: str) -> None:
         # A read-only probe (Kernel(readonly=True)) must not write the instance's settings,
@@ -88,6 +127,12 @@ class Auth:
 
     @property
     def instance_id(self) -> str:
+        # In multi_repo mode, prefer holding.db's canonical instance_id so every shard
+        # resolves the same Chair key file and broker socket name.
+        if self._holding_db_path() is not None:
+            shared = self._holding_get("instance_id")
+            if shared is not None:
+                return shared
         iid = self._get("instance_id")
         if iid is None:
             iid = ulid().lower()

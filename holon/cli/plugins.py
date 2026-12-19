@@ -124,7 +124,27 @@ def cmd_plugin_inspect(args, k):
          arg("--arg", dest="call_args", action="append", default=[], help="argument passed through (repeatable)"))
 def cmd_plugin_call(args, k):
     from holon.capabilities import plugins
-    r = plugins.call_plugin(k.home, args.id, args.action, list(args.call_args or []))
+    from holon.core import runtime_hooks
+    from holon.execution import plane_bridge
+
+    if not runtime_hooks.plane_hooks_installed():
+        from holon.planes.runtime_wiring import install_plane_hooks
+        install_plane_hooks()
+    detail = plugins.inspect_plugin(k.home, args.id)
+    cmds = detail.get("commands") if isinstance(detail.get("commands"), dict) else {}
+    spec = cmds.get(args.action) if isinstance(cmds.get(args.action), dict) else {}
+    declared_clause = spec.get("external_action_clause") or detail.get("external_action_clause")
+    r = plane_bridge.gate_tool_invocation(
+        k,
+        event_kind="plugin_call",
+        target_name=args.id,
+        action=args.action,
+        extra_args=list(args.call_args or []),
+        declared_clause=declared_clause,
+        repo_root=Path(detail["path"]),
+        entry_rel_path=spec.get("target") if isinstance(spec, dict) else None,
+        execute_fn=lambda: plugins.call_plugin(k.home, args.id, args.action, list(args.call_args or [])),
+    )
     text = (r.get("stdout") or "").rstrip() or (r.get("stderr") or "").rstrip() or f"rc={r.get('rc')}"
     _out(args, r, text)
     return 0 if r.get("ok") else (r.get("rc") or 1)

@@ -46,3 +46,5 @@ adapters/telegram/offset
 
 # test scratch (TMPDIR for the suite; never tracked)
 .test-tmp/
+
+SEND*.log

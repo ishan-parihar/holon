@@ -379,8 +379,18 @@ def generate_board_pack(
     disk = (slo_snapshot or {}).get("disk") or _disk_health(root)
     total_cost = round(sum(float(r.get("cost_usd", r.get("cost", 0)) or 0) for r in rows), 4)
     prev_align = ((prev_pack or {}).get("scorecard") or {}).get("overall_alignment")
-    align_now = round(float(gap_report.overall_score.total), 1)
-    align_delta = f"{align_now - float(prev_align):+.1f}" if prev_align is not None else "baseline"
+    uninit_repos = sorted(ns for ns, sc in gap_report.scores.items() if not getattr(sc, "initialized", True))
+    align_now = (
+        round(float(gap_report.overall_score.total), 1)
+        if gap_report.overall_score.total is not None
+        else None
+    )
+    align_label = f"{align_now}/100" if align_now is not None else "N/A (0 OB-*)"
+    align_delta = (
+        f"{align_now - float(prev_align):+.1f}"
+        if (align_now is not None and prev_align is not None)
+        else ("baseline" if align_now is not None else "n/a")
+    )
 
     decisions = _build_decision_queue(
         resolved_id,
@@ -408,7 +418,7 @@ def generate_board_pack(
         "",
         "| Metric | Current | Delta / Target |",
         "|---|---|---|",
-        f"| Overall Alignment | {align_now}/100 | {align_delta} |",
+        f"| Overall Alignment | {align_label} | {align_delta} |",
         f"| Total Runs (window) | {leverage['total_runs']} | det={leverage['deterministic_runs']} / agent={leverage['agentic_runs']} |",
         f"| Autonomy Leverage | {leverage['leverage_pct']:.1f}% | est saved=${leverage['est_cost_saved_usd']:.4f} |",
         f"| Window Spend (USD) | ${total_cost:.4f} | cap=$0.00 default |",
@@ -434,8 +444,8 @@ def generate_board_pack(
         s2_lines.append("| ID | Repo | Kind | State | R/A/G | Title |")
         s2_lines.append("|---|---|---|---|---|---|")
         for n in obj_rows:
-            sc = gap_report.scores.get(n.ns, gap_report.overall_score).total
-            rag = _rag_badge(sc, repo_errs.get(n.ns, 0))
+            sc_obj = gap_report.scores.get(n.ns, gap_report.overall_score)
+            rag = _rag_badge(sc_obj.total if sc_obj.total is not None else 0.0, repo_errs.get(n.ns, 0))
             s2_lines.append(f"| `{n.qid}` | `{n.ns}` | {n.kind} | {n.state} | {rag} | {n.title} |")
     else:
         s2_lines.append("No initiatives or objectives indexed yet.")
@@ -451,8 +461,9 @@ def generate_board_pack(
     for ns, sc in sorted(gap_report.scores.items()):
         errs = sum(1 for f in gap_report.findings if f.repo == ns and f.severity == "error")
         warns = sum(1 for f in gap_report.findings if f.repo == ns and f.severity == "warning")
+        score_str = f"{sc.total:.1f}" if sc.total is not None else "N/A (0 OB-*)"
         s3_lines.append(
-            f"| `{ns}` | {sc.total:.1f} | {sc.coverage:.0f} | {sc.smart_clarity:.0f} | "
+            f"| `{ns}` | {score_str} | {sc.coverage:.0f} | {sc.smart_clarity:.0f} | "
             f"{sc.guard_coverage:.0f} | {sc.zero_orphan:.0f} | {errs} | {warns} |"
         )
     s3_lines.append("")
@@ -555,6 +566,8 @@ def generate_board_pack(
         "markdown_chars": len(markdown),
         "scorecard": {
             "overall_alignment": align_now,
+            "alignment_label": align_label,
+            "uninitialized_repos": uninit_repos,
             "alignment_delta": align_delta,
             "total_runs": leverage["total_runs"],
             "deterministic_runs": leverage["deterministic_runs"],

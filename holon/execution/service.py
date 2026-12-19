@@ -266,7 +266,7 @@ class Kernel(
         self.audit = Audit(self.wconn, actor, home, readonly=readonly)
         if not readonly:
             self.org.bootstrap()
-        self.auth = security.Auth(self.wconn, home)
+        self.auth = security.Auth(self.wconn, home, work_db_path=self.work_db_path)
 
     @property
     def budget_ledger(self):
@@ -496,6 +496,7 @@ class Kernel(
             finally:
                 self._trigger_ms[name] = (time.monotonic() - _t) * 1000.0
 
+        _is_singleton_shard = self.shard_id in (None, "holding", "legacy")
         for name, fn in (("incidents", lambda: self._incidents(swept or [])),
                          ("failure incidents", self._resolve_failure_incidents),
                          ("recurring findings", self._recurring_findings),
@@ -527,6 +528,11 @@ class Kernel(
                          # gated inside, so registering it costs one settings read per tick.
                          ("efficiency audit", self._efficiency_audit),
                          ("objective reviews", self._objective_reviews)):
+            # In multi_repo mode, instance-wide triggers run once on the holding shard so
+            # venture/service shards do not duplicate backups, key GC, shared memory expiry,
+            # or repo-wide rubric lint incidents.
+            if not _is_singleton_shard and name in ("rubric", "backup", "keys gc", "expiry"):
+                continue
             run(name, fn)
         self._trigger_failures = failed
         return out

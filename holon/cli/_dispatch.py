@@ -454,8 +454,26 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             from types import SimpleNamespace
             args.principal = None
             return cmd.fn(args, SimpleNamespace(home=home)) or 0
+        from holon.core.topology import TopologyPaths as _TopologyPaths, layout_mode as _layout_mode
+        _is_multi = _layout_mode(home.root) == "multi_repo"
+        _holding_db = _TopologyPaths(home.root).holding_db
+        _use_holding = False
+        if _is_multi:
+            if _holding_db.exists():
+                try:
+                    _tc = sqlite3.connect(f"file:{_holding_db.resolve()}?mode=ro", uri=True, timeout=2.0)
+                    _has_mig = _tc.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+                    ).fetchone() is not None
+                    _tc.close()
+                    _use_holding = _has_mig
+                except sqlite3.Error:
+                    _use_holding = True
+            else:
+                _use_holding = not home.work_db.exists()
+        _effective_work_db = _holding_db if _use_holding else home.work_db
         if ro and not explicit_ro and cmd.readonly \
-                and not (home.work_db.exists() and home.memory_db.exists()):
+                and not (_effective_work_db.exists() and home.memory_db.exists()):
             # A DECLARED read-only command on a home with no databases has nothing to protect
             # and no schema to answer from: `mode=ro` cannot even open a file that does not
             # exist. It takes the writable path every first command takes (ensure + migrate) —
@@ -469,7 +487,14 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         # itself in its own refusal, and no test in the suite ran the command to find out.
         # One verb, one flag, and the flag is derived from the command path rather than trustable.
         allow_behind = getattr(cmd, "path", None) == ("migrate",)
-        k = Kernel(home, actor="anonymous", readonly=ro, allow_behind=allow_behind)
+        k = Kernel(
+            home,
+            actor="anonymous",
+            readonly=ro,
+            allow_behind=allow_behind,
+            work_db_path=_effective_work_db if _use_holding else None,
+            shard_id="holding" if _use_holding else None,
+        )
         principal = k.auth.agent_principal(broker.get("token"), broker.get("key")) if broker is not None \
             else k.auth.principal(args.token)
         if principal.kind == "anonymous" and getattr(args, "intake_key", None):

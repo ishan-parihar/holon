@@ -207,7 +207,7 @@ class Protocol(KernelCase):
                 kind = a[0]
                 # identity supplies the run id; free text (a question, a query, a path) is the caller's own
                 if kind in ("query", "question", "title", "path", "doc", "to", "body", "name", "verb",
-                            "tokens", "run_id"):
+                            "tokens", "run_id", "entrypoint", "action"):
                     continue
                 # an id is obtainable when a lister emits it. `memory search` returns item rows
                 # carrying `id`, so `item_id` counts even though no command is called `memory list`.

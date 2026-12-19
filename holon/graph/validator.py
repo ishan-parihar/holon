@@ -188,7 +188,13 @@ def _clamp_score(val: float) -> float:
     return round(max(0.0, min(100.0, val)), 1)
 
 
-def _compute_score(scope: str, findings: list[GapFinding], has_missing_index: bool = False) -> AlignmentScore:
+def _compute_score(
+    scope: str,
+    findings: list[GapFinding],
+    has_missing_index: bool = False,
+    *,
+    objective_count: int | None = None,
+) -> AlignmentScore:
     cov_pen = 0.0
     smart_pen = 0.0
     guard_pen = 0.0
@@ -215,6 +221,18 @@ def _compute_score(scope: str, findings: list[GapFinding], has_missing_index: bo
     guard_coverage = _clamp_score(100.0 - guard_pen)
     zero_orphan = _clamp_score(100.0 - orphan_pen)
     freshness = _clamp_score(100.0 - fresh_pen)
+    if objective_count is not None and objective_count == 0:
+        return AlignmentScore(
+            scope=scope,
+            total=None,
+            coverage=0.0,
+            smart_clarity=0.0,
+            guard_coverage=0.0,
+            zero_orphan=zero_orphan,
+            freshness=freshness,
+            objective_count=0,
+            initialized=False,
+        )
     total = round(
         0.30 * coverage
         + 0.25 * smart_clarity
@@ -231,6 +249,8 @@ def _compute_score(scope: str, findings: list[GapFinding], has_missing_index: bo
         guard_coverage=guard_coverage,
         zero_orphan=zero_orphan,
         freshness=freshness,
+        objective_count=int(objective_count or 0),
+        initialized=True,
     )
 
 
@@ -579,13 +599,42 @@ def validate_workspace(
             owner_altitude="hod",
         ))
 
-    # 5. Scores per repo & overall
+    # 5. Scores per repo & overall (honestly exclude 0 OB-* repos from aggregate total)
     scores: dict[str, AlignmentScore] = {}
     missing_set = set(graph.missing_indexes)
     for ns in sorted(graph.repos):
         ns_findings = [f for f in findings if f.repo == ns]
-        scores[ns] = _compute_score(ns, ns_findings, has_missing_index=(ns in missing_set))
-    overall = _compute_score("workspace", findings, has_missing_index=bool(missing_set))
+        ob_count = sum(
+            1 for n in graph.entities.values()
+            if n.ns == ns and n.kind in ("objective", "initiative")
+        )
+        scores[ns] = _compute_score(
+            ns,
+            ns_findings,
+            has_missing_index=(ns in missing_set),
+            objective_count=ob_count,
+        )
+    init_scores = [sc for sc in scores.values() if sc.initialized and sc.total is not None]
+    if init_scores:
+        total_obs = sum(sc.objective_count for sc in init_scores)
+        overall = AlignmentScore(
+            scope="workspace",
+            total=round(sum(sc.total for sc in init_scores) / len(init_scores), 1),
+            coverage=round(sum(sc.coverage for sc in init_scores) / len(init_scores), 1),
+            smart_clarity=round(sum(sc.smart_clarity for sc in init_scores) / len(init_scores), 1),
+            guard_coverage=round(sum(sc.guard_coverage for sc in init_scores) / len(init_scores), 1),
+            zero_orphan=round(sum(sc.zero_orphan for sc in init_scores) / len(init_scores), 1),
+            freshness=round(sum(sc.freshness for sc in init_scores) / len(init_scores), 1),
+            objective_count=total_obs,
+            initialized=True,
+        )
+    else:
+        overall = _compute_score(
+            "workspace",
+            findings,
+            has_missing_index=bool(missing_set),
+            objective_count=0,
+        )
 
     return GapReport(
         home=str(graph.home),

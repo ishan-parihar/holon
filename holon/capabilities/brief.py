@@ -359,7 +359,12 @@ def compile_brief(
         ])
 
     # 5. Live Operational Delta (priority 4 — trims first under tight budget)
-    align = report.scores.get(graph_scope, report.overall_score).total if graph_scope else report.overall_score.total
+    align_score_obj = report.scores.get(graph_scope, report.overall_score) if graph_scope else report.overall_score
+    align = align_score_obj.total
+    align_label = align_score_obj.display() if hasattr(align_score_obj, "display") else (
+        f"{align:.1f}/100" if isinstance(align, (int, float)) else "N/A (0 OB-*)"
+    )
+    uninit_repos = sorted(ns for ns, sc in report.scores.items() if not getattr(sc, "initialized", True))
     next_cmds = {
         "board": "`holon board pack`, `holon board list`, `holon board decide`",
         "ceo": "`holon graph validate --all`, `holon evolve due --altitude ceo`, `holon board pack`",
@@ -369,7 +374,7 @@ def compile_brief(
     s5_lines = [
         "## 5. Live Operational Delta",
         (
-            f"- Alignment: {align:.1f}/100 | Errors: {report.error_count} | Warnings: {report.warning_count} "
+            f"- Alignment: {align_label} | Errors: {report.error_count} | Warnings: {report.warning_count} "
             f"| Autonomy Leverage: {delta['leverage_pct']:.1f}%"
         ),
         (
@@ -399,7 +404,9 @@ def compile_brief(
         "scope": resolved_scope,
         "budget_chars": budget_chars,
         "markdown_chars": len(markdown),
-        "alignment_score": round(float(align), 1),
+        "alignment_score": round(float(align), 1) if isinstance(align, (int, float)) else None,
+        "alignment_label": align_label,
+        "uninitialized_repos": uninit_repos,
         "inventory": inv,
         "delta": delta,
         "markdown": markdown,
