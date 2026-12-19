@@ -243,10 +243,11 @@ def _export_venture_shard(work_db: Path, dst_db: Path, slug: str, dept_ids: list
 
 def _copy_tree_filtered(src: Path, dst: Path, media_dst: Path | None,
                         max_blob_bytes: int, *, preserve_git: bool = False) -> dict:
-    """Copy a directory tree, routing oversized blobs to `media_dst` and skipping secret files."""
+    """Copy a directory tree, routing oversized blobs to `media_dst` and skipping secret/bytecode files."""
     copied = 0
     quarantined_media: list[dict] = []
     skipped_secrets: list[dict] = []
+    skipped_unreadable: list[dict] = []
     if preserve_git and (src / ".git").exists() and not (dst / ".git").exists():
         shutil.copytree(src / ".git", dst / ".git", symlinks=True)
     for p in src.rglob("*"):
@@ -256,27 +257,42 @@ def _copy_tree_filtered(src: Path, dst: Path, media_dst: Path | None,
         rel_str = str(rel)
         if rel_str.startswith(".git/"):
             continue
+        if "__pycache__" in rel.parts or p.suffix in (".pyc", ".pyo"):
+            continue
         sec = _is_secret_file(p, rel_str)
         if sec:
             skipped_secrets.append({"path": rel_str, "reason": sec})
             continue
-        sz = p.stat().st_size
+        try:
+            sz = p.stat().st_size
+        except OSError as exc:
+            skipped_unreadable.append({"path": rel_str, "error": str(exc)})
+            continue
         if sz > max_blob_bytes and media_dst is not None:
             target = media_dst / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists():
-                shutil.copy2(p, target)
+                try:
+                    shutil.copy2(p, target)
+                except OSError as exc:
+                    skipped_unreadable.append({"path": rel_str, "error": str(exc)})
+                    continue
             quarantined_media.append({"path": rel_str, "bytes": sz, "moved_to": str(target)})
             continue
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            shutil.copy2(p, target)
+            try:
+                shutil.copy2(p, target)
+            except OSError as exc:
+                skipped_unreadable.append({"path": rel_str, "error": str(exc)})
+                continue
             copied += 1
     return {
         "copied": copied,
         "quarantined_media": quarantined_media,
         "skipped_secrets": skipped_secrets,
+        "skipped_unreadable": skipped_unreadable,
     }
 
 
