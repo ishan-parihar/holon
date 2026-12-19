@@ -315,6 +315,22 @@ class MigrationEngineTests(unittest.TestCase):
             res2 = mod.run_migration(home, kernel, target=target, max_blob_mb=1.0, apply=True)
             self.assertEqual(res2["applied"]["shards"]["oss-growth"]["tasks"], 1)
 
+    def test_copy_tree_skips_pycache_and_unreadable_files(self):
+        mod = _load_tool("tools/phase2_migrate_topology.py")
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            dst = Path(td) / "dst"
+            (src / "scripts" / "__pycache__").mkdir(parents=True)
+            (src / "scripts" / "ok.py").write_text("x = 1\n")
+            (src / "scripts" / "__pycache__" / "ok.cpython-314.pyc").write_bytes(b"\x00\x01")
+            (src / "scripts" / "stray.pyc").write_bytes(b"\x00\x02")
+            res = mod._copy_tree_filtered(src, dst, None, 1024 * 1024)
+            self.assertTrue((dst / "scripts" / "ok.py").is_file())
+            self.assertFalse((dst / "scripts" / "__pycache__").exists())
+            self.assertFalse((dst / "scripts" / "stray.pyc").exists())
+            self.assertEqual(res["copied"], 1)
+            self.assertEqual(res["skipped_unreadable"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
