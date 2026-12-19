@@ -324,6 +324,11 @@ build_cmd = "{q} --version"
 [env]
 DSH_HOME = "{dsh_home}"
 DSH_PERMISSION_MODE = "danger-full-access"
+# Phase 1: keep session/state/cache writes in writable per-run dirs (avoids EACCES mkdir on adapter home).
+DSH_SESSIONS_DIR = "{{brief_dir}}/sessions"
+XDG_DATA_HOME = "{{brief_dir}}/dsh-data"
+XDG_STATE_HOME = "{{brief_dir}}/dsh-state"
+XDG_CACHE_HOME = "{{brief_dir}}/dsh-cache"
 '''
 
 def main() -> int:
@@ -394,6 +399,7 @@ def main() -> int:
     env = {**os.environ, "DSH_HOME": str(dsh_home)}
     adapter_home.mkdir(parents=True, exist_ok=True)
     dsh_home.mkdir(parents=True, exist_ok=True)
+    (dsh_home / "sessions").mkdir(parents=True, exist_ok=True)
     dsh = str(_stable_launcher(dsh, adapter_home / "bin" / "dsh"))
     print(f"launcher: {dsh}")
     print("isolation: " + _grant_agent_write(dsh_home, home))
@@ -456,23 +462,10 @@ def main() -> int:
         print(f"operator config: {_write_operator_config(operator_home, home, [kernel_cmd])}")
 
     if a.operator_dsh_home:
-        operator_home = Path(a.operator_dsh_home).expanduser().resolve()
-        if not operator_home.is_dir():
-            raise install_lib.InstallError(f"--operator-dsh-home is not a directory: {operator_home}")
-        dashboard_src = HERE / "dashboard"
-        if not (dashboard_src / "index.js").exists():
-            raise install_lib.InstallError(f"the dashboard bundle source is missing: {dashboard_src}")
-        dashboard_dest = operator_home / "plugins" / "holon-dashboard"
-        if dashboard_dest.exists():
-            shutil.rmtree(dashboard_dest)
-        dashboard_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(dashboard_src, dashboard_dest,
-                        ignore=shutil.ignore_patterns("__pycache__", "node_modules", ".DS_Store"))
-        operator_env = {**os.environ, "DSH_HOME": str(operator_home)}
-        _run([dsh, "plugin", "--profile", a.profile, "add", str(dashboard_dest)], operator_env)
-        print(f"dashboard: holon-dashboard selected in profile {a.profile} ({dashboard_dest})")
-        print(f"operator config: {_write_operator_config(operator_home, home, [kernel_cmd])}")
-        print("dashboard: refresh the Web page to load the Command Center")
+        raise install_lib.InstallError(
+            "the legacy deepseek-harness dashboard bundle was removed in Phase 0; "
+            "use the canonical Web Command Center at adapters/web/holon_web.py"
+        )
 
     driver = _driver_text(dsh, a.profile, dsh_home, [str(adapter_home / "plugin")])
     installed = install_lib.write_driver(home, "deepseek-harness", driver)

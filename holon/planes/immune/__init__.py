@@ -52,8 +52,8 @@ def breaker_summary(k) -> list[dict[str, Any]]:
 
 
 def doctor_check(k, **kwargs: Any) -> list[dict[str, Any]]:
-    """Delegate live-state health verification to `holon.integrity.doctor.check`."""
-    return doctor.check(k, **kwargs)
+    """Delegate live-state health verification to `holon.integrity.doctor.run`."""
+    return doctor.run(k, **kwargs)
 
 
 def stagnation_summary(k, *, limit: int = 50) -> dict[str, Any]:

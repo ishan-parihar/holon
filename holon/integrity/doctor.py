@@ -159,6 +159,39 @@ def _isolation(k, add) -> dict:
     _agent = k.isolation.get("agent_user") if k.isolation else None
     if _agent:
         try:
+            _acl_cache: dict[str, str] = {}
+            _agent_uid: int | None = None
+            try:
+                _agent_uid = pwd.getpwnam(_agent).pw_uid
+            except KeyError:
+                _agent_uid = None
+
+            def _perm_for(_q: Path) -> str:
+                key = str(_q)
+                if key in _acl_cache:
+                    return _acl_cache[key]
+                perm = ""
+                if _agent_uid is not None and hasattr(isolation, "_acl_entry_xattr"):
+                    ent = isolation._acl_entry_xattr(_q, "system.posix_acl_access", _agent_uid)
+                    if ent is not None:
+                        _bits, _mask = ent
+                        _eff = _bits & _mask
+                        perm = (("r" if _eff & 4 else "-")
+                                + ("w" if _eff & 2 else "-")
+                                + ("x" if _eff & 1 else "-"))
+                        _acl_cache[key] = perm
+                        return perm
+                try:
+                    _ap = subprocess.run(["getfacl", "-p", key], capture_output=True, text=True, timeout=5)
+                    _acl_txt = _ap.stdout or ""
+                except Exception:
+                    _acl_txt = ""
+                _ent = [ln.strip() for ln in _acl_txt.splitlines()
+                        if ln.startswith(f"user:{_agent}:")]
+                perm = _ent[0].split(":")[-1] if _ent else ""
+                _acl_cache[key] = perm
+                return perm
+
             for _f in list(p.get("unreadable") or []) + list(p.get("unwritable") or []):
                 _fp = Path(_f).expanduser()
                 if not _fp.exists():
@@ -166,17 +199,10 @@ def _isolation(k, add) -> dict:
                 _own = None
                 _blk = None
                 for _q in [_fp, *_fp.parents]:
-                    try:
-                        _ap = subprocess.run(["getfacl", "-p", str(_q)], capture_output=True, text=True)
-                        _acl_txt = _ap.stdout or ""
-                    except Exception:
-                        _acl_txt = ""
-                    _ent = [ln.strip() for ln in _acl_txt.splitlines()
-                            if ln.startswith(f"user:{_agent}:")]
-                    _perm = _ent[0].split(":")[-1] if _ent else ""
+                    _perm = _perm_for(_q)
                     if _q == _fp and "r" in _perm:
                         _own = _q
-                    if "x" not in _perm:
+                    if _perm and "x" not in _perm:
                         _blk = _q
                         break
                 if _own and _blk:

@@ -27,3 +27,9 @@ build_cmd = "dsh --version"
 
 [env]
 DSH_PERMISSION_MODE = "danger-full-access"
+# Phase 1: route per-run session/state/cache data into writable run-owned dirs so an agent user
+# never hits EACCES mkdir inside a root/adapter-owned read-only tree.
+DSH_SESSIONS_DIR = "{brief_dir}/sessions"
+XDG_DATA_HOME = "{brief_dir}/dsh-data"
+XDG_STATE_HOME = "{brief_dir}/dsh-state"
+XDG_CACHE_HOME = "{brief_dir}/dsh-cache"

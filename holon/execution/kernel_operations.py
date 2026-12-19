@@ -1065,6 +1065,11 @@ class OperationsMixin:
     # ── push mode ─────────────────────────────────────────────────────────
     def run_driver(self, claimed: Claimed, driver_name: str) -> dict:
         drv = drivers.get(self.home, driver_name)
+        if not drv.memory_isolated and (self.config.get("isolation") or {}).get("require_memory_isolation"):
+            raise drivers.DriverError(
+                f"driver {drv.name!r} declares memory_isolated = false (shared cross-run memory bank), "
+                "refused because [isolation] require_memory_isolation = true"
+            )
         brief = briefs.load(self.home, claimed.run["id"])
         workdir = claimed.node.get("workdir")
         trusted = drv.read_only_enforced and self.config["planner"].get("trust_harness_read_only")
