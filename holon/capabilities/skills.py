@@ -75,7 +75,7 @@ class Library:
         # plugin layer sorts AFTER stdlib so a tailored instance skill still wins; an absent target
         # is reported by `plugin check`, never silently dropped (the layer simply is not added).
         if self.home is not None:
-            from holon.capabilities import plugins
+            from holon.core import plugin_hooks as plugins
             for h in plugins.hooks(self.home, "skill"):
                 if h["error"] or h["path"] is None:
                     continue

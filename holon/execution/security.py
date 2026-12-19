@@ -159,7 +159,7 @@ class Auth:
         Only the hash is stored (like every other credential here). The key itself is
         returned to the caller once, and lives in the scanner's own environment.
         """
-        from holon.execution.service import load_config
+        from holon.execution.kernel_lib import load_config
         cfg = ((load_config(self.home).get("intake") or {}).get("dept") or {}).get(dept) or {}
         floor = cfg.get("grade_floor", floor)
         classes = cfg.get("task_classes", task_classes or [])

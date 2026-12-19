@@ -36,7 +36,7 @@ class IndexError_(ValueError):
 
 def _dist() -> Path:
     """The distribution root, decided the one place both sides import (the cold-start rule)."""
-    from holon.integrity.lint import DIST
+    from holon.core.paths import DIST
     return DIST
 
 

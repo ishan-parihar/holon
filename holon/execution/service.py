@@ -880,7 +880,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         with a second source; a violation mints an incident whose title names the record, and the
         guard stays registered until the record is retired."""
         import re as _re
-        from holon.integrity.lint import DIST as _dist_path
+        from holon.core.paths import DIST as _dist_path
         out = []
         d = _dist_path / "docs" / "decisions"
         if not d.is_dir():

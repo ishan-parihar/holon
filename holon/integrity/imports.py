@@ -72,12 +72,125 @@ _SKIP_DIRS = {"__pycache__", "vendor"}
 # reported as a reverse edge. The same is true of `org` (the approver ref a doctor message names) and
 # `service` (the command registry a finding points at). A checker that resolves a prefix but not its
 # children reports false positives; the fix is to name every module the design accepts.
+# The module-scope upward edges that are DELIBERATE. Phase 1 broke `context.py -> work` (guarded
+# under `TYPE_CHECKING`) and `doctor.py -> service` (moved to `kernel_lib.operation_commands`).
+# `doctor.py` still reads `org`, `breaker` and `autonomy` from `execution` at module scope.
 DELIBERATE_UPWARD = {
-    ("holon/capabilities/context.py", "holon.execution.work"),
     ("holon/integrity/doctor.py", "holon.execution"),
     ("holon/integrity/doctor.py", "holon.execution.org"),
-    ("holon/integrity/doctor.py", "holon.execution.service"),
+    ("holon/integrity/doctor.py", "holon.execution.kernel_lib"),
 }
+
+
+def runtime_sccs(pkg_root: Path | None = None) -> list[list[str]]:
+    """Tarjan SCC scan over ALL runtime imports (top-level + function-local, excl. TYPE_CHECKING).
+
+    Scans every `.py` module under `pkg_root` (default `PKG`), excluding `vendor/` and
+    `migrations/`. Returns every strongly connected component of size > 1 (sorted). An empty list
+    proves the entire package import graph is a strict DAG even when lazy imports execute.
+    """
+    root = pkg_root or PKG
+    modules: dict[str, Path] = {}
+    for p in sorted(root.rglob("*.py")):
+        parts = p.relative_to(root).parts
+        if "vendor" in parts or "migrations" in parts or "__pycache__" in parts:
+            continue
+        if p.name == "__init__.py":
+            mod = ".".join((root.name,) + parts[:-1])
+        else:
+            mod = ".".join((root.name,) + parts[:-1] + (p.stem,))
+        modules[mod] = p
+
+    def _resolve_rel(cur_mod: str, is_pkg: bool, level: int, module: str | None) -> str:
+        base = cur_mod.split(".") if is_pkg else cur_mod.split(".")[:-1]
+        if level > 1:
+            base = base[: len(base) - (level - 1)]
+        return ".".join(base + module.split(".")) if module else ".".join(base)
+
+    def _match(name: str) -> str | None:
+        while name:
+            if name in modules:
+                return name
+            if "." not in name:
+                break
+            name = name.rsplit(".", 1)[0]
+        return None
+
+    graph: dict[str, set[str]] = {m: set() for m in modules}
+    for mod, p in modules.items():
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"), filename=str(p))
+        except SyntaxError:
+            continue
+        is_pkg = p.name == "__init__.py"
+        tc_nodes: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If):
+                test = node.test
+                is_tc = (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                    isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+                )
+                if is_tc:
+                    for sub in ast.walk(node):
+                        tc_nodes.add(id(sub))
+
+        def _visit(node: ast.AST) -> None:
+            if id(node) in tc_nodes:
+                return
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    t = _match(a.name)
+                    if t and t != mod:
+                        graph[mod].add(t)
+            elif isinstance(node, ast.ImportFrom):
+                raw = _resolve_rel(mod, is_pkg, node.level, node.module) if node.level else (node.module or "")
+                t = _match(raw)
+                if t and t != mod:
+                    graph[mod].add(t)
+                for a in node.names:
+                    sub = f"{raw}.{a.name}" if raw else a.name
+                    ts = _match(sub)
+                    if ts and ts != mod and ts != t:
+                        graph[mod].add(ts)
+            else:
+                for ch in ast.iter_child_nodes(node):
+                    _visit(ch)
+
+        _visit(tree)
+
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on: set[str] = set()
+    stack: list[str] = []
+    found: list[list[str]] = []
+    counter = [0]
+
+    def _strong(v: str) -> None:
+        index[v] = low[v] = counter[0]
+        counter[0] += 1
+        stack.append(v)
+        on.add(v)
+        for w in sorted(graph.get(v, ())):
+            if w not in index:
+                _strong(w)
+                low[v] = min(low[v], low[w])
+            elif w in on:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            comp = []
+            while True:
+                w = stack.pop()
+                on.discard(w)
+                comp.append(w)
+                if w == v:
+                    break
+            if len(comp) > 1:
+                found.append(sorted(comp))
+
+    for v in sorted(graph):
+        if v not in index:
+            _strong(v)
+    return sorted(found, key=lambda c: (-len(c), c))
 
 
 def _layer_of(mod: str) -> str | None:
@@ -135,6 +248,15 @@ def imports_of(path: Path) -> list[tuple[str, str]]:
             elif isinstance(node, ast.ClassDef):
                 walk(node.body, scope)
             elif isinstance(node, (ast.If, ast.Try, ast.For, ast.While, ast.With)):
+                # Type-only blocks do not run at import time and are not runtime dependencies.
+                if isinstance(node, ast.If):
+                    t = node.test
+                    is_tc = (isinstance(t, ast.Name) and t.id == "TYPE_CHECKING") or (
+                        isinstance(t, ast.Attribute) and t.attr == "TYPE_CHECKING"
+                    )
+                    if is_tc:
+                        walk(getattr(node, "orelse", []), scope)
+                        continue
                 walk(node.body, scope)
                 walk(getattr(node, "orelse", []), scope)
                 walk(getattr(node, "finalbody", []), scope)

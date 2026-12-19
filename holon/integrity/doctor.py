@@ -22,7 +22,7 @@ from holon.core.db import connect, now
 from holon.execution.org import approver_ref
 from holon.execution import breaker
 from holon.execution import autonomy
-from holon.execution.service import operation_commands
+from holon.execution.kernel_lib import operation_commands
 import time
 from time import monotonic as _monotonic
 
@@ -2702,7 +2702,7 @@ def run(k) -> list[dict]:
     # anyone is told. `lint` already resolves every enabled operation's command (`ref.command`), and
     # it is not in `tick`'s triggers and not here, so the check existed and never ran where it
     # matters. This is that check, over the same rows, ahead of the fire.
-    from holon.execution.service import command_resolves
+    from holon.execution.kernel_lib import command_resolves
     for r in q("SELECT s.id, s.cron, w.title, o.body FROM schedules s "
                "LEFT JOIN tasks p ON p.id = s.template_id LEFT JOIN tasks w ON w.id = p.parent_id "
                "LEFT JOIN outputs o ON o.task_id = p.id WHERE s.kind='recurring' AND s.enabled=1"):
@@ -3077,7 +3077,7 @@ def run(k) -> list[dict]:
         _prefixes = [str(p) for p in
                      ((k.config.get("automations") or {}).get("untracked_timer_prefixes") or ["holon-"])]
         try:
-            from holon.cli.supervisor import LEGACY_UNITS, WATCHDOG_UNITS
+            from holon.execution.supervisor_units import LEGACY_UNITS, WATCHDOG_UNITS
             _known = set(LEGACY_UNITS) | set(WATCHDOG_UNITS) | {"holon.service"}
         except Exception:
             _known = {"holon-tick.timer", "holon-tick.service", "holon-broker.service",

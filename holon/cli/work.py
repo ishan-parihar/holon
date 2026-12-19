@@ -834,120 +834,12 @@ def cmd_operation_fire(args, k):
     if sk:   # H-13: a skip is not a firing; runtimes count them (CONTRACT §13)
         return NOTHING
 
-# The keys the importer reads as an operation field. Everything else the protocol carries
-# is provenance: read, recorded, never silently dropped (M1, the 2026-10-20 bridge plan).
-_READ_KEYS = ("name", "schedule", "description", "no_agent", "script", "deliver", "status")
-
-# R-1, the relevance rule's runtime half (the Chair's ruling, 2026-10-23). A protocol that
-# declares where its work runs is answering "is this job this organization's?", and these answers
-# mean no: the clock and the data live on a box this kernel does not serve (`vps`, `remote`, a
-# systemd unit elsewhere), or the work is a person's (`manual`). Mechanism only — no product is
-# named (law 2); the kernel's own drivers and the kernel itself never match, so a job that Holon
-# does serve is never fenced. Measured live: exactly the two that had to be cancelled.
-_FOREIGN_RUNTIME_RE = re.compile(r"^(vps|remote|manual|systemd|off-host|elsewhere|external)\b", re.I)
-
-# The keys that are the operation's *protocol* rather than its metadata: they become the
-# operation's playbook (a versioned protocol with a rubric), not prose in the intent.
-_PROTOCOL_KEYS = ("skills", "enabled_toolsets")
-
-def legacy_cron(path: Path) -> dict:
-    """A legacy cron-job protocol (`cron-jobs/<job>.md`: YAML-ish frontmatter and a markdown body)
-    as operation fields. The frontmatter subset those files use: `key: value`, quoted values, indented
-    continuation lines, and `- item` lists.
-
-    **Nothing is silently dropped** (M1). The importer read 7 of the 33 fields the 62
-    venture protocols carry; the other 26 were discarded, and the loss that mattered was
-    `skills` — every protocol carries it, and without it "run the resume-system skill
-    on this input" became "summarise the inbox", a different job imported as the same
-    one. So every key the protocol carries is now read and recorded, in three places:
-
-    - the fields the kernel has a home for become operation fields (`skills` and
-      `enabled_toolsets` are the operation's protocol, and an operation already carries a
-      **playbook** — versioned, rubric-bearing, refined by the kernel's own loop);
-    - everything else is written into the operation's intent as a provenance line, so a
-      reader can see exactly what the protocol said and a later mechanism can read it;
-    - and `provenance` names every key read, so a test can assert that none was lost.
-    """
-    text = path.read_text()
-    meta: dict = {}
-    body = text
-    if text.startswith("---\n") and "\n---" in text[4:]:
-        end = text.index("\n---", 4)
-        key = None
-        for line in text[4:end].splitlines():
-            if line.startswith(("  ", "\t")) and key and not line.strip().startswith("- "):
-                meta[key] = f"{meta[key]} {line.strip()}".strip()
-            elif line.strip().startswith("- ") and key:
-                meta[key] = (meta[key] if isinstance(meta[key], list) else []) + [line.strip()[2:].strip().strip("\"'")]
-            elif ":" in line and not line.startswith(" "):
-                key, v = line.split(":", 1)
-                key, meta[key.strip()] = key.strip(), v.strip().strip("\"'")
-        body = text[end + 4:].lstrip("\n")
-    pool = path.resolve().parent.parent
-    script = None
-    if str(meta.get("no_agent")).lower() == "true" and meta.get("script"):
-        script = pool / "scripts" / meta["script"]  # the pool's copy is canonical; lint flags it if missing
-    title = meta.get("name") or path.stem
-    skills = [s for s in (meta.get("skills") or []) if s] if isinstance(meta.get("skills"), list) \
-        else ([meta["skills"]] if meta.get("skills") else [])
-    toolsets = [s for s in (meta.get("enabled_toolsets") or []) if s] \
-        if isinstance(meta.get("enabled_toolsets"), list) else ([meta["enabled_toolsets"]] if meta.get("enabled_toolsets") else [])
-    # the provenance line: every key the protocol carried, so nothing is lost
-    carried = {k: v for k, v in meta.items() if k not in _READ_KEYS}
-    # the protocol line: the operation's *protocol* — the skills it runs and the tools it may
-    # use. It is the first thing the operation's playbook says, so a body that loads the
-    # playbook knows which skills are the protocol and which tools it may reach.
-    protocol = ""
-    if skills or toolsets:
-        protocol = ("\n\n**Protocol.** This operation runs the "
-                    + (", ".join(f"`{s}`" for s in skills) if skills else "no named skill")
-                    + ("; it may use " + ", ".join(f"`{t}`" for t in toolsets) if toolsets else "")
-                    + ". Load them before the work; they are the protocol, not a suggestion.")
-    provenance = (f"\n\n---\nimported from `{path}`\n"
-                  "THIS PROTOCOL'S TEXT IS A COPY, taken when the operation was imported. "
-                  "THE FILE IS AUTHORITATIVE: the copy does not change when the file does, so a "
-                  "body that needs the current protocol reads the file. `holon operation import` "
-                  "again refreshes the copy, and the lint's `ref.drift` says when it has not.\n"
-                  + "".join(f"{k}: {json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v}\n"
-                            for k, v in sorted(carried.items())))
-    intent = ((meta.get("description") or "") + protocol + "\n\n" + body.strip() + provenance)[:20000].strip()
-    return {"title": title, "cron": meta.get("schedule", ""),
-            "intent": intent,
-            "command": (f"python3 {script}" if str(script).endswith(".py") else str(script)) if script else None,
-            "deliver": bool(meta.get("deliver")), "workdir": str(pool),
-            # Absence is not a declaration of pause. A protocol that names `status: paused` is
-            # honoured (that is a declaration); a protocol that says nothing is active, because the
-            # operator is asking the kernel to import it. Measured 2026-10-21 on the real corpus:
-            # every protocol in the only importable pool declares no `status` at all, so the old
-            # default (`!= "active"`) silently dropped every one of them, and the apply's
-            # `except …: continue` reported `operations: 0` beside `protocols: 4`.
-            # `superseded` was the omission beside that rule: measured 2026-10-23 across the
-            # corpus, 29 of 62 protocol files declare `status: superseded` and every one of them
-            # imported as live, because the value was absent from this tuple. `quant-trading`'s
-            # two (`monthly-retrain`, `weekly-reconciliation`) have no operation in the live registry
-            # at all, so the import would have bought bodies for work the live system dropped.
-            # Quoting is not a factor: the front-matter reader above strips both quote
-            # kinds, so a `paused` or a `superseded` reached this tuple already normalized.
-            "paused": str(meta.get("status", "active")).strip().strip("'").lower()
-                      in ("paused", "superseded", "decommissioned", "disabled", "off",
-                          "retired", "archived", "false", "no", "0"),
-            "source": str(path),
-            "skills": skills, "enabled_toolsets": toolsets,
-            "provenance": {"source": str(path), "fields": dict(carried), "dropped": []},
-            # R-1 (the Chair's ruling, 2026-10-23): a proposal comes from relevance to THIS
-            # organization, not from the bare existence of a legacy system's protocol files. The
-            # declaration that matters is the protocol's own: when it names a runtime this kernel
-            # does not serve — `runtime: vps-systemd`, `runtime: manual`, `runtime: <other box>` — the
-            # job's data, its clock and its people live on a system the organization neither owns
-            # nor can reach, and importing it schedules work nothing here can do. (These two were
-            # measured live: a legacy pool's trading monitor and its weekly reconciliation.) The
-            # runtime is a field the importer reads and preserves but never judged; now it judges.
-            #
-            # The workdir is NOT the discriminator, and it was wrong to think so: an imported
-            # department's scope roots ARE the pool's own directories (ventures.venture_import), so a
-            # pool outside the instance is the normal, correct case. The refusal is the declaration,
-            # not the location.
-            "foreign_runtime": _FOREIGN_RUNTIME_RE.search(str(meta.get("runtime") or "")) is not None}
+from holon.execution.legacy_cron import (  # noqa: F401,E402
+    _FOREIGN_RUNTIME_RE,
+    _PROTOCOL_KEYS,
+    _READ_KEYS,
+    legacy_cron,
+)
 
 @command("operation import", "chair", "propose operations from legacy cron-job protocols (cron-jobs/*.md); a dry "
          "run unless --apply", arg("files", nargs="+", path=True), arg("--dept", required=True),

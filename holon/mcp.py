@@ -69,7 +69,8 @@ def agent_commands() -> list[tuple[str]]:
     One derivation, consumed by both gates (the MCP fence and the broker's), so an agent's reach
     does not depend on which transport it arrived on. `AGENT_ALWAYS` names commands the fence
     restores over `AGENT_BLOCKLIST`: reach is decided here and nowhere else."""
-    from holon.cli import REGISTRY
+    from holon.core import runtime_hooks
+    REGISTRY = runtime_hooks.get("cli.REGISTRY") or []
     always = set(AGENT_ALWAYS)
     return sorted(c.path for c in REGISTRY
                   if c.actor in AGENT_ACTORS
@@ -135,8 +136,11 @@ ROLE_COMMANDS = {role: FLOOR_COMMANDS | set(core) for role, core in ROLE_CORE_CO
 # (`task add` is actor `intake`, outside `AGENT_ACTORS`) but a second copy is a second place to
 # forget it. `cli`'s returns a flat dict, so the tuple form is derived here at the two call sites.
 def _arg_schema(a: tuple, kw: dict) -> tuple[str, dict, bool, bool] | None:
-    from holon import cli          # lazy: cli imports this module for the command registry
-    spec = cli._arg_schema(a, kw)
+    from holon.core import runtime_hooks
+    fn = runtime_hooks.get("cli._arg_schema")
+    if fn is None:
+        return None
+    spec = fn(a, kw)
     if spec is None:
         return None
     return (spec["name"], {"type": spec["kind"],
@@ -340,7 +344,8 @@ def tools(stage: str | None = None, role: str | None = None) -> list[dict]:
     A family's subcommands are ONE tool, chosen by `action`. The registry stays the source of
     every path and argument; this is a view, never a second registry.
     """
-    from holon.cli import REGISTRY
+    from holon.core import runtime_hooks
+    REGISTRY = runtime_hooks.get("cli.REGISTRY") or []
     if stage is None:
         stage = _run_stage()
     posture = _stage_posture(stage)
@@ -469,12 +474,15 @@ def _run_cli(argv: list[str], readonly: bool = False) -> tuple[int, str, str]:
     transport employees actually use. The direct path already opens `readonly=True` (:183); this is
     the same door for the tool path, and the caller passes it from the command's own class.
     """
-    from holon import cli
+    from holon.core import runtime_hooks
+    cli_main = runtime_hooks.get("cli.main")
     out, err = io.StringIO(), io.StringIO()
     argv = ["--json", *(["--mode", "ro"] if readonly else []), *argv]
     with redirect_stdout(out), redirect_stderr(err):
         try:
-            rc = cli.main(argv)
+            if cli_main is None:
+                return 2, "", "holon mcp: CLI dispatcher is not registered"
+            rc = cli_main(argv)
         except SystemExit as e:  # argparse usage errors
             rc = e.code if isinstance(e.code, int) else 2
     return rc, out.getvalue(), err.getvalue()
@@ -482,7 +490,8 @@ def _run_cli(argv: list[str], readonly: bool = False) -> tuple[int, str, str]:
 
 def call(name: str, arguments: dict) -> tuple[bool, str]:
     """Run one tool; returns (is_error, text)."""
-    from holon.cli import REGISTRY
+    from holon.core import runtime_hooks
+    REGISTRY = runtime_hooks.get("cli.REGISTRY") or []
     if name == "holon_whoami":
         rc, out, err = _run_cli(["whoami"])
         if rc != 0:

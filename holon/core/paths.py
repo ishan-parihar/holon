@@ -13,9 +13,26 @@ HOLON_HOME/
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+
+# Canonical distribution root (L0) so capabilities/execution/integrity share one constant.
+DIST = Path(__file__).resolve().parents[2]
+
+_INSTANCE_ROOT = re.compile(r"(?<![\w.])(?:/home|/Users|/root)(?:/[^/\s`)\],]+)*/holon(?P<tail>/[^\s`)\]]*)?")
+_HOST_HOME = re.compile(r"(?<![\w.])/(?:home|Users|root)(?:/[^/\s`)\],]+)")
+
+
+def _instance_relative(text: str) -> str:
+    """Map a bare absolute host path in operator-facing prose to a name for it."""
+    def repl(m: re.Match[str]) -> str:
+        tail = (m.group("tail") or "").lstrip("/")
+        return "the instance's" + (f" {tail}" if tail else "")
+    if not text:
+        return ""
+    return _HOST_HOME.sub("the operator's home", _INSTANCE_ROOT.sub(repl, text))
 
 
 class HomeNotSet(RuntimeError):

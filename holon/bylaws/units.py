@@ -94,7 +94,7 @@ def load(home) -> tuple[dict[str, dict], list[str]]:
     # manifest. The plugin's own directory is the manifest's home, so the same parse applies; an
     # unparseable plugin unit becomes a problem string (sync refuses on any problem), never a
     # silent skip -- the capability layer's deletion is never a loader's job.
-    from holon.capabilities import plugins
+    from holon.core import plugin_hooks as plugins
     for h in plugins.hooks(home, "unit"):
         if h["error"] or h["path"] is None:
             if h["error"]:

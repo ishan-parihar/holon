@@ -129,7 +129,7 @@ def available(home: Home) -> dict[str, Driver]:
     # manifest. A plugin driver overrides an instance one of the same name only if it loads; an
     # unreadable plugin hook is reported by `plugin check` / doctor `plugin.load`, never silently
     # dropped here -- a loader that cannot read a payload says so elsewhere, it does not vanish it.
-    from holon.capabilities import plugins
+    from holon.core import plugin_hooks as plugins
     for h in plugins.hooks(home, "driver"):
         if h["error"] or h["path"] is None:
             continue
@@ -320,7 +320,7 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
     # Set on both paths: the child sees it whether the kernel spawns it or the runner does.
     started = time.monotonic()
     if isolation:
-        from holon.execution import isolation as iso
+        from holon.execution import agent_io as iso
         env = {**run_env(home, brief, token, isolation["broker"]), **driver_env(driver, brief),
                "PYTHONUNBUFFERED": "1"}
         exit_code, stdout, stderr = iso.run(isolation["runner"], cmd, cwd, env,
@@ -356,7 +356,7 @@ def collect_output(driver: Driver, *, result_path: str, log_path: Path, cmd: str
     # the log must say WHY the primary path failed, or the next reader re-derives this from scratch.
     envelope = None
     try:
-        from holon.execution.isolation import read_agent_file
+        from holon.execution.agent_io import read_agent_file
         # settle_s: the agent may still be writing. Measured live 2026-11-23, a result.json
         # written at 03:03:20 was read at 03:03:21, parsed as invalid JSON, and the run was
         # recorded failed for a submission the agent had made correctly.

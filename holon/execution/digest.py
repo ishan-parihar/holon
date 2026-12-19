@@ -98,7 +98,7 @@ def incident_line(wconn, e) -> str:
 # to the first two hid every unacked dm and proposal (21 rows measured live).
 # Surfacing them cannot loop: `notify` acks this whole set on a successful send,
 # so a delivered briefing never re-offers what it already carried.
-CHAIR_MESSAGE_KINDS = ("question", "request", "dm", "proposal")
+from holon.execution.incident_cause import CHAIR_MESSAGE_KINDS, incident_cause  # noqa: F401,E402
 
 # The verb each kind resolves through, so the digest line names the command that
 # actually answers it — `msg reply` for what asks, `msg ack` for what only needs
@@ -107,21 +107,6 @@ _MESSAGE_RESOLVE = {"question": "msg reply", "request": "msg reply",
                     "dm": "msg ack", "proposal": "msg ack"}
 
 
-def incident_cause(title: str) -> str:
-    """The cause family of an incident row, from its subject.
-
-    One derivation for every surface that groups incidents — the briefing's
-    Tier-1, the UX inbox, batch triage — so a "doctor reports" incident groups
-    identically wherever it is read. Kept here (the digest's own module) rather
-    than in `holon/ux/` because the kernel's briefing cannot import the façade.
-    """
-    subj = re.sub(r"^incident:\s*", "", str(title or ""), flags=re.I).strip()
-    head = subj.split(":")[0].split("—")[0].strip().lower()
-    head = re.sub(r"[^a-z0-9 ]+", " ", head).strip()
-    words = [w for w in head.split() if w]
-    if words and words[0] in ("the", "a", "an") and len(words) > 1:
-        words = words[1:]
-    return " ".join(words[:2]) or "unclassified"
 
 
 def pending_messages(wconn) -> list[str]:

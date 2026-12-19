@@ -20,17 +20,9 @@ from holon.cli._core import arg, command
 
 
 def _store(k):
-    # `tools/web_console.py` is the surface's credential module; the kernel
-    # never imports the `tools` package (agnostic.import lint), so load the
-    # module by path. It is stdlib-only, like the kernel.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "holon_web_console_mod",
-        os.path.join(os.path.dirname(__file__), "..", "..", "tools", "web_console.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    from holon.ux.web_console import WebAuth
     path = os.path.join(str(k.home.root), "web_auth.json")
-    return mod.WebAuth(path)
+    return WebAuth(path)
 
 
 @command("web set-password", "chair",

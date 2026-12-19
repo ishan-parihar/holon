@@ -47,13 +47,13 @@ from pathlib import Path
 
 from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
+from holon.core.paths import DIST  # noqa: F401 — canonical root moved to L0
 
 PACKS = ("schema", "ref", "tests", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
          "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables",
          "surface", "ad", "imports", "ssql", "plugin", "heal")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
-DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
 
 
 def _dept_scripts(k, slug: str) -> list[str]:
@@ -366,7 +366,7 @@ def pack_schema(k, f: Findings) -> None:
     except drivers.DriverError as e:
         f.add("error", "schema.driver", "drivers", str(e))
     from holon.execution import autonomy
-    from holon.execution.service import CONFIG_KEYS
+    from holon.execution.kernel_lib import CONFIG_KEYS
     try:
         autonomy.policy(k.config)
     except ValueError as e:
@@ -562,8 +562,22 @@ def pack_schema(k, f: Findings) -> None:
 CMD_RE = re.compile(r"(\$holon|`holon|\bholon|bin/holon|\$HOLON)\s+((?:[a-z][a-z-]*)(?:\s+[a-z][a-z-]*){0,2})([^`\n|]*)")
 
 
+def _cli_registry() -> list:
+    from holon.core import runtime_hooks
+    reg = runtime_hooks.get("cli.REGISTRY")
+    return list(reg) if reg is not None else []
+
+
+def _cli_manifest() -> list[dict]:
+    from holon.core import runtime_hooks
+    fn = runtime_hooks.get("cli.manifest")
+    return list(fn()) if fn is not None else []
+
+
 def _cli_refs(text: str, where: str, f: Findings) -> None:
-    from holon.cli import REGISTRY
+    REGISTRY = _cli_registry()
+    if not REGISTRY:
+        return
     cmds = {c.path: c for c in REGISTRY}
     groups = {c.path[0] for c in REGISTRY}
     for m in CMD_RE.finditer(text):
@@ -983,7 +997,7 @@ def pack_bind(k, f: Findings) -> None:
     # Law 8: every command declares its actor class. Measured 2026-11-19 (the agentic-experience
     # round): 180 commands, 0 missing -- the invariant held and nothing checked it, so the next
     # @command could drop its actor and no gate would notice. One intersection, like ref.guard.
-    from holon.cli import REGISTRY as _REG
+    _REG = _cli_registry()
     for c in _REG:
         if not (c.actor or "").strip():
             f.add("error", "bind.actor", " ".join(c.path),
@@ -999,7 +1013,7 @@ def pack_bind(k, f: Findings) -> None:
             k.skills.resolve(skill, file)
         except LookupError:
             f.add("error", "bind.stage", stage, f"no brief {skill}/{file}")
-    from holon.cli import REGISTRY
+    REGISTRY = _cli_registry()
     cmds = {" ".join(c.path) for c in REGISTRY}
     for doc in _docs():
         lines = doc.read_text().splitlines()
@@ -1024,7 +1038,7 @@ def pack_bind(k, f: Findings) -> None:
                         f.add("error", "bind.term", _rel(doc), f"'{cells[0]}': `{r}` is not a command")
                 elif re.fullmatch(r"[a-z_]+(\.[A-Za-z_]+)+", r) and not _resolves("holon." + r):
                     f.add("error", "bind.term", _rel(doc), f"'{cells[0]}': `{r}` does not exist in holon")
-    from holon.execution.service import CONFIG_KEYS, DEFAULT_CONFIG
+    from holon.execution.kernel_lib import CONFIG_KEYS, DEFAULT_CONFIG
     docs_text = "\n".join(p.read_text() for p in _docs())
     if docs_text:
         # **THE UNION OF THE TWO REGISTRIES, NOT EITHER ONE.** `DEFAULT_CONFIG` holds the
@@ -1074,7 +1088,7 @@ def pack_names(k, f: Findings) -> None:
     slugs = [r["slug"] for r in rows]
     if not slugs:
         return                      # a home with no departments cannot resolve anything; init's job
-    from holon.execution.service import CONFIG_KEYS, DEFAULT_CONFIG
+    from holon.execution.kernel_lib import CONFIG_KEYS, DEFAULT_CONFIG
     for section, keys in sorted(DEFAULT_CONFIG.items()):
         for key in sorted(keys):
             if not (key == "dept" or key.endswith("_dept")):
@@ -1681,20 +1695,23 @@ def _reference_checks(k, f: Findings) -> None:
     second emission is harmless (no `unclassified:` family exists, so the pair produces nothing),
     which is why a duplicated fourteen-line block lived this long without tripping anything.
     """
-    from holon import cli
-    from holon.tools import commands
+    from holon.core import runtime_hooks
     doc = DIST / "docs" / "COMMANDS.md"
     if not doc.exists():
         f.add("error", "reference.missing", "docs/COMMANDS.md",
               "the command reference does not exist; generate it: python3 -m holon.tools.commands > docs/COMMANDS.md")
         return
     text = doc.read_text()
-    stale = [c["command"] for c in cli.manifest() if f"`holon {c['command']}`" not in text]
+    _manifest = runtime_hooks.get("cli.manifest")
+    if _manifest is None:
+        return
+    stale = [c["command"] for c in _manifest() if f"`holon {c['command']}`" not in text]
     if stale:
         f.add("error", "reference.stale", "docs/COMMANDS.md",
               f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}); regenerate it "
               "with `python3 -m holon.tools.commands > docs/COMMANDS.md`")
-    for family, _ in commands.by_family():
+    _by_family = runtime_hooks.get("tools.by_family")
+    for family, _ in (_by_family() if _by_family is not None else ()):
         if family.startswith("unclassified:"):
             f.add("warning", "reference.unclassified", "holon/tools/commands.py",
                   f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
@@ -2501,10 +2518,9 @@ def register_drift(register: Path) -> list[tuple[str, str]]:
     distribution. A row's item text names the thing it waits on; when that thing is a command the
     registry carries (``holon kb ...``, ``bylaws draft``…), the block is against a shipped
     mechanism. Returns (id, message) pairs — the row id and the finding the pack reports."""
-    from holon import cli
     if not register.exists():
         return []
-    known = {c["command"] for c in cli.manifest()}
+    known = {c["command"] for c in _cli_manifest()}
     out = []
     for row in _ROW.finditer(register.read_text()):
         rid, status, item = row.group(1), row.group(2), row.group(3)
@@ -2602,12 +2618,8 @@ def register_probes(register: Path) -> list[tuple[str, str]]:
                            for f in (DIST / "tests").glob("test_*.py")):
                     missing.append(probe)
             else:
-                from holon import cli
-                # BY FAMILY, BECAUSE A ROW NAMES A GROUP. `holon dream` is not a registered
-                # command -- `dream run`, `dream report`, `dream revert` are, and the row means
-                # the group. A literal match called a built lane missing.
                 # `register_drift` already uses this rule for `blocked` rows; the two share it.
-                known = {c["command"] for c in cli.manifest()}
+                known = {c["command"] for c in _cli_manifest()}
                 if not (probe in known or any(c.startswith(probe + " ") for c in known)):
                     missing.append(probe)
         if not missing:
