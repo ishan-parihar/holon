@@ -1,0 +1,130 @@
+# holding-architecture: canonical holding-company genome blueprint aligning with
+# genome/blueprints/goal-pipeline.toml without modifying existing goal-pipeline/.
+[blueprint]
+name = "holding-architecture"
+version = "1"
+summary = "Holding-level telos, axes, drives, eros, vectors, initiatives (human-gated commit/retire), plus holding ADRs and guards"
+modules = ["core", "records"]
+privacy = "internal"
+playbook = '''
+**What this is.** The canonical holding-company genome schema aligning with
+`genome/blueprints/goal-pipeline.toml` without modifying the existing `goal-pipeline/` directory.
+It carries strategic intent (`telos`, `axis`, `drive`, `eros`, `vector`, `initiative`) alongside
+holding-level governance (`adr`, `guard`).
+
+**Who decides.** Agents propose; the operator commits or retires initiatives (`human_only =
+["committed", "retired"]`) and ratifies `telos`, `axis`, `eros`, and `vector` targets.
+
+**The loop.**
+1. Inspect alignment across holding and ventures with `holon graph tree --all`.
+2. Ensure every active initiative compounds an axis, moves a vector, and names `axis` whenever
+   `next_rung` is set (rule `E512`).
+3. Bind every active holding `adr` to an executable `guard` or dated `waiver`.
+4. Run `holon graph qa --all` to generate the executive alignment scorecard.
+'''
+
+[kinds.telos]
+path = "goal-pipeline/telos"
+id = "TL-{n:04}"
+fields = { statement = "text!", horizon = "text", test = "text", review = "enum:weekly|monthly|quarterly" }
+states = ["draft", "stated", "current", "superseded"]
+transitions = { draft = ["stated"], stated = ["current", "draft"], current = ["superseded"] }
+human_only = ["current", "superseded"]
+
+[kinds.telos.relations]
+motivated-by = { to = "drive", inverse = "motivates" }
+operated-through = { to = "vector", inverse = "operates" }
+served-by = { to = "axis", inverse = "serves" }
+proposed-by = { to = "eros", inverse = "proposes" }
+
+[kinds.axis]
+path = "goal-pipeline/axes"
+id = "AX-{n:03}"
+fields = { lifeos_key = "text", canon_axis = "text", name = "text!", statement = "text!", capacity = "text", rate_metric = "text", rate_target = "text", current = "int", as_of = "date", reading_evidence = "text", review = "enum:weekly|monthly|quarterly" }
+states = ["proposed", "stated", "current", "superseded"]
+transitions = { proposed = ["stated"], stated = ["current", "proposed"], current = ["superseded"] }
+human_only = ["current", "superseded"]
+
+[kinds.axis.relations]
+motivated-by = { to = "drive", inverse = "motivates" }
+serves = { to = "telos", min = 1, inverse = "served-by" }
+compounded-by = { to = "initiative", inverse = "compounds" }
+
+[kinds.drive]
+path = "goal-pipeline/drives"
+id = "DV-{n:03}"
+fields = { direction = "text", scope = "text", statement = "text" }
+key_fields = ["direction", "scope"]
+retired_states = ["retired"]
+states = []
+
+[kinds.drive.relations]
+motivates = { to = "telos", min = 1, inverse = "motivated-by" }
+
+[kinds.eros]
+path = "goal-pipeline/eros"
+id = "ER-{n:03}"
+fields = { intensity = "int:0..10", domain = "enum:wealth|power|impact|understanding|status|creation|security", note = "text" }
+states = ["raw", "acknowledged", "channeled", "spent"]
+transitions = { raw = ["acknowledged"], acknowledged = ["channeled", "raw"], channeled = ["spent", "acknowledged"], spent = ["raw"] }
+human_only = ["acknowledged", "channeled", "spent"]
+
+[kinds.eros.relations]
+channels-into = { to = "vector", inverse = "channels" }
+proposes = { to = "telos", inverse = "proposed-by" }
+
+[kinds.vector]
+path = "goal-pipeline/vectors"
+id = "VC-{n:03}"
+fields = { metric = "text!", current = "int", target = "int", unit = "text", standing = "enum:on-target|behind|over|unknown" }
+states = ["named", "targeted", "funded", "yielding", "exhausted"]
+transitions = { named = ["targeted"], targeted = ["funded", "named"], funded = ["yielding", "targeted"], yielding = ["exhausted", "funded"], exhausted = ["targeted"] }
+human_only = ["targeted"]
+evidence_on = ["yielding"]
+
+[kinds.vector.relations]
+operates = { to = "telos", inverse = "operated-through" }
+channels = { to = "eros", inverse = "channels-into" }
+moved-by = { to = "initiative", inverse = "moves" }
+
+[kinds.initiative]
+path = "goal-pipeline/initiatives"
+id = "IN-{n:03}"
+fields = { lifeos_key = "text", horizon = "text", area = "text", capacity = "text", note = "text", axis = "text", next_rung = "int" }
+states = ["proposed", "chartered", "committed", "active", "delivered", "retired", "stale"]
+transitions = { proposed = ["chartered", "retired", "stale"], chartered = ["committed", "proposed", "retired", "stale"], committed = ["active", "chartered", "retired", "stale"], active = ["delivered", "committed", "retired", "stale"], delivered = ["active", "retired", "stale"], stale = ["chartered", "proposed", "retired"] }
+human_only = ["committed", "retired"]
+evidence_on = ["delivered", "stale"]
+quarantine = "stale"
+
+[kinds.initiative.relations]
+compounds = { to = "axis", min = 1, inverse = "compounded-by", taint = ["superseded"] }
+moves = { to = "vector", min = 1, inverse = "moved-by" }
+drives = { to = "drive", max = 2, required_in = ["committed"], inverse = "enacted-by" }
+
+[[kinds.initiative.rules]]
+code = "E512"
+if_present = ["next_rung"]
+then_non_empty = ["axis"]
+message = "{id}.axis is empty while next_rung is set: a rung must name the axis it raises, or it is a claim on any axis at all"
+
+[kinds.adr]
+path = "adrs"
+id = "AD-{n:03}"
+fields = { decision = "text", rationale = "text", binding = "text", waiver = "text", waiver_expires = "date" }
+states = ["proposed", "active", "superseded", "deprecated"]
+transitions = { proposed = ["active", "deprecated"], active = ["superseded", "deprecated"], superseded = [], deprecated = [] }
+
+[kinds.adr.relations]
+constrains = { to = "initiative|axis|telos", inverse = "constrained_by" }
+enforced_by = { to = "guard", inverse = "enforces" }
+
+[kinds.guard]
+path = "guards"
+id = "G-{n:03}"
+fields = { check_kind = "enum:test|script|probe|lint|invariant", target = "text", failure_cluster = "text" }
+states = ["active", "disabled", "retired"]
+transitions = { active = ["disabled", "retired"], disabled = ["active", "retired"], retired = [] }
+
+[kinds.guard.relations]
+guards = { to = "adr|initiative|axis", inverse = "guarded_by" }

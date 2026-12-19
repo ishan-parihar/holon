@@ -420,6 +420,17 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             print(f"holon: `{' '.join(cmd.path)}` writes, so it is refused in read-only mode "
                   "(`--mode ro`); drop the flag to run it", file=sys.stderr)
             return FORBIDDEN
+        # Pure filesystem read-only commands (Phase 3 objective graph) must NEVER create or open
+        # instance SQLite databases when reading a multi-repo workspace or scratch fixture.
+        _no_kernel_ro = cmd.path in {
+            ("graph", "validate"),
+            ("graph", "tree"),
+            ("graph", "qa"),
+        } or (cmd.path == ("graph", "check-adr") and not getattr(args, "fix", False))
+        if _no_kernel_ro and broker is None and cmd.actor == "any":
+            from types import SimpleNamespace
+            args.principal = None
+            return cmd.fn(args, SimpleNamespace(home=home)) or 0
         if ro and not explicit_ro and cmd.readonly \
                 and not (home.work_db.exists() and home.memory_db.exists()):
             # A DECLARED read-only command on a home with no databases has nothing to protect
