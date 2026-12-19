@@ -30,7 +30,7 @@ act_args = "--disabled-tools selfdev,swarm"
 read_only_enforced = false
 # --trace writes one line per model call to stderr; the kernel sums them. A run stopped after
 # holon_submit never prints the --json summary, and that summary's input already includes cached tokens
-usage_line = 'token_usage input=(?P<tokens_in>[0-9]+) output=(?P<tokens_out>[0-9]+)'
+usage_line = 'token_usage input=(?P<tokens_in>[0-9]+) output=(?P<tokens_out>[0-9]+)(?:\s+cost=(?P<cost>[0-9.]+))?'
 # Measured live 2026-12-09: (1) the log embeds the body's session journal as
 # `<n>\t- <date> [tag]` ledger lines whose prose quotes whatever the body saw — including
 # "permission denied" it worked around — so the failure classifier must not let those

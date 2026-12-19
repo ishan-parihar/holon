@@ -655,6 +655,34 @@ def _db_lock_contention(k, add) -> None:
             f"write transactions and batches short")
 
 
+def _disk_space(k, add) -> None:
+    """Warn/error when free space on `$HOLON_HOME`'s filesystem runs low.
+
+    SQLite WAL + compressed btrfs become corruption-prone when free space drops
+    below 10-15%. Read-only check: never deletes anything.
+    """
+    import shutil
+    try:
+        usage = shutil.disk_usage(k.home.root)
+    except OSError:
+        return
+    if not usage.total:
+        return
+    free_pct = (usage.free / usage.total) * 100.0
+    free_mb = usage.free / (1024 * 1024)
+    total_mb = usage.total / (1024 * 1024)
+    if free_pct < 10.0:
+        add("error", "disk.low",
+            f"$HOLON_HOME ({k.home.root}) has only {free_pct:.1f}% free "
+            f"({free_mb:.0f} MB of {total_mb:.0f} MB) — high SQLite/WAL corruption risk "
+            f"(threshold <10%); free space manually")
+    elif free_pct < 15.0:
+        add("warning", "disk.low",
+            f"$HOLON_HOME ({k.home.root}) has {free_pct:.1f}% free "
+            f"({free_mb:.0f} MB of {total_mb:.0f} MB) — low free space "
+            f"(threshold <15%); plan cleanup before compaction")
+
+
 def _code_dirty(add) -> None:
     """The running kernel is a git working tree with uncommitted changes (2026-11-14).
 
@@ -1746,6 +1774,7 @@ def run(k) -> list[dict]:
                 "one of them is stale (install.py --repoint, or merge that checkout)")
     _code_dirty(add)
     _db_lock_contention(k, add)
+    _disk_space(k, add)
     _mark("code_db")
     _host(k, add)
     _mark("host")
@@ -2082,7 +2111,8 @@ def run(k) -> list[dict]:
                                     for s2 in vocab.ROLE_STAGES[role]}
                         and e[3] != "active"
                         and (e[2] == r[2] or r[2] is None)]
-            _who = (f"; {', '.join(f'{e['name']} is {e['status']}' for e in _held_by)} could perform it"
+            _who_parts = [f"{e['name']} is {e['status']}" for e in _held_by]
+            _who = (f"; {', '.join(_who_parts)} could perform it"
                     if _held_by else
                     (f"; nobody in this department performs '{r[1]}', which is a roster gap rather than a "
                      "stood-down body" if not q("SELECT 1 FROM employees WHERE dept_id=? AND "

@@ -16,7 +16,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Iterator
 
-BUSY_TIMEOUT_MS = 15000
+BUSY_TIMEOUT_MS = 30000
 
 # DB CONTENTION (0.5 / Wave 1). A write that waits for the lock is the early warning that the
 # single-writer discipline is being pressed -- a sweep holding the write lock across slow file I/O,
@@ -138,6 +138,21 @@ def iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def apply_pragmas(conn: sqlite3.Connection, *, readonly: bool = False,
+                  busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> None:
+    """Apply Holon's standard durability and concurrency pragmas to any SQLite connection.
+
+    `PRAGMA synchronous=FULL` protects WAL commits from corruption on full/compressed
+    filesystems (e.g., btrfs under space pressure); `busy_timeout=30000` reduces transient
+    lock failures across concurrent CLI/tick/broker processes.
+    """
+    if not readonly:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+
+
 def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
     if readonly:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000,
@@ -146,10 +161,8 @@ def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None,
                                factory=_ReadWrite)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
     conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    apply_pragmas(conn, readonly=readonly)
     return conn
 
 

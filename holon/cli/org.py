@@ -513,9 +513,10 @@ def cmd_hr_set_concurrency(args, k):
          mutates=True)
 def cmd_hr_reroute(args, k):
     moved = k.reroute_approvals(actor=vocab.CHAIR)
+    _moved_parts = [f"{m['grade']}G {m['from']} -> {m['to']}" for m in moved[:8]]
     _out(args, {"moved": len(moved), "rows": moved},
          f"re-routed {len(moved)} approval(s)"
-         + (f": {', '.join(f'{m['grade']}G {m['from']} -> {m['to']}' for m in moved[:8])}"
+         + (f": {', '.join(_moved_parts)}"
             if moved else " (nothing was waiting on the old approver)"))
 
 @command("hr authority", "chair", "set an employee's approval ceiling: the grade of plan they may sign off. "

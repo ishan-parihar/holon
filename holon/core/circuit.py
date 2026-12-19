@@ -89,9 +89,11 @@ class _Store:
             )
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=_BUSY_TIMEOUT_MS / 1000, isolation_level=None)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+        from holon.core import db as _db
+        conn = sqlite3.connect(self.path, timeout=max(_BUSY_TIMEOUT_MS, _db.BUSY_TIMEOUT_MS) / 1000,
+                               isolation_level=None)
+        _db.apply_pragmas(conn, readonly=False,
+                          busy_timeout_ms=max(_BUSY_TIMEOUT_MS, _db.BUSY_TIMEOUT_MS))
         return conn
 
     def load_all(self) -> dict[str, _Bucket]:

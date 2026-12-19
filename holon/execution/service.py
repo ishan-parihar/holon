@@ -47,7 +47,7 @@ from holon.execution import breaker
 from holon.execution import lifecycle
 from holon.execution.briefs import kernel_env
 from holon.execution import policy as run_policy
-from holon.execution.org import Org, approver_ref
+from holon.execution.org import Org, approver_ref, normalize_authority_subject
 from holon.execution.cron import Cron
 from holon.execution.schedules import Schedules, unstaffed_stages, staffing_note
 from holon.execution import staleness
@@ -935,11 +935,13 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
 
     # ── authority: narrowing applies at once, widening needs the approver the autonomy policy names ──
     def _approver_dept(self, approver: str) -> str | None:
-        return self.org.employee(approver[4:])["dept"] if approver.startswith("emp:") else None
+        canon = normalize_authority_subject(approver)
+        return self.org.employee(canon[4:])["dept"] if canon.startswith("emp:") else None
 
     def _earned_authority(self, approver: str, task_class: str | None) -> dict | None:
-        pol = self.org.policy(self._approver_dept(approver))
-        change = self.org.earned_authority_change(approver, task_class, pol["promote_after"], pol["auto_promote_cap"])
+        canon = normalize_authority_subject(approver)
+        pol = self.org.policy(self._approver_dept(canon))
+        change = self.org.earned_authority_change(canon, task_class, pol["promote_after"], pol["auto_promote_cap"])
         if change:
             change.update(self.set_authority(change["approver"], change["task_class"], change["to"], change["reason"],
                                              requested_by="kernel"))
@@ -1028,6 +1030,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         round-148 review: `cmd_hr_authority` had been calling `org.set_authority` directly for the whole
         history of the table, so no widening ever recorded who asked for it or which route it took.
         """
+        approver = normalize_authority_subject(approver)
         requested_by = requested_by or self.actor
         current = self.org.authority_of(approver, None if task_class == "*" else task_class)
         widen_approver = self.org.policy(self._approver_dept(approver))["widen_approver"]
@@ -1425,6 +1428,103 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         except (json.JSONDecodeError, isolation.IsolationError, ValueError):
             return None
 
+    def _estimate_usage_cost(self, u: dict, run: dict, env: dict) -> float | None:
+        """Compute cost from `[pricing.models."<model>"]` when tokens exist without explicit cost.
+
+        Returns None when no matching pricing entry exists (never fabricates 0.0 for unknown cost).
+        """
+        if u.get("cost") is not None:
+            return u["cost"]
+        if u.get("tokens_in") is None and u.get("tokens_out") is None:
+            return None
+        models_cfg = (self.config.get("pricing") or {}).get("models") or {}
+        if not isinstance(models_cfg, dict) or not models_cfg:
+            return None
+        candidates: list[str] = []
+        for val in (u.get("model"), env.get("model"), run.get("model"),
+                    (env.get("usage") or {}).get("model") if isinstance(env.get("usage"), dict) else None):
+            if isinstance(val, str) and val.strip():
+                candidates.append(val.strip())
+        if run.get("employee_id"):
+            try:
+                emp = self.org.employee(run["employee_id"])
+                if emp and emp.get("model"):
+                    candidates.append(str(emp["model"]).strip())
+            except Exception:
+                pass
+        if run.get("driver"):
+            candidates.append(str(run["driver"]).strip())
+        lower_map = {str(k).lower(): v for k, v in models_cfg.items() if isinstance(v, dict)}
+        entry = None
+        for name in candidates:
+            if name in models_cfg and isinstance(models_cfg[name], dict):
+                entry = models_cfg[name]
+                break
+            if name.lower() in lower_map:
+                entry = lower_map[name.lower()]
+                break
+        if not entry:
+            return None
+        in_rate = entry.get("input_per_1m")
+        out_rate = entry.get("output_per_1m")
+        if in_rate is None and out_rate is None:
+            return None
+        try:
+            tin = float(u.get("tokens_in") or 0)
+            tout = float(u.get("tokens_out") or 0)
+            cost = (tin / 1_000_000.0) * float(in_rate or 0.0) + (tout / 1_000_000.0) * float(out_rate or 0.0)
+        except (TypeError, ValueError):
+            return None
+        return round(cost, 8)
+
+    @staticmethod
+    def _driver_log_sections(text: str) -> tuple[str, str, bool]:
+        """Split a driver.log into `(stdout, stderr, has_markers)`."""
+        has_out = "--- stdout ---" in text
+        has_err = "--- stderr ---" in text
+        if not has_out and not has_err:
+            return text, "", False
+        stdout_s = ""
+        stderr_s = ""
+        if has_out:
+            after_out = text.split("--- stdout ---", 1)[1]
+            if "--- stderr ---" in after_out:
+                stdout_s, stderr_s = after_out.split("--- stderr ---", 1)
+            else:
+                stdout_s = after_out
+        elif has_err:
+            stderr_s = text.split("--- stderr ---", 1)[1]
+        return stdout_s, stderr_s, True
+
+    @classmethod
+    def _usage_from_driver_log(cls, pattern: str, text: str, cumulative: bool = False) -> dict | None:
+        """Parse usage lines across BOTH stdout and stderr, deduplicating mirrored streams."""
+        if not pattern or not text:
+            return None
+        stdout_s, stderr_s, has_markers = cls._driver_log_sections(text)
+        if not has_markers:
+            return drivers.usage_from_lines(pattern, text, cumulative=cumulative)
+        out_hits = [m.group(0) for m in re.finditer(pattern, stdout_s)]
+        err_hits = [m.group(0) for m in re.finditer(pattern, stderr_s)]
+        if out_hits and err_hits:
+            if out_hits == err_hits:
+                combined = "\n".join(out_hits)
+            else:
+                seen_out = list(out_hits)
+                merged = list(out_hits)
+                for h in err_hits:
+                    if h in seen_out:
+                        seen_out.remove(h)
+                    else:
+                        merged.append(h)
+                combined = "\n".join(merged)
+            return drivers.usage_from_lines(pattern, combined, cumulative=cumulative)
+        if out_hits:
+            return drivers.usage_from_lines(pattern, stdout_s, cumulative=cumulative)
+        if err_hits:
+            return drivers.usage_from_lines(pattern, stderr_s, cumulative=cumulative)
+        return None
+
     def _run_usage(self, run: dict, env: dict) -> dict | None:
         """H-04: what the run consumed, for every stage. The harness's own measurement
         (`<run dir>/usage.json`) wins over the envelope's claim (§11); a build neither of them
@@ -1435,27 +1535,26 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             if text:
                 f = json.loads(text)
                 if isinstance(f, dict):
-                    u = {k: f[k] for k in ("tokens_in", "tokens_out", "cost", "tool_calls", "duration_s", "build")
+                    u = {k: f[k] for k in ("tokens_in", "tokens_out", "cost", "tool_calls", "duration_s", "build", "model")
                          if f.get(k) is not None}
         except (json.JSONDecodeError, isolation.IsolationError, ValueError):
             pass
         e = env.get("usage") if isinstance(env.get("usage"), dict) else {}
-        for k in ("tokens_in", "tokens_out", "cost", "tool_calls", "duration_s", "build"):
+        for k in ("tokens_in", "tokens_out", "cost", "tool_calls", "duration_s", "build", "model"):
             if u.get(k) is None and e.get(k) is not None:
                 u[k] = e[k]
         # A run that reached collect_output but never submit — crash-close, lease sweep —
         # still left driver.log: the same usage lines collect_output would have parsed,
         # read back through the driver's own declared pattern. usage.json and the
         # envelope's claim still win; this only fills what they never recorded.
-        if u.get("tokens_in") is None and run.get("driver"):
+        if (u.get("tokens_in") is None or u.get("cost") is None) and run.get("driver"):
             try:
                 d = drivers.get(self.home, run["driver"])
                 text = isolation.read_agent_file(
                     self.home.run_dir(run["id"]) / "driver.log")
-                if text and "--- stdout ---" in text:
-                    body = text.split("--- stdout ---", 1)[1]
-                    u_line = drivers.usage_from_lines(
-                        d.usage_line, body,
+                if text:
+                    u_line = self._usage_from_driver_log(
+                        d.usage_line, text,
                         cumulative=bool(getattr(d, "tokens_cumulative", False)))
                     if u_line:
                         for k in ("tokens_in", "tokens_out", "cost"):
@@ -1463,6 +1562,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                                 u[k] = u_line[k]
             except Exception:
                 pass
+        if u and u.get("cost") is None:
+            est = self._estimate_usage_cost(u, run, env)
+            if est is not None:
+                u["cost"] = est
         if u.get("build") is None and run.get("driver"):
             build = self._driver_build(run["driver"])
             if build:
@@ -1734,13 +1837,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             if traj:
                 env["_trajectory"] = traj
             u = self._run_usage(run, env)   # before the judge: its rows carry this run's build (H10)
-            # 0.5: a run the harness MEASURED but did not price (a usage record with no `cost`) is
-            # recorded at an EXPLICIT 0.0, so `cost_per_verified_result` has a sample for it instead
-            # of "no sample". A run with NO usage record at all (a script with no body) stays
-            # genuinely unpriced and is named by `metrics.unpriced` -- 0.0 would read as "free".
+            # Honest cost: harness-reported cost, else `[pricing.models."<model>"]` fallback
+            # computed in `_run_usage`. If neither exists, keep `cost = None` (never coerce
+            # missing cost to fake 0.0).
             cost = (u or {}).get("cost")
-            if u and cost is None:
-                cost = 0.0
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
                                          u.get("tool_calls"), u.get("duration_s"), u.get("build"))
@@ -1844,11 +1944,9 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # its usage before its judge ran, above.
         if stage != "execute":
             u = self._run_usage(run, env)
-            # 0.5: a measured-but-unpriced run (usage with no cost) is recorded at an explicit 0.0;
-            # a run with no usage record stays genuinely unpriced (see the execute branch above).
+            # Honest cost: harness-reported cost, else `[pricing.models."<model>"]` fallback,
+            # else `None` (never coerce missing cost to fake 0.0).
             cost = (u or {}).get("cost")
-            if u and cost is None:
-                cost = 0.0
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
                                         u.get("tool_calls"), u.get("duration_s"), u.get("build"))
@@ -3934,7 +4032,11 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 return False
         out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation)
         if out.get("usage"):
-            u = out["usage"]
+            u = dict(out["usage"])
+            if u.get("cost") is None:
+                est = self._estimate_usage_cost(u, claimed.run, {})
+                if est is not None:
+                    u["cost"] = est
             self.work.set_run_usage(claimed.run["id"], u.get("tokens_in"), u.get("tokens_out"),
                                     u.get("cost"), tool_calls=u.get("tool_calls"),
                                     duration_s=u.get("duration_s"))

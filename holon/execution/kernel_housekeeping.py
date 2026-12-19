@@ -299,17 +299,28 @@ class HousekeepingMixin:
             last = self.wconn.execute(
                 "SELECT max(created_at) FROM tasks WHERE stage IS NULL AND title=?", (title,)).fetchone()[0] or ""
             ev = self.skill_evidence(name, dept, last)
+            # Freeze one deduplicated list of evidence records so header counts and
+            # rendered evidence rows can never contradict each other.
+            fail_rows = []
+            seen_fails = set()
+            for f in ev["verify_fails"]:
+                key = (f.get("work"), f.get("note", ""))
+                if key not in seen_fails:
+                    seen_fails.add(key)
+                    fail_rows.append(f)
+            rework_rows = list(dict.fromkeys(ev["reworked"]))
             why = []
-            if len(ev["verify_fails"]) >= bar:
-                why.append(f"{len(ev['verify_fails'])} run(s) that loaded it failed verification")
-            if len(ev["reworked"]) >= rework_bar:
-                why.append(f"{len(ev['reworked'])} loaded run(s) were reworked")
+            if len(fail_rows) >= bar:
+                why.append(f"{len(fail_rows)} run(s) that loaded it failed verification")
+            if len(rework_rows) >= rework_bar:
+                why.append(f"{len(rework_rows)} loaded run(s) were reworked")
             if not why:
                 continue
+            fail_lines = [f"- {f['work']}: {f['note'][:400]}" for f in fail_rows]
+            assert len(fail_lines) == len(fail_rows)
             intent = (f"The skill `{name}` needs refining: {'; '.join(why)}.\n\n"
                       f"Runs that loaded it: {ev['runs']} ({ev['done']} succeeded, {ev['failed']} failed).\n\n"
-                      f"Verifier failures:\n" + ("\n".join(f"- {f['work']}: {f['note'][:400]}"
-                                                        for f in ev["verify_fails"][:5]) or "- none") + "\n\n"
+                      f"Verifier failures ({len(fail_rows)}):\n" + ("\n".join(fail_lines) or "- none") + "\n\n"
                       f"What those runs learned:\n" + ("\n".join(f"- {x[:400]}" for x in ev["learned"][-12:])
                                                        or "- none recorded") + "\n\n"
                       f"Current skill (`holon skill show {name}`):\n\n"
@@ -1450,6 +1461,8 @@ class HousekeepingMixin:
                          - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds() / 3600.0
                 if age_h < cooldown_h:
                     reason = "cooldown"
+            elif self._closed_incident_in_cooldown(key, cooldown_h):
+                reason = "cooldown"
         if reason is None and per_day:
             raw = self._setting(f"mint_ledger:{key}") or "[]"
             try:
@@ -1484,6 +1497,19 @@ class HousekeepingMixin:
             stamps.append(now_s)
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
                                (f"mint_ledger:{key}", json.dumps(stamps)))
+        return False
+
+    def _closed_incident_in_cooldown(self, key: str, cooldown_h: int) -> bool:
+        """True if any closed/cancelled incident with this cause key was updated within `cooldown_h`."""
+        if not cooldown_h:
+            return False
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=cooldown_h)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        for row in self.wconn.execute(
+                "SELECT title, updated_at, created_at FROM tasks WHERE stage IS NULL "
+                "AND task_class='incident' AND status NOT IN ('blocked','open','waiting','needs_input') "
+                "AND coalesce(updated_at, created_at) > ?", (cutoff,)):
+            if self.incident_key(row["title"]) == key:
+                return True
         return False
 
     def _incident(self, title: str, intent: str) -> dict | None:
@@ -1600,6 +1626,16 @@ class HousekeepingMixin:
                 [*live, f"%{self._like_literal(marker)}%"]).fetchone()
             if pending:
                 continue
+            cooldown_h, _ = self._mint_admission()
+            if cooldown_h:
+                cutoff = (datetime.now(timezone.utc) - timedelta(hours=cooldown_h)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                recent_repair = self.wconn.execute(
+                    "SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='repair' "
+                    "AND status NOT IN (?, ?, ?, ?) AND coalesce(updated_at, created_at) > ? "
+                    "AND intent LIKE ? ESCAPE '\\'",
+                    [*live, cutoff, f"%{self._like_literal(marker)}%"]).fetchone()
+                if recent_repair:
+                    continue
             dept = rows[-1]["dept_id"] or EXECUTIVE
             # SUPERSEDE THE LIVE INCIDENT. Opening repair work beside an open incident for the same
             # cause would leave the operator two live items for one problem -- the recurrence is the

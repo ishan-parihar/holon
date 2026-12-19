@@ -18,6 +18,10 @@ import tomllib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from holon.execution.service import Kernel
 
 from holon.capabilities import decisions
 from holon.capabilities import memory as mem
@@ -508,6 +512,7 @@ DEFAULT_CONFIG = {
     # `auto_commit` is separate and defaults to False, because a pass that wrote to memory without a
     # reader is exactly the unattended write this whole subsystem exists to avoid.
     "dream": {"enabled": False, "auto_commit": False, "limit": 200, "lease_s": 900},
+    "pricing": {"models": {}},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30,
                 # Per-generator mint admission (package item 6, 2026-12-16): a cause may re-mint only
