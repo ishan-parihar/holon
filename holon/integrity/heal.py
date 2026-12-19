@@ -81,7 +81,8 @@ _REPORT_OK = {
 
 SETTING_CHECKS = {"code.root"}
 CHAIR_CHECKS = {"audit.chain", "graph.approval_stale", "isolation.secrets", "security.home",
-                "security.auth", "card.authority", "watchdog.present", "automation.dual_pair"}
+                "security.auth", "card.authority", "watchdog.present", "automation.dual_pair",
+                "disk.low"}
 AGENT_CHECKS = {"unit.dead_path", "unit.failed", "launcher.dead", "schedule.dead",
                 "schedule.stalled", "schedule.unstaffed", "schedule.nowake", "smoke.critical",
                 "isolation.reach", "isolation.broker", "isolation.broker_stale",

@@ -389,6 +389,8 @@ from ._dispatch import (
     main,
 )
 
+from . import _core, _dispatch
+
 # `holon.execution.isolation` reads the fence code off this package, and a caller anywhere may
 # still reach the standard-library names the monolith happened to expose at module scope.
 FORBIDDEN = _core.FORBIDDEN

@@ -194,7 +194,9 @@ def build(k) -> dict:
             "carry a claim with no teeth)")
     if db.exists():
         db.unlink()
+    from holon.core import db as _db
     conn = sqlite3.connect(db)
+    _db.apply_pragmas(conn, readonly=False)
     try:
         conn.executescript("""
 CREATE TABLE decisions(id TEXT PRIMARY KEY, status TEXT, title TEXT, supersedes TEXT,

@@ -1006,12 +1006,12 @@ class Supervisor:
     def _checkpoint_wal(self) -> None:
         """Checkpoint the work.db WAL back into the main file on shutdown."""
         try:
-            import sqlite3
-            conn = sqlite3.connect(str(self.home / "execution" / "runtime" / "work.db"))
+            from holon.core import db as _db
+            conn = _db.connect(self.home / "execution" / "runtime" / "work.db")
             try:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                _db.wal_checkpoint(conn)
             finally:
-                conn.close()
+                _db.close(conn)
         except Exception:
             pass
 

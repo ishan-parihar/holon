@@ -37,6 +37,26 @@ def approver_ref(employee_id: str) -> str:
     return f"emp:{employee_id}"
 
 
+def normalize_authority_subject(subject: str) -> str:
+    """Canonical authority subject key: `chair` stays `chair`, employee IDs become `emp:<id>`.
+
+    Collapses bare IDs (`emp_01M5...`) and double-prefixed forms (`emp:emp:...`) so reads,
+    writes, and demotions always hit a single row per principal.
+    """
+    s = (subject or "").strip()
+    if not s or s == CHAIR:
+        return s
+    if s.startswith("emp:"):
+        while s.startswith("emp:"):
+            s = s[4:].strip()
+        if s == CHAIR:
+            return CHAIR
+        return approver_ref(s) if s else ""
+    if ":" in s:
+        return s
+    return approver_ref(s)
+
+
 class Org:
     def __init__(self, conn: sqlite3.Connection, actor: str = CHAIR, config: dict | None = None,
                  home: Home | None = None):
@@ -686,9 +706,10 @@ class Org:
 
     # ── authority ─────────────────────────────────────────────────────────
     def authority_of(self, approver: str, task_class: str | None) -> int:
+        canon = normalize_authority_subject(approver)
         rows = {r["task_class"]: r["max_grade"] for r in self.conn.execute(
             "SELECT task_class, max_grade FROM authority WHERE approver=? AND task_class IN (?, '*')",
-            (approver, task_class or "*"))}
+            (canon, task_class or "*"))}
         if task_class and task_class in rows:
             return rows[task_class]
         return rows.get("*", -1)
@@ -717,27 +738,75 @@ class Org:
         that cannot be bypassed lives at the write, and the convenience that can be offered lives
         above it.
         """
+        canon = normalize_authority_subject(approver)
         requested_by = requested_by or self.actor
-        current = self.authority_of(approver, None if task_class == "*" else task_class)
+        current = self.authority_of(canon, None if task_class == "*" else task_class)
         if max_grade > current and requested_by != CHAIR:
-            dept = self.employee(approver[4:])["dept"] if approver.startswith("emp:") else None
+            dept = self.employee(canon[4:])["dept"] if canon.startswith("emp:") else None
             if self.policy(dept).get("widen_approver") != "auto":
                 raise OrgError(
-                    f"a widening needs the Chair: {approver} on {task_class} G{current} -> "
+                    f"a widening needs the Chair: {canon} on {task_class} G{current} -> "
                     f"G{max_grade}, requested by {requested_by}. Use the Kernel's set_authority, "
                     f'which routes it as a proposal; or set the department\'s policy '
                     f'`widen_approver = "auto"`.')
         with write_txn(self.conn):
-            self.write_authority(approver, task_class, max_grade, reason)
+            self.write_authority(canon, task_class, max_grade, reason)
 
     def write_authority(self, approver: str, task_class: str, max_grade: int, reason: str) -> None:
         """Inside the caller's transaction."""
         if not -1 <= max_grade <= 4:
             raise OrgError("max_grade must be between -1 and 4")
-        before = self.authority_of(approver, None if task_class == "*" else task_class)
+        canon = normalize_authority_subject(approver)
+        before = self.authority_of(canon, None if task_class == "*" else task_class)
         self.conn.execute("INSERT OR REPLACE INTO authority VALUES (?,?,?,?,?)",
-                          (approver, task_class, max_grade, now(), reason))
-        self._event("authority", f"{approver}/{task_class}", f"G{before}", f"G{max_grade}", reason)
+                          (canon, task_class, max_grade, now(), reason))
+        self._event("authority", f"{canon}/{task_class}", f"G{before}", f"G{max_grade}", reason)
+
+    def deduplicate_authority(self, *, dry_run: bool = False) -> list[dict]:
+        """Merge duplicate/unnormalized `authority` rows onto canonical `emp:<id>` keys.
+
+        Keeps the strictest (lowest) `max_grade`, breaking ties by newest `updated_at`.
+        Idempotent and safe to run repeatedly.
+        """
+        rows = [dict(r) for r in self.conn.execute(
+            "SELECT approver, task_class, max_grade, updated_at, reason FROM authority "
+            "ORDER BY approver, task_class")]
+        groups: dict[tuple[str, str], list[dict]] = {}
+        for r in rows:
+            canon = normalize_authority_subject(r["approver"])
+            groups.setdefault((canon, r["task_class"]), []).append(r)
+        actions: list[dict] = []
+        for (canon, task_class), grp in sorted(groups.items()):
+            needs_fix = len(grp) > 1 or any(r["approver"] != canon for r in grp)
+            if not needs_fix:
+                continue
+            # Strictest (lowest) max_grade wins; ties broken by newest updated_at.
+            min_grade = min(int(r["max_grade"]) for r in grp)
+            tied = [r for r in grp if int(r["max_grade"]) == min_grade]
+            chosen = max(tied, key=lambda r: r["updated_at"] or "")
+            actions.append({
+                "canonical": canon,
+                "task_class": task_class,
+                "kept_grade": int(chosen["max_grade"]),
+                "kept_reason": chosen["reason"],
+                "merged_from": [{"approver": r["approver"], "max_grade": int(r["max_grade"]),
+                                 "updated_at": r["updated_at"]} for r in grp],
+            })
+            if not dry_run:
+                with write_txn(self.conn):
+                    for r in grp:
+                        self.conn.execute("DELETE FROM authority WHERE approver=? AND task_class=?",
+                                          (r["approver"], task_class))
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO authority (approver, task_class, max_grade, updated_at, reason) "
+                        "VALUES (?,?,?,?,?)",
+                        (canon, task_class, int(chosen["max_grade"]), chosen["updated_at"] or now(),
+                         chosen["reason"] or "merged duplicate authority row"))
+                    self._event("authority", f"{canon}/{task_class}",
+                                ",".join(f"{r['approver']}:G{r['max_grade']}" for r in grp),
+                                f"G{chosen['max_grade']}",
+                                "deduplicated authority rows (strictest max_grade kept)")
+        return actions
 
     def max_employee_grade(self, task_class: str | None = None) -> int:
         """The highest grade ANY active or probation employee can sign. -1 when none can sign anything.
@@ -919,6 +988,7 @@ class Org:
         """What the record says the approver's authority should become: down one on any incident since the
         last change, up one after `promote_after` clean verified successes (never above `cap`). The Chair is fixed.
         Returns the proposed change; the caller applies demotions at once and routes promotions per autonomy policy."""
+        approver = normalize_authority_subject(approver)
         if approver == CHAIR:
             return None
         key = task_class or "*"
