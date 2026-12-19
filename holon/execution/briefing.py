@@ -101,7 +101,7 @@ def tier1(k) -> list[dict]:
     inc_h = float(cfg.get("briefing_incident_h", 24) or 0)
     if inc_h > 0:
         from datetime import datetime, timedelta, timezone
-        from holon.execution import digest as _digest
+        from holon.execution.incident_cause import incident_cause as _incident_cause
         cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=inc_h)).strftime(
             "%Y-%m-%dT%H:%M:%S.%fZ")
         rows = k.wconn.execute(
@@ -110,7 +110,7 @@ def tier1(k) -> list[dict]:
             "ORDER BY t.created_at LIMIT 500", (cutoff_iso,)).fetchall()
         causes: dict[str, dict] = {}
         for r in rows:
-            cause = _digest.incident_cause(r["title"])
+            cause = _incident_cause(r["title"])
             g = causes.setdefault(cause, {"n": 0, "sample": r["title"], "id": r["id"]})
             g["n"] += 1
         for cause, g in sorted(causes.items(), key=lambda kv: -kv[1]["n"])[:5]:
@@ -176,11 +176,11 @@ def _counts(k) -> dict:
 
 def _chair_messages(k) -> int:
     """Unacked mail addressed to the Chair, across the kinds surfaces must show."""
-    from holon.execution import digest
-    marks = ",".join("?" * len(digest.CHAIR_MESSAGE_KINDS))
+    from holon.execution.incident_cause import CHAIR_MESSAGE_KINDS
+    marks = ",".join("?" * len(CHAIR_MESSAGE_KINDS))
     return int(k.wconn.execute(
         f"SELECT count(*) FROM messages WHERE to_ref=? AND acked_at IS NULL "
-        f"AND kind IN ({marks})", (vocab.CHAIR, *digest.CHAIR_MESSAGE_KINDS)).fetchone()[0])
+        f"AND kind IN ({marks})", (vocab.CHAIR, *CHAIR_MESSAGE_KINDS)).fetchone()[0])
 
 
 def synthesize(k, lines: list[str], p0: list[dict]) -> str:
@@ -209,7 +209,6 @@ def synthesize(k, lines: list[str], p0: list[dict]) -> str:
     # the decisions, ranked: Chair-routed approvals first, then questions, then the mail
     # the organization sent its owner. Every line already carries its resolve verb and id
     # in the trailing `(holon …)` — the canonical commands, not prose a surface must parse.
-    from holon.execution import digest as _digest
     recent = lines[-_LINE_CAP:]
     chair = [l for l in recent if l.startswith(
         ("approve?", "question on", "question from", "request from"))]
@@ -235,9 +234,10 @@ def synthesize(k, lines: list[str], p0: list[dict]) -> str:
         bits = []
         if inc:
             incidents = [l for l in inc if l.startswith("incident:")]
+            from holon.execution.incident_cause import incident_cause as _incident_cause
             causes: dict[str, int] = {}
             for l in incidents:
-                cause = _digest.incident_cause(l.split("—")[0])
+                cause = _incident_cause(l.split("—")[0])
                 causes[cause] = causes.get(cause, 0) + 1
             top = sorted(causes.items(), key=lambda kv: -kv[1])[:3]
             named = (f"{len(incidents)} incident(s), top causes: "

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from holon import cli
+from holon.core import runtime_hooks
 
 # The families, in the order a new agent reads them: what the organization IS, then what work
 # flows through it, then how it stays healthy, then how the machine it runs on is managed.
@@ -105,9 +105,11 @@ FAMILY_BLURB = {
 }
 
 
-def by_family() -> list[tuple[str, list[dict]]]:
+def by_family(manifest: list[dict] | None = None) -> list[tuple[str, list[dict]]]:
     """The registry grouped into families, every command exactly once, in FAMILY_ORDER."""
-    manifest = cli.manifest()
+    if manifest is None:
+        fn = runtime_hooks.get("cli.manifest")
+        manifest = list(fn()) if fn is not None else []
     groups: dict[str, list[dict]] = defaultdict(list)
     for c in manifest:
         groups[c["command"].split()[0]].append(c)
@@ -148,7 +150,7 @@ def render() -> str:
         "",
         "| Code | Means |",
         "|---|---|",
-    ] + [f"| `{c}` | {m} |" for c, m in cli.EXIT_CODES] + [
+    ] + [f"| `{c}` | {m} |" for c, m in (runtime_hooks.get("cli.EXIT_CODES") or ())] + [
         "",
         "**Output.** Every command answers one JSON value on stdout under `--json` -- an object, or "
         "an array of rows -- and renders the same value as text without it, so parse `--json`. The "
@@ -176,4 +178,6 @@ def render() -> str:
 
 
 if __name__ == "__main__":  # python3 -m holon.tools.commands > docs/COMMANDS.md
+    import importlib
+    importlib.import_module("holon.cli")  # registers cli.* hooks only when run as a script
     print(render(), end="")

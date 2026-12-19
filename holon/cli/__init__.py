@@ -413,6 +413,18 @@ vocab = _core.vocab
 Home = _core.Home
 HomeNotSet = _core.HomeNotSet
 
+# Register L4 CLI providers with L0 `runtime_hooks` so L2 (`isolation`) and L3 (`lint`) read them
+# without importing upward into `holon.cli`.
+from holon.core import runtime_hooks as _runtime_hooks  # noqa: E402
+_runtime_hooks.register("cli.FORBIDDEN", _core.FORBIDDEN)
+_runtime_hooks.register("cli.main", _dispatch.main)
+_runtime_hooks.register("cli.REGISTRY", _core.REGISTRY)
+_runtime_hooks.register("cli.manifest", _core.manifest)
+_runtime_hooks.register("cli._arg_schema", _core._arg_schema)
+_runtime_hooks.register("cli.EXIT_CODES", _core.EXIT_CODES)
+from holon.tools import commands as _tools_commands  # noqa: E402
+_runtime_hooks.register("tools.by_family", _tools_commands.by_family)
+
 __all__ = [n for n in sorted(dir()) if not n.startswith("__")]
 _MODULES = (
     "holon.cli._core",

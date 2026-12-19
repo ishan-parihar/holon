@@ -513,27 +513,7 @@ _HUMAN_INTENT_CHARS = 600
 
 _HUMAN_LEAD_CHARS = 220
 
-# a bare absolute host path identifies the machine and acts on nothing from a phone
-_INSTANCE_ROOT = re.compile(r"(?<![\w.])(?:/home|/Users|/root)(?:/[^/\s`)\],]+)*/holon(?P<tail>/[^\s`)\]]*)?")
-
-_HOST_HOME = re.compile(r"(?<![\w.])/(?:home|Users|root)(?:/[^/\s`)\],]+)")
-
-def _instance_relative(text: str) -> str:
-    """Map a bare absolute host path in operator-facing prose to a name for it.
-
-    The instance root becomes "the instance's" (keeping the path relative to it, so
-    `.../holon/adapters/x.py` still points at something), anything else under a user's home
-    becomes "the operator's home". Operator-facing text never carries a host path: it is
-    unactionable on a phone and it names the machine. Imported by `holon/execution/service.py`
-    for the doctor incident intent (lazily: `cli` loads the registry, the heartbeat does not
-    want that on every tick).
-    """
-    def repl(m: "re.Match[str]") -> str:
-        tail = (m.group("tail") or "").lstrip("/")
-        return "the instance's" + (f" {tail}" if tail else "")
-    if not text:
-        return ""
-    return _HOST_HOME.sub("the operator's home", _INSTANCE_ROOT.sub(repl, text))
+from holon.core.paths import _HOST_HOME, _INSTANCE_ROOT, _instance_relative  # noqa: F401,E402
 
 def _short_id(tid: str) -> str:
     """`tsk_01M7…FT15HM`: first 8 and last 6, present and copyable, never a sentence lead."""

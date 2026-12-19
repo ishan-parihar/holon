@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from holon.capabilities import kb
 from holon.capabilities.memory import (DEFAULT_NOVELTY_SLOTS, DEFAULT_STEERING_CHARS,
@@ -19,9 +20,11 @@ from holon.capabilities.memory import (DEFAULT_NOVELTY_SLOTS, DEFAULT_STEERING_C
                                        fts_query, scope_for)
 from holon.core.db import connect
 from holon.core.paths import Home
-from holon.execution.work import Work
 from holon.bylaws import units
 from holon.core import vocab
+
+if TYPE_CHECKING:
+    from holon.execution.work import Work
 
 DEFAULT_BUDGET_CHARS = 24_000  # ~6k tokens
 # the cross-domain recall family renders last in priority order; this floor keeps it from being

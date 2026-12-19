@@ -178,7 +178,7 @@ def list_all(k, *, tier: str | None = None, dept: str | None = None,
     # surface), so a packaged clock is a managed automation rather than a dead manifest. An
     # unreadable plugin is reported by `plugin check` / doctor `plugin.load`, never silently
     # skipped -- the registry does not claim what it has not observed.
-    from holon.capabilities import plugins
+    from holon.core import plugin_hooks as plugins
     for h in plugins.hooks(k.home, "scheduler"):
         if h["error"] or h["path"] is None:
             continue
@@ -461,8 +461,8 @@ def reconcile_if_due(k) -> dict | None:
 
 
 def _parse_iso(s: str) -> datetime:
-    from holon.execution.schedules import _parse as _p
-    return _p(s)
+    from holon.execution.cron import parse_iso
+    return parse_iso(s)
 
 
 # ── trust disposition (two-plane law) ─────────────────────────────────────────────────────

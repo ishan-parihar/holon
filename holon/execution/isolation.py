@@ -105,10 +105,12 @@ def _strip_globals(argv: list[str]) -> list[str]:
 
 
 def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> None:
-    from holon import cli
+    from holon.core import runtime_hooks
+    _forbidden = runtime_hooks.get("cli.FORBIDDEN", 4)
+    _cli_main = runtime_hooks.get("cli.main")
     with conn, conn.makefile("rb") as f:
         if peer_uid(conn) not in allowed_uids:
-            _send(conn, {"code": cli.FORBIDDEN, "stdout": "", "stderr": "holon broker: your uid may not call it\n"})
+            _send(conn, {"code": _forbidden, "stdout": "", "stderr": "holon broker: your uid may not call it\n"})
             return
         try:
             req = _recv(f)
@@ -158,9 +160,11 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
         try:
             with redirect_stdout(out), redirect_stderr(err):
                 try:
-                    code = cli.main(["--home", home, *_strip_globals(list(req.get("argv") or []))],
-                                    broker={"token": req.get("token"), "key": req.get("key"),
-                                            "files": dict(req.get("files") or {})})
+                    if _cli_main is None:
+                        raise IsolationError("broker CLI dispatcher is not registered")
+                    code = _cli_main(["--home", home, *_strip_globals(list(req.get("argv") or []))],
+                                     broker={"token": req.get("token"), "key": req.get("key"),
+                                             "files": dict(req.get("files") or {})})
                 except SystemExit as e:  # argparse usage errors and --help
                     code = e.code if isinstance(e.code, int) else 2
                 except Exception as e:

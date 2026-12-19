@@ -21,8 +21,9 @@ def _write_txn(conn):
     which is the failure mode where the test looks wrong and the code is. Resolving here means
     there is one binding and a swap on the package reaches every writer in the package.
     """
-    from holon.execution import variation as _pkg
-    fn = getattr(_pkg, "write_txn", None)
+    import sys
+    _pkg = sys.modules.get("holon.execution.variation")
+    fn = getattr(_pkg, "write_txn", None) if _pkg is not None else None
     if fn is None:                      # pragma: no cover -- the package always exports it
         from holon.core.db import write_txn as fn
     return fn(conn)

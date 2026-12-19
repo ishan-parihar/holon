@@ -265,3 +265,9 @@ def saturation(home, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     if extra:
         snap.update(extra)
     return snap
+
+
+# Register our swallowed-write counter hook so `tick_state` (imported above) can report write
+# failures without creating a static circular import back to `runtime_log`.
+from holon.core import runtime_hooks as _runtime_hooks  # noqa: E402
+_runtime_hooks.register("runtime_log.note_error", note_error)

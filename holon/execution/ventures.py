@@ -464,7 +464,7 @@ def venture_import(k, pool: Path, dept: str, dry_run: bool = True) -> dict:
     with its charter, its reach, its checks, and its operations — every operation
     **unapproved**, because an import is not an approval.
     """
-    from holon.cli import legacy_cron
+    from holon.execution.legacy_cron import legacy_cron
     from holon.execution import bylaws
 
     v = read_venture(pool)

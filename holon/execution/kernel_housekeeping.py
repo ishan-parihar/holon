@@ -518,7 +518,7 @@ class HousekeepingMixin:
         are keyed on it, so changing the wording here would open a second incident per cause.
         """
         # lazy: cli loads the registry; the heartbeat does not want that on every tick
-        from holon.cli import _instance_relative
+        from holon.core.paths import _instance_relative
         findings = " ".join(_instance_relative(str(m)) for m in msgs[:10])
         findings = self._DOCTOR_COMMAND_PAREN.sub("", findings)  # "(`git status --porcelain` names them)"
         findings = self._DOCTOR_GIT_COMMAND.sub("", findings)

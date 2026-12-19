@@ -61,8 +61,10 @@ def _write(path: Path, state: dict[str, Any], home) -> None:
         os.replace(tmp, path)
     except OSError:
         try:
-            from holon.execution import runtime_log
-            runtime_log.note_error(home, "tick_state")
+            from holon.core import runtime_hooks
+            _note = runtime_hooks.get("runtime_log.note_error")
+            if _note is not None:
+                _note(home, "tick_state")
         except Exception:
             pass
 

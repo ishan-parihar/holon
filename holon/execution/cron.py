@@ -21,6 +21,15 @@ class CronError(ValueError):
     pass
 
 
+def parse_iso(s: str) -> datetime:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime (tolerant of `Z` and naive stamps)."""
+    t = str(s).strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    dt = datetime.fromisoformat(t)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def _field(spec: str, lo: int, hi: int) -> set[int]:
     out: set[int] = set()
     for part in spec.split(","):

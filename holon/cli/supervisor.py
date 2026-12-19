@@ -209,14 +209,7 @@ def _code_root(k) -> str:
     return str(distribution_root())
 
 
-# The legacy per-automation host units the single daemon replaces. The watchdog is NOT
-# here: it is the N-1 out-of-tick backstop and stays.
-LEGACY_UNITS = ("holon-tick.service", "holon-tick.timer", "holon-broker.service")
-
-# The N-1 survivor: the out-of-tick liveness backstop that must stay active alongside
-# holon.service. A cutover that dropped it would leave a wedged daemon with no one to
-# open the incident, so install/cutover/status all name it and warn when it is absent.
-WATCHDOG_UNITS = ("holon-watchdog.service", "holon-watchdog.timer")
+from holon.execution.supervisor import LEGACY_UNITS, WATCHDOG_UNITS  # noqa: F401,E402
 
 
 def _systemd_user_dir() -> Path:

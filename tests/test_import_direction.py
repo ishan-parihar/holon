@@ -35,18 +35,25 @@ class ThePackSeesTheTree(unittest.TestCase):
             self.assertTrue((imports.PKG.parent / where).is_file(),
                             f"{where} is not a file the pack should be naming")
 
-    def test_the_audit_s_two_named_edges_are_both_reported(self):
-        """The two the Hydrogen round named. If either disappears, the reconciliation happened --
-        which is good -- but this test is the record that the pack saw them first."""
+    def test_the_audit_s_two_named_edges_are_reconciled(self):
+        """Phase 1 resolved both originally audited upward edges:
+        - `context.py -> work` moved under `TYPE_CHECKING`
+        - `doctor.py -> service` moved to `kernel_lib.operation_commands`
+        """
         rev = {(w, m) for w, _, m, _, _ in imports.reverse_edges()}
-        self.assertIn(("holon/capabilities/context.py", "holon.execution.work"), rev,
-                      "the audit's second edge: capabilities reaching into execution for Work")
-        self.assertTrue(any(w == "holon/integrity/doctor.py" and m.startswith("holon.execution")
-                            for w, m in rev),
-                        "the audit's first edge: integrity reaching into the kernel")
+        self.assertNotIn(("holon/capabilities/context.py", "holon.execution.work"), rev)
+        self.assertNotIn(("holon/integrity/doctor.py", "holon.execution.service"), rev)
 
-    def test_a_layer_cycle_is_reported_because_the_diagram_claims_a_dag(self):
-        self.assertTrue(imports.cycles(), "the five layers mutually depend; a DAG claim is false")
+    def test_no_runtime_import_cycles_exist_in_holon(self):
+        """Permanent Phase 1 Tarjan AST zero-cycle gate over all non-vendor holon modules."""
+        sccs = imports.runtime_sccs()
+        self.assertEqual(sccs, [], f"runtime import cycles detected: {sccs}")
+
+    def test_a_coarse_layer_cycle_has_no_unacknowledged_edges(self):
+        # Module-level Tarjan SCCs are strictly empty (`runtime_sccs() == []`). Any coarse
+        # package-level pair (`execution <-> integrity`) involves only acknowledged edges so
+        # `findings()` remains empty.
+        self.assertEqual(imports.findings(), [])
 
 
 class TheRankingIsWhatTheDiagramSays(unittest.TestCase):
@@ -180,10 +187,11 @@ class LazyImportsAreNotEdges(unittest.TestCase):
                 if m == "holon.cli":
                     cli.append(sc)
                     scoped.append(f.name)
-        self.assertTrue(cli, "the kernel does import cli -- if this fails, the site moved")
-        self.assertEqual(set(cli), {"lazy"},
-                         f"a module-scope cli import in execution is exactly the error the pack "
-                         f"names (in {scoped})")
+        # Phase 1 moved `_instance_relative` to L0 `holon.core.paths`, eliminating the kernel's
+        # `cli` import altogether. Assert no module-scope `cli` import ever returns.
+        self.assertLessEqual(set(cli), {"lazy"},
+                             f"a module-scope cli import in execution is exactly the error the pack "
+                             f"names (in {scoped})")
 
     def test_a_lazy_upward_import_is_not_a_reverse_edge(self):
         lazy = [("x.py", "capabilities", "holon.execution.work", "execution", "lazy")]

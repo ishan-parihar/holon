@@ -43,6 +43,8 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+
+from holon.execution.supervisor_units import LEGACY_UNITS, WATCHDOG_UNITS  # noqa: F401,E402
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable

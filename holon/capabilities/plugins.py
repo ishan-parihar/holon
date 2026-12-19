@@ -33,21 +33,21 @@ import tomllib
 from pathlib import Path
 
 from holon.core.paths import Home
-
-# ── the schema, stated once so a refusal can quote it ─────────────────────────
-PLUGIN_FILE = "holon.plugin.toml"
-
-# The payload kinds a hook may claim. This set is the boundary: a kind not in it is a payload
-# nothing in this distribution loads, so installing one would be a directory nobody reads.
-HOOK_KINDS = ("driver", "skill", "unit", "scheduler", "lint")
-
-# Required on every manifest. `id`, `version` and `kind` identify it; the rest describe the
-# contract the lifecycle enforces. A plugin with a hook but no payload target is the shape that
-# installs a directory and promises a capability.
-REQUIRED = ("id", "version", "kind", "target", "min_kernel_version")
-
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
-SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
+from holon.core import plugin_hooks as _plugin_hooks
+from holon.core.plugin_hooks import (  # noqa: F401
+    HOOK_KINDS,
+    ID_RE,
+    PLUGIN_FILE,
+    REQUIRED,
+    SEMVER_RE,
+    _version_min,
+    _version_tuple,
+    hooks,
+    installed,
+    load,
+    plugins_dir,
+    validate,
+)
 
 # Decomposition thresholds. A number is a policy, not a fact, so it is a name a reader can see
 # rather than a literal buried in a loop.

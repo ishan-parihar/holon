@@ -1099,7 +1099,7 @@ def _disk_refusals(run_dir) -> list[dict]:
     fallback, and it is read through the same agent-file reader (no symlink hop, bounded size) as
     every other artifact the body leaves.
     """
-    from holon.execution import isolation
+    from holon.execution import agent_io as isolation
     try:
         text = isolation.read_agent_file(Path(run_dir) / "refusals.jsonl")
     except (isolation.IsolationError, OSError, ValueError):
