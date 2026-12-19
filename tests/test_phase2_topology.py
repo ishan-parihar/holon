@@ -159,8 +159,10 @@ class ScaffoldingAndFeedsTests(unittest.TestCase):
                 [],
             )
             contract = tomllib.loads((v1 / "external_actions.contract.toml").read_text())
-            self.assertFalse(contract["contract"]["signed"])
-            self.assertEqual(contract["contract"]["default_effect"], "deny")
+            self.assertEqual(contract["schema_version"], 1)
+            self.assertEqual(contract["repo"], "career-pipeline")
+            self.assertEqual(contract["contract_status"], "draft")
+            self.assertEqual(contract["max_spend_usd"], 0.0)
 
             # Consumer offsets are isolated per venture
             topology_scaffold.write_consumer_offset(home, "career-pipeline", "opportunity-recon", "jobs", "c1")

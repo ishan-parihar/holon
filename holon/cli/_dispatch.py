@@ -420,13 +420,22 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             print(f"holon: `{' '.join(cmd.path)}` writes, so it is refused in read-only mode "
                   "(`--mode ro`); drop the flag to run it", file=sys.stderr)
             return FORBIDDEN
-        # Pure filesystem read-only commands (Phase 3 objective graph) must NEVER create or open
-        # instance SQLite databases when reading a multi-repo workspace or scratch fixture.
+        # Pure filesystem read-only commands (Phase 3 objective graph & Phase 4 permits) must
+        # NEVER create or open instance SQLite databases when reading a multi-repo workspace.
         _no_kernel_ro = cmd.path in {
             ("graph", "validate"),
             ("graph", "tree"),
             ("graph", "qa"),
-        } or (cmd.path == ("graph", "check-adr") and not getattr(args, "fix", False))
+            ("permit", "status"),
+            ("permit", "audit"),
+            ("permit", "queue"),
+        } or (
+            cmd.path == ("graph", "check-adr") and not getattr(args, "fix", False)
+        ) or (
+            cmd.path == ("permit", "verify")
+            and not getattr(args, "enqueue", False)
+            and not getattr(args, "consume", False)
+        )
         if _no_kernel_ro and broker is None and cmd.actor == "any":
             from types import SimpleNamespace
             args.principal = None

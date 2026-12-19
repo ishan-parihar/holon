@@ -106,15 +106,19 @@ roles that act.
 
 Safe by default; more autonomous only where trust was earned and the Chair says so.
 
-| Key | supervised (default) | delegated | autonomous |
-|---|---|---|---|
-| `widen_approver`: who approves widening authority | chair | ceo | auto |
-| `auto_promote_cap`: highest grade authority can be earned to | G2 | G3 | G4 |
-| `ceo_initial_max`: the CEO's authority at hire | G1 | G2 | G2 |
-| `promote_after`: clean verified successes per promotion | 10 | 10 | 10 |
-| `audit_sample_permille`: employee approvals re-judged by the Chair | 100 | 100 | 50 |
-| `verify_sample_rate`: trusted G0 results still verified | 0.2 | 0.2 | 0.2 |
-| `trusted_after`: consecutive verified passes before an executor is trusted | 10 | 10 | 10 |
+| Key | supervised (default) | delegated | autonomous | contract_scoped |
+|---|---|---|---|---|
+| `widen_approver`: who approves widening authority | chair | ceo | auto | chair |
+| `auto_promote_cap`: highest grade authority can be earned to | G2 | G3 | G4 | G2 |
+| `ceo_initial_max`: the CEO's authority at hire | G1 | G2 | G2 | G2 |
+| `promote_after`: clean verified successes per promotion | 10 | 10 | 10 | 10 |
+| `audit_sample_permille`: employee approvals re-judged by the Chair | 100 | 100 | 50 | 100 |
+| `verify_sample_rate`: trusted G0 results still verified | 0.2 | 0.2 | 0.2 | 0.2 |
+| `trusted_after`: consecutive verified passes before an executor is trusted | 10 | 10 | 10 | 10 |
+
+`contract_scoped` is the opt-in Phase 4 mode: internal owned-process work proceeds with zero
+friction, while external actions require a signed, fail-closed `external_actions.contract.toml`
+clause (via the `holon permit status` / `holon permit sign` / `holon permit verify` commands).
 
 Invariants no mode relaxes: narrowing authority applies at once; widening becomes a proposal
 for `widen_approver` and nobody approves their own; work closed without verification never counts

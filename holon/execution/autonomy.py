@@ -31,7 +31,17 @@ PRESETS: dict[str, dict] = {
     "autonomous": {"widen_approver": "auto", "auto_promote_cap": 4, "ceo_initial_max": 2,
                    "promote_after": 10, "audit_sample_permille": 50,
                    "verify_sample_rate": 0.2, "trusted_after": 10},
+    # Phase 4 opt-in: internal owned-process work is zero-friction; external actions require
+    # a signed fail-closed `external_actions.contract.toml` clause (zero spend by default).
+    "contract_scoped": {"widen_approver": "chair", "auto_promote_cap": 2, "ceo_initial_max": 2,
+                        "promote_after": 10, "audit_sample_permille": 100,
+                        "verify_sample_rate": 0.2, "trusted_after": 10},
 }
+
+
+def is_contract_scoped(config: dict, dept_slug: str | None = None) -> bool:
+    """Return True when the resolved autonomy mode is `contract_scoped`."""
+    return policy(config, dept_slug).get("mode") == "contract_scoped"
 DEFAULT_MODE = "supervised"
 WIDEN_APPROVERS = ("chair", "ceo", "auto")
 INT_KEYS = ("auto_promote_cap", "ceo_initial_max", "promote_after", "audit_sample_permille", "trusted_after")

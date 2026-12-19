@@ -359,6 +359,15 @@ from .graph import (
     cmd_graph_validate,
 )
 
+from .permit import (
+    cmd_permit_audit,
+    cmd_permit_queue,
+    cmd_permit_revoke,
+    cmd_permit_sign,
+    cmd_permit_status,
+    cmd_permit_verify,
+)
+
 from .supervisor import (
     cmd_supervisor,
     cmd_supervisor_install,
@@ -461,5 +470,6 @@ _MODULES = (
     "holon.cli.web",
     "holon.cli.workspace",
     "holon.cli.graph",
+    "holon.cli.permit",
     "holon.cli._dispatch",
 )

@@ -363,6 +363,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon broker` | kernel | serve the organization to agents running as [isolation] agent_user (a user service) |
 | `holon mcp` | any | serve the organization as MCP tools over stdio (for MCP-capable harnesses) |
 | `holon adapter test` `--workdir` `--clauses` `--timeout` `--supervisor` <driver> | chair | run the harness conformance suite against a driver, or the supervisor conformance suite against a supervisor command (CONTRACT §12) |
+| `holon permit audit` `--venture` `--all` `--key-file` `--format` `--strict` | any | cross-audit active processes against external_actions.contract.toml (read-only) |
+| `holon permit queue` `--status` `--format` | any | list deduplicated Board gate requests (read-only) |
+| `holon permit revoke` `--venture` `--clause` `--reason` | chair | emergency kill-switch: revoke an external-action clause immediately |
+| `holon permit sign` `--venture` `--clause` `--entry` `--key-file` `--allow-spend` `--expires-at` | chair | compute live entry SHA-256 and HMAC-sign an external-action clause (Chair only) |
+| `holon permit status` `--venture` `--all` `--format` | any | show external-action contract and clause status across workspace repos (read-only) |
+| `holon permit verify` `--venture` `--process` `--channel` `--clause` `--entry` `--spend` `--guards-json` `--key-file` `--consume` `--enqueue` | any | verify an external action against its signed repo contract (fail-closed dry-run by default) |
 
 ## the harness contract
 
