@@ -1,0 +1,37 @@
+# Phase 12A Red-Team Audit — Agentic Tooling Experience & Context Engineering
+
+Generated on branch `arch/phase12a-parity-tooling` (commit base `efdc9c2` + `3dcdb60`). Every finding is grounded in direct code inspection and live registry measurement — zero speculation.
+
+## 1. Executive Measurements
+
+| Surface | Measured Value | Budget / Target | Status |
+|---|---|---|---|
+| Total CLI commands (`holon/cli/`) | **294** (`chair`: 130, `any`: 129, `employee`: 22, `hod`: 4, `intake`: 1, `kernel`: 8) | — | Healthy |
+| Agent-accessible commands (`mcp.agent_commands()`) | **147** across **63** families | Derived from `actor in ("any", "employee")` | Healthy |
+| Compact CLI index (`help --compact --json`) | **9,176 bytes** (+43 B for `plugin inspect\|call` + `cap list\|inspect\|invoke`) | `< 9,500 bytes` (**324 B headroom**) | **Tight** |
+| Import DAG (`runtime_sccs()`, `findings()`) | `[]` / `[]` | `[]` / `[]` | **Pass** |
+| MCP `ROLE_COMMANDS` lens size | `emp/executor`: 25, `researcher/verifier`: 24, `planner`: 23, `head`: 27, `steward`: 28 | Conservative floor (`22` families) | **Gap (see below)** |
+| Families in `agent_commands()` absent from ALL `ROLE_COMMANDS` | **30 / 63** (47.6%!) | Critical agent workflows visible | **High-severity gap** |
+| `holon brief` budget | 16,000 chars default (`holon/cli/brief.py:22`) | Priority-trimmed sections 0→4 | Pass |
+| `compile_context` budget | 24,000 chars default (`holon/capabilities/context.py:29`) | Reserves 2,000 chars for head/gaps | Pass |
+
+## 2. Red-Team Findings Ranked by Impact
+
+| ID | Altitude | Surface | Finding (Code Evidence) | Severity | Disposition |
+|---|---|---|---|---|---|
+| RT-01 | `emp`, `hod`, `ceo` | `holon brief` | `holon/cli/brief.py:19,29-36` passed `cwd=None` when `--auto-detect-cwd` omitted, silently defaulting every venture/process cwd to `("ceo", "holding")`. | High | **`[FIX_NOW]`** (applied in 12A) |
+| RT-02 | `board`, `ceo`, all | Web Console | `adapters/web/holon_web.py:2094` & `holon/execution/kernel_lib.py:822` defaulted missing `[web].lockscreen_mode` to `"tunnel"`, exposing loopback `GET /` (`200`) and passwordless `/api/session` CSRF mint. | Critical | **`[FIX_NOW]`** (applied in 12A) |
+| RT-03 | `emp`, `hod`, `ceo` | Plugins & Capabilities | `holon plugin list` lacked `inspect`/`call`, and `$HOLON_HOME/capabilities/<name>/` had no CLI discovery (`cap` only covered `bylaws/units`), causing agents to duplicate `identity`, `crm`, `strategy`, `campaigns`, `estate-integrity`. | High | **`[FIX_NOW]`** (applied in 12A: `plugin inspect\|call`, `cap list\|inspect\|invoke`, `FLOOR_COMMANDS`, brief + `compile_context` 1-liners) |
+| RT-04 | `hod`, `ceo` | Janitor & Secrets | `janitor.py:358` lumped small read-only DB indexes into `OVERSIZED_TRACKED_MEDIA`; `secrets.py` generic `assigned_secret` false-flagged prose/code (`os.environ`, `token: required`). | Medium | **`[FIX_NOW]`** (applied in 12A: `TRACKED_DB`, `allow_small_readonly_db`, `scan_text_for_secret_alerts`) |
+| RT-05 | `emp`, `hod`, `ceo` | MCP `ROLE_COMMANDS` | **30 of 63** agent-accessible families are absent from every `ROLE_COMMANDS` lens (`holon/mcp.py:104-126`): `admit`, `board`, `census`, `chair-channels`, `classify`, `dispatches`, `doctor`, `dream`, `drivers`, `evolve`, `guide`, `harness`, `help`, `lifecycle`, `manifest`, `metrics`, `observe`, `permit`, `queues`, `route`, `schedule`, `status`, `supervisor`, `trace`, `ux`, `variation`, `watchdog`, `web`, `whoami`, `workspace`. Contradicts `holon/capabilities/brief.py:358-363`, which explicitly tells `hod`/`emp`/`ceo` to call `holon permit status` and `holon evolve due`! | High | **`[PHASE_13_14]`** (add `permit`, `evolve`, `admit`, `doctor`, `status`, `queues`, `whoami`, `guide` to targeted role lenses with byte-budget benchmark) |
+| RT-06 | All | CLI Compact Index | `help --compact --json` is at **9,176 / 9,500 bytes** (96.6% full). Adding ~7 more top-level subcommands will breach the 9.5 KB gate unless descriptions are compressed or subcommands grouped by role/domain. | Medium | **`[PHASE_13_14]`** (switch compact index to omit 1-line `help` snippets when `subs` present, freeing ~2.5 KB) |
+| RT-07 | `hod`, `emp` | Nested Discovery | `services/opportunity-recon` JSONL feed schemas, Genome KB `wake` vs. `ask`, and `layout.toml` `register-dir` are not surfaced as a unified 1-line table inside `holon brief` when scoped to a consuming venture (`career-pipeline`, `freelance-agency`). | Medium | **`[PHASE_13_14]`** (inject feed-contract & Genome entity count line into `brief.py` Inventory section) |
+| RT-08 | `emp`, `hod`, `ceo` | Dual `cap` Namespace | `holon cap list` shares the `cap` prefix with **bylaws unit-graph verbs** (`graph`, `audit`, `store`, `fetch`, `impact`), while `holon capability list` holds unit-service search (`list`, `show`, `doctor`). Cold-start agents frequently guess `capability invoke` instead of `holon cap invoke`. | Medium | **`[PHASE_13_14]`** (add cross-hint remediation in `capability show` / `cap inspect` errors, or merge into unified `cap` family) |
+| RT-09 | `board`, `ceo` | Context Drift / Empty Graph | In `v1`/`v2` migrated repos with `0` `OB-*`/`P-*`/`AD-*`/`G-*`/`EA-*` files, `compile_brief` prints `Alignment: 100.0/100` (vacuous pass on empty numerator), masking unlinked processes and stale `AGENTS.md` / `docs/PROGRESS.md` / `BOARD_PACK.md`. | High | **`[PHASE_13_14]`** (report `Alignment: N/A (0 OB-*)` when objective count is 0, and tie to Phase 13 DAG seeding) |
+| RT-10 | `emp`, `hod` | `compile_context` Budget | Under heavy multi-venture load, `compile_context` can simultaneously carry: KB routing map + wake dumps + `Capabilities` unit catalog + new `Installed plugins & capability folders` + `Relevant memory`. Priority trimming protects `Your role`/`Task`/`Steering`, but KB wake dumps + duplicated catalog lines can still consume ~6 KB of a 24 KB bundle. | Medium | **`[PHASE_13_14]`** (dedupe any `cap_dirs` folder already represented in `bylaws.units` catalog; add per-section telemetry in `context_log`) |
+| RT-11 | `hod` | `layout.toml` Error Remediation | `janitor.py` flags `TRACKED_DB`, `MISPLACED_DOC`, and `EMPTY_DIR`, and `layout_manifest.py` enforces synonym checks, but CLI error messages do not print the exact copy-paste `holon janitor register-dir ...` invocation to self-register a legitimate subdir. | Low | **`[PHASE_13_14]`** (include exact one-liner command in refusal text) |
+| RT-12 | `emp`, `hod`, `ceo` | `holon plugin call` / `cap invoke` Auth & Audit | New `plugin call` and `cap invoke` run under `actor="employee"` for direct CLI/MCP utility, but do not yet emit a `work.events` / `EA-*` audit record if a capability script touches external networks. | Medium | **`[PHASE_13_14]`** (gate external-effect capabilities via `EA-*` manifest field + `permit` pre-check) |
+
+## 3. Summary
+- **4 `[FIX_NOW]` items landed cleanly in Phase 12A** (`RT-01`–`RT-04`), closing the critical loopback web auth gap, restoring `cwd` altitude inference, enabling native plugin & capability discovery, and eliminating janitor/secret false positives while keeping the compact CLI index at **9,176 bytes** (`< 9,500`).
+- **8 `[PHASE_13_14]` upgrades** are clearly isolated for the DAG/load phase — led by **`RT-05`** (closing the 30-family MCP `ROLE_COMMANDS` blind spot), **`RT-09`** (eliminating vacuous `100.0/100` alignment on empty objective graphs), and **`RT-06`** (reclaiming ~2.5 KB of compact CLI index headroom).

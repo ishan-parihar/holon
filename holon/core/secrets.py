@@ -173,11 +173,49 @@ def secret_violation(text: str) -> str | None:
     return None
 
 
+# Tighter file-alert matcher for `git_sync`/`janitor` ONLY.
+# Keeps all 11 specific token-shape regexes verbatim and never weakens `SECRET_PATTERNS`,
+# `admit.py`, or `memory.py`'s `redact_secrets` `[REDACTED:...]` idempotency.
+_FILE_ALERT_ASSIGNED_SECRET_RE = re.compile(
+    r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)"
+    r"(?!['\"]?(?:\$|//|\{|\[REDACTED:|<|%|\(|@)"
+    r"|''(?=\s|$|[,;)\]])|\"\"(?=\s|$|[,;)\]])"
+    r"|['\"]?(?:None|null|true|false|required|optional|missing|empty|unset|"
+    r"redacted|placeholder|example|changeme|default|inherit|env|stdin|prompt|"
+    r"keychain|keyring|vault|masked|invalid|expired|present|configured|enabled|"
+    r"disabled|rotated|revoked|unknown|stored|provided|accepted|denied|refused|"
+    r"passed|failed|set|none|todo|tbd|n/a|replace(?:[_-][a-z0-9]+)*|your(?:[_-][a-z0-9]+)*)"
+    r"(?=[\s,)\].;\"'`!]|$)"
+    r"|(?:os\.(?:environ|getenv)|getenv|process\.env|self\.|args\.|cfg\.|config\.|"
+    r"params\.|req\.|data\.|row\.|item\.|entry\.|obj\.|settings\.|headers\.|env\.|"
+    r"str\(|len\(|bool\(|isinstance\(|getattr\(|dict\(|list\(|Path\(|re\.compile\()"
+    r"|['\"]?[\w./-]*\.[A-Za-z]{1,6}(?=[\s,)\].;\"']|$))"
+    r"([^\s,;)\]]{6,})"
+)
+
+
 def scan_text_for_secrets(text: str) -> list[str]:
     """Return unique credential-shape kinds found in `text` (preserving declaration order)."""
     hits: list[str] = []
     for kind, pattern in SECRET_PATTERNS:
         if pattern.search(text):
+            hits.append(kind)
+    return hits
+
+
+def scan_text_for_secret_alerts(text: str) -> list[str]:
+    """File-alert scan for `git_sync`/`janitor` with lower false-positive `assigned_secret`.
+
+    All 11 specific credential-shape regexes run identically to `scan_text_for_secrets`; only
+    the generic `assigned_secret` fallback skips obvious code/prose references (`os.environ`,
+    `getenv`, `None`, `""`, `<placeholder>`, `self.`, `args.`, `token: required`).
+    """
+    hits: list[str] = []
+    for kind, pattern in SECRET_PATTERNS:
+        if kind == "assigned_secret":
+            if _FILE_ALERT_ASSIGNED_SECRET_RE.search(text):
+                hits.append(kind)
+        elif pattern.search(text):
             hits.append(kind)
     return hits
 
@@ -271,6 +309,7 @@ __all__ = [
     "is_sensitive_path",
     "redact_secrets",
     "scan_repo_sensitive_files",
+    "scan_text_for_secret_alerts",
     "scan_text_for_secrets",
     "secret_violation",
     "upsert_gitignore_security_block",

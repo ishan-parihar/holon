@@ -158,7 +158,10 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon cap graduate` `--scan` `--emit` | chair | scan the instance for department capabilities that are general enough to graduate into the universal kernel, score them by real execution telemetry, scrub host paths, and queue clean proposals into `merge-audit list` (the single intake) |
 | `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
 | `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
+| `holon cap inspect` <name> | any | inspect one $HOLON_HOME/capabilities/<name>/ folder and its scripts |
 | `holon cap integrity` `--unit` | any | the AD/RG coupling: every decision and regression record resolved to the check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, and the one number that matters -- how many records the system actually enforces |
+| `holon cap invoke` `--arg` <name> <entrypoint> | employee | invoke a discovered script inside $HOLON_HOME/capabilities/<name>/ |
+| `holon cap list` `--dept` | any | list capability folders under $HOLON_HOME/capabilities/ (optional --dept filter) |
 | `holon cap store` <unit> | any | where a capability's data lives (its `store` sibling, beside the brick the manifest names) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
 
 ## capabilities
@@ -166,9 +169,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon plugin add` <source> | chair | install a plugin from a directory carrying holon.plugin.toml |
+| `holon plugin call` `--arg` <id> <action> | employee | invoke a declared action, script, or `health` on an installed plugin |
 | `holon plugin check` | any | every installed plugin against its manifest's contract |
 | `holon plugin consolidate` | chair | duplicate hooks across skills, units and automations, grouped |
 | `holon plugin decompose` | chair | the plugins past the monolith thresholds, named for splitting |
+| `holon plugin inspect` <id> | any | inspect one installed plugin's skills, scripts, hooks, and panes |
 | `holon plugin list` | any | the plugins installed here, and what each one hooks |
 | `holon plugin remove` `--keep` <id> | chair | remove a plugin; keep its directory rather than deleting it |
 | `holon plugin upgrade` <id> <source> | chair | upgrade a plugin from a directory carrying holon.plugin.toml |

@@ -836,6 +836,47 @@ def cmd_cap_fetch(args, k):
                     f"{len(o['services'])} svc  pooled by {', '.join(o['pooled_by']) or 'nobody'}"
                     for o in out))
 
+@command("cap list", "any", "list capability folders under $HOLON_HOME/capabilities/ (optional --dept filter)",
+         arg("--dept", dest="dept", default=None, help="prioritize capabilities linked to this department"),
+         mutates=False, readonly=True)
+def cmd_cap_list(args, k):
+    from holon.capabilities import cap_dirs
+    rows = cap_dirs.discover_capabilities(k.home, dept=args.dept)
+    if not rows:
+        return _out(args, rows, "no capability directories found")
+    lines = [
+        f"{r['name']:<20} {'*' if r['linked_to_dept'] else ' '} {r['script_count']:>2} script(s)  "
+        f"{','.join(r['linked_depts'][:4]) or '-'}"
+        for r in rows
+    ]
+    _out(args, rows, "\n".join(lines))
+
+
+@command("cap inspect", "any", "inspect one $HOLON_HOME/capabilities/<name>/ folder and its scripts",
+         arg("name"), mutates=False, readonly=True)
+def cmd_cap_inspect(args, k):
+    from holon.capabilities import cap_dirs
+    r = cap_dirs.inspect_capability(k.home, args.name)
+    lines = [
+        f"{r['name']} ({'manifest' if r['has_manifest'] else 'folder'})",
+        f"  desc:    {r['description'] or '-'}",
+        f"  scripts: {', '.join(r['scripts'][:12]) or '(none)'}",
+        f"  linked:  {', '.join(r['linked_depts']) or '(none)'}",
+    ]
+    _out(args, r, "\n".join(lines))
+
+
+@command("cap invoke", "employee", "invoke a discovered script inside $HOLON_HOME/capabilities/<name>/",
+         arg("name"), arg("entrypoint"),
+         arg("--arg", dest="call_args", action="append", default=[], help="argument passed through (repeatable)"))
+def cmd_cap_invoke(args, k):
+    from holon.capabilities import cap_dirs
+    r = cap_dirs.invoke_capability(k.home, args.name, args.entrypoint, list(args.call_args or []))
+    text = (r.get("stdout") or "").rstrip() or (r.get("stderr") or "").rstrip() or f"rc={r.get('rc')}"
+    _out(args, r, text)
+    return 0 if r.get("ok") else (r.get("rc") or 1)
+
+
 @command("cap impact", "any", "what a change to a capability touches: everything that transitively consumes it",
          arg("unit", metavar="SLUG"), mutates=False, readonly=True)
 def cmd_cap_impact(args, k):

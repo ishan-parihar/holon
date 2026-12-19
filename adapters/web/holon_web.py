@@ -2080,18 +2080,17 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.ratelimit_obj
 
     def _lockscreen_required(self) -> bool:
-        """Is the JWT lockscreen in force for THIS request? Mode `tunnel`
-        (default): only non-loopback Hosts. Mode `always`: every Host,
-        loopback included (the live instance). Loopback DEV/unit tests run
-        in `tunnel` mode and are unaffected.
+        """Is the JWT lockscreen in force for THIS request? Mode `always`
+        (default, fail-closed): every Host, loopback included, must authenticate
+        (closing the loopback passwordless `/api/session` gap on fresh instances).
+        Mode `tunnel`: only non-loopback Hosts (explicit opt-in for dev/unit tests).
 
         A server with Cloudflare Access configured keeps the Wave-2
         contract (`holds`/`host_ok` carry the gate): the lockscreen only
         engages when it would not — or when explicitly forced to `always`.
-        With neither configured, `tunnel` mode still applies (fail closed
-        for non-loopback: the 503 path names the missing credential)."""
+        With neither configured, `always` fails closed on every Host."""
         mode = str(os.environ.get("HOLON_WEB_LOCKSCREEN_MODE")
-                   or (_web_cfg() or {}).get("lockscreen_mode") or "tunnel").strip().lower()
+                   or (_web_cfg() or {}).get("lockscreen_mode") or "always").strip().lower()
         if mode == "always":
             return True
         if mode == "off":

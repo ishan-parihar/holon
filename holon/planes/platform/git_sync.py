@@ -23,7 +23,7 @@ from pathlib import Path
 from holon.core.secrets import (
     is_sensitive_path,
     scan_repo_sensitive_files,
-    scan_text_for_secrets,
+    scan_text_for_secret_alerts,
 )
 from holon.core.shards import ShardRouter
 from holon.core.topology import TopologyPaths
@@ -71,7 +71,7 @@ def scan_path_for_secrets(repo: Path, rel_path: str) -> str | None:
     if b"\x00" in data[:1024]:
         return None
     text = data.decode("utf-8", errors="ignore")
-    kinds = scan_text_for_secrets(text)
+    kinds = scan_text_for_secret_alerts(text)
     if kinds:
         return f"secret content pattern ({kinds[0]}) in {rel_path}"
     return None
