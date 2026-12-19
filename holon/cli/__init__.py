@@ -342,6 +342,15 @@ from .plugins import (
     cmd_plugin_upgrade,
 )
 
+from .workspace import (
+    cmd_workspace_backup,
+    cmd_workspace_init,
+    cmd_workspace_new_service,
+    cmd_workspace_new_venture,
+    cmd_workspace_status,
+    cmd_workspace_sync,
+)
+
 from .supervisor import (
     cmd_supervisor,
     cmd_supervisor_install,

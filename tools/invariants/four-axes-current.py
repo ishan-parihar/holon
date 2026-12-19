@@ -18,6 +18,8 @@ hard-coded, so adding a ninth axis file is reported rather than silently ignored
 """
 from __future__ import annotations
 
+import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -29,9 +31,9 @@ RATIFIED = {"physical", "immaterial / subjective", "material / systemic", "socia
 RETIRED = {"psychological", "spiritual", "resourcefulness", "systemic"}
 
 
-def axes(root: Path) -> list[tuple[str, str, str]]:
+def axes(gp_dir: Path) -> list[tuple[str, str, str]]:
     out = []
-    for f in sorted((root / "goal-pipeline" / "axes").glob("AX-*.md")):
+    for f in sorted((gp_dir / "axes").glob("AX-*.md")):
         head = f.read_text(errors="replace")[:2000]
         def field(name: str) -> str:
             m = re.search(rf'(?im)^{name}\s*:\s*"?([^"\n]+)"?', head)
@@ -40,16 +42,31 @@ def axes(root: Path) -> list[tuple[str, str, str]]:
     return out
 
 
-def main() -> int:
-    # The axes live in the REPO (goal-pipeline/axes), not in $HOLON_HOME, so this walks up
-    # from the script rather than assuming a layout -- the sibling invariants can hard-code
-    # the instance root because their subject is instance state, and this one's is not.
+def resolve_goal_pipeline(explicit: str | None = None) -> Path | None:
+    """Resolve `goal-pipeline/` in order: --goal-pipeline > $HOLON_HOME/holding/goal-pipeline > repo fallback."""
+    if explicit:
+        p = Path(explicit)
+        return p if (p / "axes").is_dir() else None
+    env_home = os.environ.get("HOLON_HOME")
+    if env_home:
+        cand = Path(env_home) / "holding" / "goal-pipeline"
+        if (cand / "axes").is_dir():
+            return cand
     root = next((p for p in Path(__file__).resolve().parents
                  if (p / "goal-pipeline" / "axes").is_dir()), None)
-    if root is None:
-        print("four-axes-current: no goal-pipeline/axes above the script", file=sys.stderr)
+    return (root / "goal-pipeline") if root is not None else None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="AD-006 four-axes invariant check.")
+    parser.add_argument("--goal-pipeline", default=None,
+                        help="path to goal-pipeline/ (default: $HOLON_HOME/holding/goal-pipeline or repo fallback)")
+    args = parser.parse_args(argv)
+    gp = resolve_goal_pipeline(args.goal_pipeline)
+    if gp is None:
+        print("four-axes-current: no goal-pipeline/axes found", file=sys.stderr)
         return 1
-    rows = axes(root)
+    rows = axes(gp)
     if not rows:
         print("four-axes-current: no axes found -- the corpus moved", file=sys.stderr)
         return 1

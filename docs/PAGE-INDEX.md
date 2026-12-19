@@ -23,6 +23,7 @@ the one it replaces, and the earlier record is left readable so the reasoning su
 | [`REGRESSION.md`](REGRESSION.md) | LIVE | The regression ledger: every defect a real run found, with the guard that catches it again | — |
 | [`phase0_notes.md`](phase0_notes.md) | LIVE | Phase 0 stabilization changes, live cutover procedure, and Phase 1 deferrals | — |
 | [`phase1_notes.md`](phase1_notes.md) | LIVE | Phase 1 acyclic DAG metrics, native planes mapping, channel decoupling, and runtime fixes | — |
+| [`phase2_notes.md`](phase2_notes.md) | LIVE | Phase 2 `project-genome` federation upgrades, multi-repo topology modules, and migration runbook | — |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | LIVE | How the kernel fits together, for an agent changing it | — |
 | [`plans/2026-11-27-remaining-gaps-outline.md`](plans/2026-11-27-remaining-gaps-outline.md) | LIVE | The remaining gaps: the red gate, the mirror's ledger, the four duplicate Life-OS stores, the superseded Axes canon, and which rows are the repo's versus the operator's | — |
 | [`plans/2026-12-02-time-taking-queue.md`](plans/2026-12-02-time-taking-queue.md) | OPEN | What is left after the A/C execution: the full suite has no completed run (a detached run and the triage commands), C1's three Chair rulings (D1–D3), C4's turn cap (`jcode v1.1.7` has no flag; the brief's budget already ships), and the single strict-lint ledger row | — |
