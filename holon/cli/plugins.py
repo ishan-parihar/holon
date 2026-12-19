@@ -105,8 +105,8 @@ def cmd_plugin_decompose(args, k):
 
 @command("plugin consolidate", "chair", "duplicate hooks across skills, units and automations, grouped", mutates=False)
 def cmd_plugin_consolidate(args, k):
-    from holon.capabilities import plugins
-    r = plugins.consolidate(k)
+    from holon.planes import registry
+    r = registry.consolidate(k)
     _out(args, r, "\n".join(f"{kind}: {g}" for kind, groups in (r.get("rows") or {}).items()
                              for g in groups)
            or "no duplicate hook across the three registries")

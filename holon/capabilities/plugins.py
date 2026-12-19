@@ -511,44 +511,12 @@ def decompose(home: Home, plugin_id: str | None = None,
 
 
 def consolidate(k) -> dict:
-    """The redundancy report across every layer that already detects its own.
-
-    ONE RULE, THREE READERS, joined rather than reimplemented: `skills.Library.duplicates()`
-    finds a skill tailored in two departments, `bylaws.units.audit()` finds two units claiming
-    one `function`, and `automations.duplicate_groups()` finds one job firing twice. Each is a
-    CANDIDATE, exactly as its own docstring says, and none of them is allowed to act on its
-    finding — that is `decompose`'s job and a human's decision.
-
-    A source that cannot be read is reported with its reason, not skipped: a report that omits
-    a layer reads as "that layer has no duplicates", which is the one claim this kernel must not
-    make about a sensor it did not read.
-    """
-    from holon.capabilities.skills import Library
-    from holon.execution.automations import duplicate_groups
-    from holon.bylaws import units
-
-    home = k.home
-    rows = {"skill": [], "unit": [], "automation": []}
-    unmeasured: list[dict] = []
-
-    try:
-        rows["skill"] = [{"name": d["name"], "departments": d["depts"], "kind": d.get("kind"),
-                          "org": d.get("org")} for d in Library(home).duplicates()]
-    except Exception as e:
-        unmeasured.append({"source": "skills.duplicates", "reason": f"{type(e).__name__}: {e}"})
-
-    try:
-        rows["unit"] = units.audit(k, days=7).get("redundant", [])
-    except Exception as e:
-        unmeasured.append({"source": "units.audit", "reason": f"{type(e).__name__}: {e}"})
-
-    try:
-        groups = duplicate_groups(k)
-        rows["automation"] = [
-            {"kind": g.get("kind"), "refs": g.get("refs") or g.get("rows") or [],
-             "purpose": g.get("purpose")} for g in (groups if isinstance(groups, list) else [])]
-    except Exception as e:
-        unmeasured.append({"source": "automations.duplicate_groups", "reason": f"{type(e).__name__}: {e}"})
-
-    total = sum(len(v) for v in rows.values())
-    return {"total": total, "rows": rows, "unmeasured": unmeasured}
+    """Delegate cross-registry redundancy consolidation to `holon.planes.registry.consolidate`."""
+    from holon.core import runtime_hooks
+    fn = runtime_hooks.get("registry.consolidate")
+    if fn is None:
+        raise RuntimeError(
+            "registry.consolidate hook is not registered; import `holon.planes.registry` or call "
+            "`holon.planes.registry.consolidate(k)` directly"
+        )
+    return fn(k)

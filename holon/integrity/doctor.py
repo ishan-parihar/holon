@@ -1043,7 +1043,7 @@ def _redundancy_sweep(k, add) -> None:
     skipped, for the same reason.
     """
     try:
-        from holon.capabilities.plugins import consolidate as _consolidate
+        from holon.planes.registry import consolidate as _consolidate
         red = _consolidate(k)
     except Exception as e:  # noqa: BLE001 — a sensor that cannot read reports, never disappears
         red = {"rows": {}, "unmeasured": [{"source": "plugins.consolidate",
