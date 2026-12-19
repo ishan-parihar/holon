@@ -97,7 +97,17 @@ def _load_renderer():
     return module
 
 
+def _load_gov():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "holon_telegram_gov", Path(__file__).resolve().parent / "governance_alerts.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 _render = _load_renderer()
+_gov = _load_gov()
 
 # The conversation primitives are a sibling module, loaded by PATH for the same reason the
 # renderer is: this file is imported as a module by the tests, and `import threads` would only
@@ -1743,7 +1753,10 @@ class Bot:
         if cmd in ("/start", "/help"):
             # One nav vocabulary for every message: the renderer's two rows (nine buttons),
             # the same the screens carry. /help had its own [Status][Approvals] pair.
-            body, keys = __doc__.split("## What you can do with it")[-1], _render._nav_rows()
+            body, keys = (
+                __doc__.split("## What you can do with it")[-1] + _gov.help_addendum(),
+                _render._nav_rows(),
+            )
         elif cmd == "/status":
             # These three used to answer with `k.run` stdout -- raw kernel JSON on the
             # phone (measured: /status 5,875 B cut mid-JSON, /board 22,782 B). They take
@@ -1763,7 +1776,25 @@ class Bot:
                     "In here you are already talking to the Chair.")
             keys = _render._nav_rows()
         elif cmd == "/board":
+            home_dir = getattr(self.k, "home", None) or os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
+            from holon.core.topology import layout_mode as _layout_mode
+            if _layout_mode(home_dir) == "multi_repo":
+                gov_map = self.__dict__.setdefault("_gov_hashes", {})
+                body, keys = _gov.render_board_screen(home_dir, hash_map=gov_map)
+                self._send(chat, body, keys or _render._nav_rows(), escape=False, topic=topic)
+                return
             body, keys = self._screen("board")
+        elif cmd == "/leverage":
+            home_dir = getattr(self.k, "home", None) or os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
+            body, keys = _gov.render_leverage_screen(home_dir)
+            self._send(chat, body, keys or _render._nav_rows(), escape=False, topic=topic)
+            return
+        elif cmd == "/permits":
+            home_dir = getattr(self.k, "home", None) or os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
+            gov_map = self.__dict__.setdefault("_gov_hashes", {})
+            body, keys = _gov.render_permits_screen(home_dir, hash_map=gov_map)
+            self._send(chat, body, keys or _render._nav_rows(), escape=False, topic=topic)
+            return
         elif cmd == "/approvals":
             body, keys = self._screen("approvals")
         elif cmd == "/window":
@@ -1920,6 +1951,16 @@ class Bot:
                 return
             self._send(chat, f"{msg}.\nSpeak here and it reaches them.",
                        _render._nav_rows(), topic=thread)
+            return
+        if ns == "gov":
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            home_dir = getattr(self.k, "home", None) or os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
+            gov_map = self.__dict__.setdefault("_gov_hashes", {})
+            is_confirm = action == "revoke_confirm"
+            body, keys, _ok = _gov.handle_governance_callback(
+                home_dir, data, actor_is_chair=True, confirmed=is_confirm, hash_map=gov_map
+            )
+            self._edit(chat, msg_id, body, keys or _render._nav_rows(), escape=False)
             return
         if ns == "nav":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})

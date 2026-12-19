@@ -174,6 +174,11 @@ def cmd_supervisor(args, k):
             env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"]
                                             if env.get("PYTHONPATH") else "")
             os.execve(sys.executable, [sys.executable, "-m", "holon"] + sys.argv[1:], env)
+    control_plane_fn = None
+    if bool((k.config.get("control_plane") or {}).get("enabled", False)):
+        def control_plane_fn():
+            from holon.planes.evolution.cycle import run_control_plane_cycle
+            return run_control_plane_cycle(k.home.root, config_raw=k.config, readonly=True)
     sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=k.tick,
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
@@ -181,7 +186,9 @@ def cmd_supervisor(args, k):
                      watchdog_every_s=float(cfg.get("watchdog_every_s", 0))
                      or _armed_watchdog_s(),
                      state_fn=lambda: {"writer": writer.stats()},
-                     tick_extras=k.tick_report, reexec=reexec)
+                     tick_extras=k.tick_report,
+                     control_plane_fn=control_plane_fn,
+                     reexec=reexec)
     install_signal_handlers(sup, hard_stop_s=float(cfg.get("shutdown_hard_s", 75)))
     try:
         out = sup.run(max_seconds=args.max_seconds or None)

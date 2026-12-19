@@ -464,3 +464,13 @@ def trace(k, ident: str, *, since: str | None = None, until: str | None = None,
     from holon.execution import diagnostics
     return diagnostics.trace(k, ident, since=since, until=until,
                              include_db=include_db, event_limit=event_limit)
+
+
+# ── Phase 7 executive multi-repo projections ─────────────────────────────────
+from holon.ux.exec_views import (  # noqa: E402,F401
+    board_overview,
+    evolution_and_leverage,
+    objectives_and_gaps,
+    permits_overview,
+    workspace_health,
+)

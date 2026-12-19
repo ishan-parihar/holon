@@ -914,6 +914,21 @@ DEFAULT_CONFIG = {
                    "drain_timeout_s": 30, "drift_check_s": 10, "restart_backoff_s": 1,
                    "restart_backoff_max_s": 60, "restart_breaker": 5, "watchdog_every_s": 0,
                    "shutdown_hard_s": 75},
+    # Phase 7 opt-in multi-repo control-plane cycle (disabled by default for legacy compat).
+    "control_plane": {"enabled": False},
+    # Phase 5/6 immune anti-starvation lane quotas & cooldowns (`control_config.py`).
+    "immune": {"base_cooldown_h": 6.0, "max_cooldown_h": 168.0,
+               "operational_min_pct": 60, "immune_max_pct": 25, "evolution_min_pct": 15},
+    # Phase 5 N-ops fresh-init self-evolution cadences (`control_config.py`).
+    "evolution": {"emp_ops_n": 5, "emp_fail_streak": 2, "emp_cooldown_m": 15,
+                  "hod_emp_evolutions_n": 5, "hod_ops_n": 25, "hod_cooldown_h": 6,
+                  "ceo_hod_audits_n": 6, "ceo_ops_n": 100, "ceo_cooldown_h": 24,
+                  "staleness_days": 7},
+    # Phase 6 manifest-enforced directory janitor (`control_config.py`).
+    "janitor": {"enabled": True, "max_git_blob_mb": 5.0,
+                "quarantine_retention_days": 30, "auto_apply": False},
+    # Phase 6 Boardroom Pack sizing and freshness (`control_config.py`).
+    "board": {"budget_chars": 24000, "freshness_days": 7, "default_cadence": "weekly"},
 }
 OBJECTIVE_PLAN = (
     "This work is an objective: an outcome the organization pursues over time, judged by the key results in its "
