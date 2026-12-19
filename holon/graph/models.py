@@ -81,18 +81,32 @@ class GapFinding:
 
 @dataclass(frozen=True)
 class AlignmentScore:
-    """Deterministic 0-100 alignment scorecard for one scope (repo or whole workspace)."""
+    """Deterministic 0-100 alignment scorecard for one scope (repo or whole workspace).
+
+    When a scope has zero objectives (`objective_count == 0` / `initialized == False`),
+    `total` is `None` so dashboards and briefs report `"N/A (0 OB-*)"` instead of a
+    vacuous `100.0/100`.
+    """
 
     scope: str
-    total: float
+    total: float | None
     coverage: float
     smart_clarity: float
     guard_coverage: float
     zero_orphan: float
     freshness: float
+    objective_count: int = 0
+    initialized: bool = True
+
+    def display(self) -> str:
+        if not self.initialized or self.total is None:
+            return "N/A (0 OB-*)"
+        return f"{self.total:.1f}/100"
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["display"] = self.display()
+        return d
 
 
 @dataclass

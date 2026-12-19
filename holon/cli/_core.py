@@ -350,8 +350,11 @@ def _compact_text(data, text: str | None = None) -> str:
     if isinstance(data, dict) and data.get("families"):
         rows = []
         for r in data["families"]:
+            line = r["line"]
+            if not r.get("globals") and not line.startswith("holon "):
+                line = f"holon {line} ..." if r.get("subs") else f"holon {line}"
             behind = ", ".join(r.get("subs") or []) or (r.get("help") or "")[:104]
-            rows.append(f"{r['line']:<26} [{r['actor']:<8}] {behind}")
+            rows.append(f"{line:<26} [{r['actor']:<8}] {behind}")
         rows.append("")
         rows.append(f"{data['commands']} commands in {len(data['families'])} families; "
                     f"one command's full schema:")
@@ -781,7 +784,7 @@ def _compact_manifest(m: list[dict]) -> dict:
         head = subs[0]
         if len(subs) == 1:
             is_scaffold = f == "_globals"
-            row = {"line": "(globals)" if is_scaffold else f"holon {f}", "actor": head["actor"]}
+            row = {"line": "(globals)" if is_scaffold else f, "actor": head["actor"]}
             if is_scaffold:
                 # not a command and not a door: `manifest()`'s own docstring (line 152) says the
                 # synthetic row "would be a command that cannot be invoked", and the `_` prefix is
@@ -790,12 +793,13 @@ def _compact_manifest(m: list[dict]) -> dict:
                 row["globals"] = True
             if head.get("help"):
                 t = " ".join(str(head["help"]).split())
-                if len(t) > 54:
-                    t = t[:54].rsplit(" ", 1)[0].rstrip(" ,;:-(") or t[:54]
+                limit = 54 if is_scaffold else 18
+                if len(t) > limit:
+                    t = t[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-(") or t[:limit]
                 row["help"] = t
             families.append(row)
         else:
-            families.append({"line": f"holon {f} ...", "actor": head["actor"],
+            families.append({"line": f, "actor": head["actor"],
                              "subs": [c["command"][len(f) + 1:] for c in subs]})
     return {"families": families, "commands": len(m),
             "schema": "full arguments per command: `holon help --json --command-id <command>`"}

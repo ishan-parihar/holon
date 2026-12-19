@@ -26,10 +26,15 @@ def render_objective_compass(
     sev_order = {"error": 0, "warning": 1, "info": 2}
     relevant.sort(key=lambda f: (sev_order.get(f.severity, 9), f.code, f.entity_id))
 
+    align_label = (
+        score.display()
+        if hasattr(score, "display")
+        else (f"{score.total:.1f}/100" if isinstance(score.total, (int, float)) else "N/A (0 OB-*)")
+    )
     lines = [
         f"## Objective Compass ({score.scope}, altitude={alt})",
         (
-            f"Alignment: {score.total:.1f}/100 "
+            f"Alignment: {align_label} "
             f"[cov={score.coverage:.0f} smart={score.smart_clarity:.0f} "
             f"guard={score.guard_coverage:.0f} orphan={score.zero_orphan:.0f} fresh={score.freshness:.0f}]"
         ),

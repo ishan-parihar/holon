@@ -253,10 +253,18 @@ def objectives_and_gaps(home: Any, *, venture: str | None = None) -> dict[str, A
             gap_counts[f.code] = gap_counts.get(f.code, 0) + 1
 
     scores_out: dict[str, dict[str, Any]] = {}
+    uninit_repos: list[str] = []
     for repo_name, sc in sorted(report.scores.items()):
-        scores_out[repo_name] = sc.to_dict() if hasattr(sc, "to_dict") else dict(sc)
+        d = sc.to_dict() if hasattr(sc, "to_dict") else dict(sc)
+        scores_out[repo_name] = d
+        if not d.get("initialized", True) or d.get("total") is None:
+            uninit_repos.append(repo_name)
 
-    vals = [s.get("overall", 0) for s in scores_out.values() if isinstance(s.get("overall"), (int, float))]
+    vals = [
+        s.get("total")
+        for s in scores_out.values()
+        if s.get("initialized", True) and isinstance(s.get("total"), (int, float))
+    ]
     overall = round(sum(vals) / len(vals), 1) if vals else None
 
     def _tree_to_dict(node: Any) -> dict[str, Any]:
@@ -274,6 +282,8 @@ def objectives_and_gaps(home: Any, *, venture: str | None = None) -> dict[str, A
         "layout_mode": mode,
         "alignment_scores": scores_out,
         "overall_score": overall,
+        "overall_label": f"{overall:.1f}/100" if overall is not None else "N/A (0 OB-*)",
+        "uninitialized_repos": uninit_repos,
         "gap_counts": gap_counts,
         "findings": [f.to_dict() for f in report.findings],
         "tree": [_tree_to_dict(n) for n in tree_nodes],

@@ -439,3 +439,146 @@ def record_evolution_progress(
     if rec_op is not None and stage in ("execute", "retro", "repair"):
         proc = pref or (run.get("employee_id") or work.get("id") or "default")
         rec_op(evo_db, "emp", f"{dept_slug}:{proc}", succeeded=succeeded)
+
+
+_SECRET_FLAG_RE = re.compile(
+    r"^(?:--?)(?:token|key|secret|password|passwd|api[-_]?key|auth|bearer|credential)(?:=.*)?$",
+    re.IGNORECASE,
+)
+
+
+def _redact_args(extra_args: list[str] | tuple[str, ...] | None) -> list[str]:
+    out: list[str] = []
+    redact_next = False
+    for raw in (extra_args or ()):
+        s = str(raw)
+        if redact_next:
+            out.append("[REDACTED]")
+            redact_next = False
+            continue
+        if _SECRET_FLAG_RE.match(s):
+            if "=" in s:
+                out.append(s.split("=", 1)[0] + "=[REDACTED]")
+            else:
+                out.append(s)
+                redact_next = True
+            continue
+        out.append(s[:120])
+    return out
+
+
+def gate_tool_invocation(
+    kernel: Any,
+    *,
+    event_kind: str,
+    target_name: str,
+    action: str,
+    extra_args: list[str] | tuple[str, ...] | None = None,
+    declared_clause: str | None = None,
+    repo_root: Path | None = None,
+    dept_slug: str | None = None,
+    entry_rel_path: str | None = None,
+    execute_fn: Any,
+) -> dict[str, Any]:
+    """Gate and audit `plugin call` / `cap invoke` through `runtime_hooks` (RT-12).
+
+    Evaluates `external_action_clause` and `OUTSIDE_REACH_VERBS` / `COMMAND_REACH_TOOLS`.
+    Under `contract_scoped`, blocks undeclared or unauthorized external calls, writes a
+    hash-chained `events` row (`contract_denied`), and deduplicates into `board_gate_requests`.
+    """
+    import time
+
+    redacted = _redact_args(extra_args)
+    clause = str(declared_clause or "").strip()
+    cmd_hint = " ".join([target_name, action, *redacted])
+    action_kind = classify_action_kind(
+        command=cmd_hint,
+        title=f"{event_kind}:{target_name}:{action}",
+        external_action_clause=clause or None,
+    )
+    is_external = action_kind == "process.execute_external" or (bool(clause) and clause.lower() != "internal")
+    actor_str = str(getattr(kernel, "actor", "") or "anonymous")
+    alt = actor_altitude_for(kernel, actor=actor_str, dept_id=dept_slug)
+    scope = dept_slug or str(getattr(kernel, "shard_id", None) or "holding")
+
+    def _log_event(note: str) -> None:
+        if getattr(kernel, "readonly", False):
+            return
+        wconn = getattr(kernel, "wconn", None)
+        work = getattr(kernel, "work", None)
+        if wconn is None or work is None:
+            return
+        try:
+            with write_txn(wconn):
+                work._event(
+                    event_kind,
+                    f"{target_name}:{action}",
+                    None,
+                    None,
+                    note[:500],
+                    actor=actor_str,
+                )
+        except Exception:
+            pass
+
+    if is_external and autonomy.is_contract_scoped(getattr(kernel, "config", None), dept_slug):
+        gate = check_contract_scoped(
+            kernel,
+            dept_slug=dept_slug,
+            action_kind="process.execute_external",
+            actor_altitude=alt,
+            process_id=f"{event_kind}:{target_name}:{action}",
+            repo_root=repo_root,
+            entry_rel_path=entry_rel_path,
+            clause_id=(clause if clause and clause.lower() != "internal" else None),
+            target_id=f"{target_name}:{action}",
+            summary=f"{event_kind} {target_name} {action} blocked under contract_scoped",
+            requested_by=actor_str,
+        )
+        if gate is None:
+            # Fail-closed when contract_scoped is active but governance hook is missing.
+            reason = "governance.authorize hook is unavailable under contract_scoped"
+            _log_event(f"{event_kind} contract_denied args={redacted} code=HOOK_UNAVAILABLE reason={reason}")
+            return {
+                "ok": False,
+                "blocked": True,
+                "code": "HOOK_UNAVAILABLE",
+                "reason": reason,
+                "rc": 4,
+                "stderr": reason,
+                "stdout": "",
+                "target": target_name,
+                "action": action,
+            }
+        if not gate.get("allowed"):
+            code = str(gate.get("code") or "CONTRACT_DENIED")
+            reason = str(gate.get("reason") or "external action denied by contract")
+            _log_event(
+                f"{event_kind} contract_denied args={redacted} code={code} "
+                f"scope={scope} reason={reason}"
+            )
+            return {
+                "ok": False,
+                "blocked": True,
+                "code": code,
+                "reason": reason,
+                "gate_request": gate.get("gate_request"),
+                "rc": 4,
+                "stderr": f"contract_denied ({code}): {reason}",
+                "stdout": "",
+                "target": target_name,
+                "action": action,
+            }
+
+    t0 = time.monotonic()
+    res = execute_fn()
+    dur_ms = int((time.monotonic() - t0) * 1000)
+    rc = int(res.get("rc", 0 if res.get("ok") else 1) or 0)
+    _log_event(
+        f"{event_kind} ok={bool(res.get('ok'))} rc={rc} dur_ms={dur_ms} "
+        f"args={redacted} action_kind={action_kind}"
+    )
+    if isinstance(res, dict):
+        res.setdefault("duration_ms", dur_ms)
+        res.setdefault("action_kind", action_kind)
+    return res

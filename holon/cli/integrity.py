@@ -871,7 +871,26 @@ def cmd_cap_inspect(args, k):
          arg("--arg", dest="call_args", action="append", default=[], help="argument passed through (repeatable)"))
 def cmd_cap_invoke(args, k):
     from holon.capabilities import cap_dirs
-    r = cap_dirs.invoke_capability(k.home, args.name, args.entrypoint, list(args.call_args or []))
+    from holon.core import runtime_hooks
+    from holon.execution import plane_bridge
+
+    if not runtime_hooks.plane_hooks_installed():
+        from holon.planes.runtime_wiring import install_plane_hooks
+        install_plane_hooks()
+    detail = cap_dirs.inspect_capability(k.home, args.name)
+    meta = detail.get("meta") if isinstance(detail.get("meta"), dict) else {}
+    declared_clause = meta.get("external_action_clause")
+    r = plane_bridge.gate_tool_invocation(
+        k,
+        event_kind="cap_invoke",
+        target_name=args.name,
+        action=args.entrypoint,
+        extra_args=list(args.call_args or []),
+        declared_clause=declared_clause,
+        repo_root=Path(detail["path"]),
+        entry_rel_path=args.entrypoint,
+        execute_fn=lambda: cap_dirs.invoke_capability(k.home, args.name, args.entrypoint, list(args.call_args or [])),
+    )
     text = (r.get("stdout") or "").rstrip() or (r.get("stderr") or "").rstrip() or f"rc={r.get('rc')}"
     _out(args, r, text)
     return 0 if r.get("ok") else (r.get("rc") or 1)
@@ -931,7 +950,7 @@ def cmd_bylaws_promote(args, k):
     p = units.promote(k, args.slug, args.principal.actor)
     _out(args, {"unit": str(p)}, f"promoted {args.slug} -> {p}\n  `holon bylaws sync` to load it")
 
-@command("capability list", "any", "search the capability registry: every route this organization "
+@command("capability list", "any", "[bylaws unit_services alias; prefer `holon cap` for $HOLON_HOME/capabilities/] search the capability registry: every route this organization "
          "owns, by kind, function, utility, owner, unit or free text. The dimension an agentic "
          "loop sorts on (holon capability list --function publish --utility core)",
          arg("--kind"), arg("--function"), arg("--utility"), arg("--unit"), arg("--owner"),
@@ -970,7 +989,7 @@ def cmd_capability_list(args, k):
               f"(kind/function/utility), so no filter on those fields reaches them: "
               f"the sortable set is {total - unfilled}, not {total}.")
 
-@command("capability show", "any", "one capability in full: its route, its contract, its taxonomy, "
+@command("capability show", "any", "[bylaws unit_services alias; prefer `holon cap` for $HOLON_HOME/capabilities/] one capability in full: its route, its contract, its taxonomy, "
          "and the note that says which to prefer", arg("id"), mutates=False, readonly=True)
 def cmd_capability_show(args, k):
     from holon.bylaws import units
@@ -1076,7 +1095,7 @@ def cmd_cap_integrity(args, k):
     # could not see this command at all -- it reads `SystemExit` as "argparse refused the argv".
     return 1 if bad else 0
 
-@command("capability doctor", "any", "the capability layer's integrity check: every declared route "
+@command("capability doctor", "any", "[bylaws unit_services alias; prefer `holon cap` for $HOLON_HOME/capabilities/] the capability layer's integrity check: every declared route "
          "that resolves, every pooled unit with a closed fence, and every first-party capability "
          "that nothing declares (the same finding lint reports, as a command a fleet can run)",
          mutates=False, readonly=True)
@@ -1355,13 +1374,8 @@ def cmd_help(args, k):
         # the pointer that keeps this honest -- nothing a reader of the full manifest can ask is
         # lost, only deferred to the one flag that fetches it.
         c = _compact_manifest(m)
-        _out(args, c, "\n".join(
-            (f"{r['line']:<26} [{r['actor']:<8}] " + ", ".join(r["subs"]))
-            if "subs" in r else
-            (f"{r['line']:<26} [{r['actor']:<8}] " + (r["help"] or "")[:104])
-            for r in c["families"])
-            + "\n\n" + str(c["commands"]) + " commands in " + str(len(c["families"]))
-            + " families; one command's full schema:\n\n  " + c["schema"])
+        from holon.cli._core import _compact_text
+        _out(args, c, _compact_text(c))
         return
     _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] {c['help']}" for c in m)
                            + "\n\nexit codes:\n"

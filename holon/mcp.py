@@ -102,9 +102,10 @@ def _tool_name(path: tuple[str, ...]) -> str:
 # role's stage contract — the same derivation `agent_commands()` uses, from the law rather than a
 # hand-list, and the reason a role that needs something never silently loses it.
 FLOOR_COMMANDS = frozenset({
-    "audit", "brief", "bylaws", "cap", "capability", "claim", "dept", "emp", "graph", "janitor",
-    "memory", "msg", "objective", "operation", "org", "plan", "plugin", "run", "scope", "skill",
-    "submit", "task",
+    "admit", "audit", "board", "brief", "bylaws", "cap", "capability", "claim", "dept",
+    "doctor", "emp", "evolve", "graph", "guide", "help", "janitor", "memory", "msg",
+    "objective", "operation", "org", "permit", "plan", "plugin", "queues", "run", "scope",
+    "skill", "status", "submit", "task", "whoami",
 })
 
 # Words every body of the role needs, on top of FLOOR_COMMANDS. Head and steward govern capacity,
