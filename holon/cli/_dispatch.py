@@ -435,6 +435,12 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             ("evolve", "incidents"),
             ("evolve", "crystallize"),
             ("evolve", "kernel-gate"),
+            ("board", "list"),
+            ("board", "show"),
+            ("board", "prompt"),
+            ("janitor", "scan"),
+            ("brief",),
+            ("harness", "status"),
         } or (
             cmd.path == ("graph", "check-adr") and not getattr(args, "fix", False)
         ) or (

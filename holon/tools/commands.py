@@ -74,13 +74,13 @@ FAMILY_ORDER = [
     # what happened while nobody was watching. Same question, same reader. `ux` is the same
     # question at the surface layer: the projections and the audited command router every operator
     # front-end (web, telegram, briefing) reads and acts through.
-    ("the Chair's surface", "digest", "chair-check", "window", "ux"),
+    ("the Chair's surface", "digest", "chair-check", "window", "ux", "board", "brief"),
     ("communication", "msg"),
     # `observe`/`trace` are the phase-2 debugging surface: the live dashboard and the causal
     # debugger, reads over the same signals the checks above watch.
     ("intactness", "lint", "doctor", "watchdog", "supervisor", "gc", "backup", "restore", "keys",
-     "guards", "incident", "observe", "trace", "evolve"),
-    ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter", "permit"),
+     "guards", "incident", "observe", "trace", "evolve", "janitor"),
+    ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter", "permit", "harness"),
     ("the harness contract", "contract", "classify", "route"),
     # `queues` sits with `status`/`metrics` because it is the same question at a different
     # resolution: status says whether the instance is alive, queues says how deep the five

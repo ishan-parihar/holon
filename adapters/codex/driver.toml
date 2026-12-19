@@ -1,0 +1,15 @@
+# Holon driver descriptor for Codex CLI.
+# Thin instruction shim: reads `AGENTS.md` (which points to `holon brief --auto-detect-cwd .`).
+name = "codex"
+binary = "codex"
+command = "codex exec {briefing}"
+cwd = "{workdir}"
+timeout_s = 3600
+result = "stdout-json"
+read_only = "--sandbox read-only"
+act_args = "--sandbox workspace-write"
+read_only_enforced = true
+memory_isolated = true
+dormant = false
+instruction_file = "AGENTS.md"
+version_args = ["--version"]

@@ -377,6 +377,29 @@ from .evolve import (
     cmd_evolve_status,
 )
 
+from .board import (
+    cmd_board_decide,
+    cmd_board_list,
+    cmd_board_pack,
+    cmd_board_prompt,
+    cmd_board_show,
+)
+
+from .janitor import (
+    cmd_janitor_apply,
+    cmd_janitor_rollback,
+    cmd_janitor_scan,
+)
+
+from .brief import (
+    cmd_brief,
+)
+
+from .harness import (
+    cmd_harness_install_shims,
+    cmd_harness_status,
+)
+
 from .supervisor import (
     cmd_supervisor,
     cmd_supervisor_install,
@@ -481,5 +504,9 @@ _MODULES = (
     "holon.cli.graph",
     "holon.cli.permit",
     "holon.cli.evolve",
+    "holon.cli.board",
+    "holon.cli.janitor",
+    "holon.cli.brief",
+    "holon.cli.harness",
     "holon.cli._dispatch",
 )

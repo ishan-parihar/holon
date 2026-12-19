@@ -308,6 +308,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon ux inbox` | any | the unified decision & attention queue: pending approvals, needs_input questions, unacked chair messages (dm/proposal/question/request), cause-grouped open incidents, stagnation findings and merge audits — every item carries its resolve_verb and id |
 | `holon ux pulse` `--fresh-doctor` | any | the reconciled operator pulse: the needs-you breakdown (approvals, questions, unacked chair messages, criticals), daemon/tick/notify health, and a TTL-cached doctor summary ([ux] doctor_cache_ttl_s) |
 | `holon ux trace` `--since` `--until` `--db` `--limit` <id> | any | the causal story of one unit of work — a thin delegate over `holon trace` so every surface resolves ids identically |
+| `holon board decide` `--format` <pack_id> <item_id> <decision> <note> | chair | record a Chair/Board decision on a pack decision item (approve, defer, reject, or amend) |
+| `holon board list` `--format` | any | list generated Boardroom Packs (newest first, read-only) |
+| `holon board pack` `--pack-id` `--budget` `--format` | any | compile an immutable Boardroom Pack snapshot under holding/board/packs/<BP-YYYY-WNN>/ |
+| `holon board prompt` `--minutes-tail` <pack_id> | any | render the cold-start Boardroom session prompt for one pack (read-only) |
+| `holon board show` `--format` <pack_id> | any | show one immutable Boardroom Pack (read-only) |
+| `holon brief` `--auto-detect-cwd` `--altitude` `--scope` `--budget` `--task-hint` `--format` | any | compile a budgeted cold-start context brief for board, ceo, hod, or emp (read-only) |
 
 ## communication
 
@@ -357,6 +363,9 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon evolve incidents` `--status` `--repo` `--format` | any | list fingerprinted immune_incidents and cross-venture clusters (read-only) |
 | `holon evolve kernel-gate` `--format` <action> | any | show CEO Constitutional Kernel Mutation Gate history (read-only) |
 | `holon evolve status` `--format` | any | show Phase 5 immune, evolution ledger, crystallization & kernel-gate summary (read-only) |
+| `holon janitor apply` `--repo` `--max-blob-mb` `--batch-id` `--apply` `--format` | chair | quarantine movable janitor findings reversibly (dry-run unless --apply is passed) |
+| `holon janitor rollback` `--format` <batch_id> | chair | restore every file quarantined under a janitor batch ID with SHA-256 verification |
+| `holon janitor scan` `--repo` `--max-blob-mb` `--format` | any | scan holding, ventures, services, and plugins for layout drift (strictly read-only) |
 
 ## isolation: the trust boundary
 
@@ -375,6 +384,8 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon permit sign` `--venture` `--clause` `--entry` `--key-file` `--allow-spend` `--expires-at` | chair | compute live entry SHA-256 and HMAC-sign an external-action clause (Chair only) |
 | `holon permit status` `--venture` `--all` `--format` | any | show external-action contract and clause status across workspace repos (read-only) |
 | `holon permit verify` `--venture` `--process` `--channel` `--clause` `--entry` `--spend` `--guards-json` `--key-file` `--consume` `--enqueue` | any | verify an external action against its signed repo contract (fail-closed dry-run by default) |
+| `holon harness install-shims` `--target` `--all` `--altitude` `--scope` `--dry-run` `--format` | chair | idempotently install marker-wrapped AGENTS.md and delegating adapter instruction shims |
+| `holon harness status` `--format` | any | probe configured adapters dynamically from adapters/*/driver.toml (read-only) |
 
 ## the harness contract
 

@@ -12,6 +12,7 @@ Contains:
 from __future__ import annotations
 
 from holon.planes.evolution.briefs import compile_evolution_brief
+from holon.planes.evolution.cycle import run_control_plane_cycle
 from holon.planes.evolution.constitutional_gate import (
     DEFAULT_SLO_TOLERANCES,
     MUTATION_STATUSES,
@@ -100,5 +101,6 @@ __all__ = [
     "register_scope",
     "rollback_trial",
     "run_constitutional_checks",
+    "run_control_plane_cycle",
     "verify_equivalence",
 ]

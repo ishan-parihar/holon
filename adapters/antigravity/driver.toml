@@ -1,0 +1,16 @@
+# Holon driver descriptor for Antigravity (dormant drop-in).
+# Marked `dormant = true` so `holon harness status` probes gracefully without failing
+# on hosts where the binary is not installed.
+name = "antigravity"
+binary = "agy"
+command = "agy run {briefing}"
+cwd = "{workdir}"
+timeout_s = 3600
+result = "stdout-json"
+read_only = ""
+act_args = ""
+read_only_enforced = false
+memory_isolated = true
+dormant = true
+instruction_file = "AGENTS.md"
+version_args = ["--version"]
