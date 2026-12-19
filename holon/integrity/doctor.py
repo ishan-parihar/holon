@@ -1069,8 +1069,12 @@ def _redundancy_sweep(k, add) -> None:
     skipped, for the same reason.
     """
     try:
-        from holon.planes.registry import consolidate as _consolidate
-        red = _consolidate(k)
+        from holon.capabilities import plugins as _plugins
+        from holon.core import runtime_hooks as _rh
+        if _rh.get("registry.consolidate") is None:
+            import importlib
+            importlib.import_module("holon.planes.registry")
+        red = _plugins.consolidate(k)
     except Exception as e:  # noqa: BLE001 — a sensor that cannot read reports, never disappears
         red = {"rows": {}, "unmeasured": [{"source": "plugins.consolidate",
                                            "reason": f"{type(e).__name__}: {e}"}]}
@@ -1088,6 +1092,15 @@ def _redundancy_sweep(k, add) -> None:
             f"{len(found)} {layer} duplicat{'y' if len(found) == 1 else 'ies'} candidate(s): "
             f"{names}{' …' if len(found) > 4 else ''} — each is a candidate, not a verdict; "
             "`holon plugin consolidate` shows the full groups")
+
+
+def _channel_uptime_h(beat: dict, *, now: float | None = None) -> float:
+    """Return channel-surface uptime in hours from a generic heartbeat dict (`started` epoch)."""
+    started = float(beat.get("started") or 0)
+    if not started:
+        return 0.0
+    ref = time.time() if now is None else now
+    return max(0.0, (ref - started) / 3600.0)
 
 
 def _channel_surfaces(k, add) -> None:

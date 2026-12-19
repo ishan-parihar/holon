@@ -79,6 +79,11 @@ class Driver:
     tokens_cumulative: bool = False      # `usage`/tokens are SESSION-cumulative, not per-run:
                                         # efficiency comparisons must not sum them as run cost
     memory_isolated: bool = True        # false when the harness shares one cross-run memory store
+    instruction_file: str = ""          # optional harness instruction filename (e.g. AGENTS.md)
+    binary: str = ""                    # optional executable name hint for harness probe
+    dormant: bool = False               # true when adapter is shipped but not active on host
+    boardroom_capable: bool = False     # true when harness supports executive boardroom sessions
+    version_args: list[str] = field(default_factory=list)  # optional CLI args to query version
     stages: list[str] = field(default_factory=lambda: list(vocab.STAGES))
     reads: list[str] = field(default_factory=list)   # trees the harness must read (its bundle, its configs)
     env: dict[str, str] = field(default_factory=dict)
@@ -89,7 +94,8 @@ class Driver:
         data = tomllib.loads(text)
         unknown = set(data) - {"name", "command", "cwd", "timeout_s", "result", "read_only", "act_args",
                                "read_only_enforced", "stages", "duties", "env", "scope_fingerprint", "usage_line",
-                               "build_cmd", "reads", "journal_ledger", "tokens_cumulative", "memory_isolated"}
+                               "build_cmd", "reads", "journal_ledger", "tokens_cumulative", "memory_isolated",
+                               "instruction_file", "binary", "dormant", "boardroom_capable", "version_args"}
         if "duties" in data:  # pre-graph drivers named four duties; observe-capable ones serve every observe stage
             stages = {LEGACY_STAGE.get(d, d) for d in data.pop("duties")}
             data["stages"] = sorted(stages | ({"research", "shape", "retro"} if "plan" in stages else set()))

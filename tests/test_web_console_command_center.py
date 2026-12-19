@@ -61,7 +61,8 @@ class EmitterContract(unittest.TestCase):
 
 class PageRegistry(unittest.TestCase):
     EXPECTED = {"inbox", "overview", "approvals", "work", "org", "runs", "departments", "evolution", "knowledge", "ops",
-                "messages", "console", "settings", "trace"}
+                "messages", "console", "settings", "trace",
+                "board", "objectives", "permits", "leverage", "topology"}
 
     def test_every_page_is_registered_and_buildable(self):
         self.assertEqual(self.EXPECTED, set(holon_web.PAGES))

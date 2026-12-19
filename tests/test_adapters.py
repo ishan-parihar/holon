@@ -28,7 +28,8 @@ class Shipped(KernelCase):
     def test_every_adapter_driver_loads_and_reaches_the_brief(self):
         found = sorted(ADAPTERS.glob("*/driver.toml"))
         self.assertEqual({p.parent.name for p in found},
-                         {"zeroclaw", "hermes", "claude-code", "jcode", "operant", "deepseek-harness"})
+                         {"zeroclaw", "hermes", "claude-code", "jcode", "operant", "deepseek-harness",
+                          "antigravity", "codex", "devin"})
         for p in found:
             d = Driver.from_toml(p.read_text(), str(p))
             self.assertEqual(d.stages, list(vocab.STAGES), p)
@@ -457,6 +458,12 @@ class Operant(KernelCase):
                 # per run (drivers.driver_env); per-run body memory, one bank per run
                 self.assertEqual(v, "{run_memory}", "per-run body memory is a run-time placeholder")
                 continue
+            if k == "OPERANT_SESSION_ID":
+                # Phase 1: scoped per run at spawn time via drivers.driver_env (operant still
+                # shares memory_wire.sqlite and honestly declares memory_isolated = false).
+                self.assertEqual(v, "{run_id}", "session identity is a run-time placeholder")
+                self.assertFalse(d.memory_isolated, "operant must honestly declare memory_isolated = false")
+                continue
             self.assertNotIn("{", v, f"{k} still carries a template")
             self.assertNotIn("}", v, f"{k} still carries a template")
         self.assertEqual(d.env["HERMES_HOME"], str(self.home.root / "adapters" / "operant" / "home"),
@@ -666,6 +673,9 @@ class EveryAdapterTreeIsAnchored(KernelCase):
         self.assertTrue((root / "adapters" / "jcode").is_dir(), "adapters/jcode is gone")
         self.assertTrue((root / "adapters" / "systemd").is_dir(), "adapters/systemd is gone")
         self.assertTrue((root / "adapters" / "zeroclaw").is_dir(), "adapters/zeroclaw is gone")
+        self.assertTrue((root / "adapters" / "antigravity").is_dir(), "adapters/antigravity is gone")
+        self.assertTrue((root / "adapters" / "codex").is_dir(), "adapters/codex is gone")
+        self.assertTrue((root / "adapters" / "devin").is_dir(), "adapters/devin is gone")
 
     def test_each_tree_carries_a_readme(self):
         """The companion property: a named tree with no README is a tree a new adapter author
