@@ -26,16 +26,14 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 # The vendored CLI and the distribution's own scripts/genome are the SAME build: a KB's verbs and the
 # repo's own lint must agree, or a KB can pass `holon kb run ... lint` and fail `scripts/genome lint`.
 # The pin is the guard for that (a test asserts the two files are byte-identical).
-# genome 2026.12.06-2 (vendored in-tree): upstream absorbed the F1 rules — W00A/W00B
-# suppression audit, its helpers, and the W006 date strip now ship in the release itself
-# ("ported 2026-12-05 from holon's F1 patch"), so scripts/genome_apply_f1.py reports
-# nothing to do. New in this build: derived graph
-# entities/edges in .genome/index.db, `ask --index` 1-hop neighbours, [federation] parent
-# scope, doctor index-freshness. This copy carries ONE local patch the release does not:
-# E512, the cross-field stage-goal lint grafted by 51e38d1 (re-applied verbatim at
-# 8ea77bd — a plain re-vendor drops it, as F1's rules once were).
+# genome 2026.12.19-1 (vendored byte-identical from upstream project-genome):
+# adds PRAGMA synchronous=FULL on index.db, declarative [[kinds.<k>.rules]] cross-field
+# validation (E512 moved out of Python fork into goal-pipeline TOML), opt-in namespaced
+# cross-repo entity refs (<ns>:<ID> via [relations] external_ns), and read-only
+# project_genome.federation API. F1 rules (W00A/W00B, W006 date strip) are upstream.
+# Zero local patches remain in holon/vendor/genome.py.
 # guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
-GENOME_SHA256 = "c10c6dec55892de024feca01b7ef0895a8d40bb8d23b20f9afd7f9f1130c9385"
+GENOME_SHA256 = "c1022ec2d8ed64932ce3967036e36c9f5e68860928ffbef8abb95c78f34c2db6"
 READ_VERBS = ("find", "view", "ask", "wake", "show", "lint")
 WRITE_VERBS = ("new", "move", "set", "link")
 JSON_VERBS = ("find", "ask", "show", "new")  # the verbs with a --json form
@@ -391,7 +389,6 @@ def wake_for_dept(home: Home, dept: str, cap: int = WAKE_CAP) -> str:
             parts.append(f"### kb/{slug}\n{text[:cap]}")
     return "\n\n".join(parts)
 
-
 def wake_for_org(home: Home, cap: int = WAKE_CAP) -> str:
     """`genome wake` of each organization-scope KB, cut to `cap` chars.
 
@@ -406,3 +403,96 @@ def wake_for_org(home: Home, cap: int = WAKE_CAP) -> str:
             text = _run(_root(home) / slug, "wake").stdout.strip()
             parts.append(f"### kb/{slug}\n{text[:cap]}")
     return "\n\n".join(parts)
+
+
+def open_index_ro(repo_root: str | Path):
+    """Open `<repo_root>/.genome/index.db` strictly read-only (stdlib URI `mode=ro`)."""
+    import sqlite3
+    import urllib.parse
+
+    db_path = Path(repo_root) / ".genome" / "index.db"
+    if not db_path.is_file():
+        raise FileNotFoundError(f"genome index not found: {db_path}")
+    encoded = urllib.parse.quote(str(db_path.resolve()), safe="/")
+    conn = sqlite3.connect(f"file:{encoded}?mode=ro", uri=True, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
+
+
+def federate_workspace_graphs(repo_map: dict[str, str | Path]) -> dict:
+    """In-process read-only federation across multiple workspace genome repos.
+
+    Never writes into any repository's `.genome/index.db`. Mirrors the contract of
+    upstream `project_genome.federation.federate_graph` using stdlib only (Law 1).
+    """
+    known_ns = set(repo_map.keys())
+    entities: dict[str, dict] = {}
+    local_ids_by_ns: dict[str, set[str]] = {}
+    raw_edges: list[tuple[str, str, str, str, str]] = []
+    missing_indexes: list[str] = []
+
+    for ns in sorted(known_ns):
+        root = Path(repo_map[ns])
+        local_ids: set[str] = set()
+        try:
+            conn = open_index_ro(root)
+        except FileNotFoundError:
+            missing_indexes.append(ns)
+            local_ids_by_ns[ns] = local_ids
+            continue
+        try:
+            for row in conn.execute("SELECT id, kind, state, title, path FROM ent"):
+                eid = row["id"]
+                qid = f"{ns}:{eid}"
+                local_ids.add(eid)
+                entities[qid] = {
+                    "id": eid,
+                    "qid": qid,
+                    "ns": ns,
+                    "kind": row["kind"],
+                    "state": row["state"],
+                    "title": row["title"],
+                    "path": row["path"],
+                }
+            for row in conn.execute("SELECT src, rel, dst, path FROM edges"):
+                raw_edges.append((ns, row["src"], row["rel"], row["dst"], row["path"]))
+        finally:
+            conn.close()
+        local_ids_by_ns[ns] = local_ids
+
+    edges: list[dict] = []
+    cross_repo_edges: list[dict] = []
+    dangling_refs: list[dict] = []
+    reverse_deps: dict[str, list[dict]] = {}
+    connected: set[str] = set()
+
+    for ns, src, rel, dst, path in raw_edges:
+        qsrc = src if (":" in src and src.rpartition(":")[0] in known_ns) else f"{ns}:{src}"
+        if ":" in dst:
+            prefix, _, _ = dst.rpartition(":")
+            qdst = dst
+            is_cross = prefix != ns
+        else:
+            qdst = f"{ns}:{dst}"
+            is_cross = False
+        rec = {"src": qsrc, "rel": rel, "dst": qdst, "ns": ns, "path": path, "cross_repo": is_cross}
+        edges.append(rec)
+        connected.add(qsrc)
+        connected.add(qdst)
+        if is_cross:
+            cross_repo_edges.append(rec)
+        if qdst not in entities:
+            dangling_refs.append(rec)
+        reverse_deps.setdefault(qdst, []).append({"rel": rel, "src": qsrc, "ns": ns})
+
+    return {
+        "repos": sorted(known_ns),
+        "missing_indexes": missing_indexes,
+        "entities": entities,
+        "edges": edges,
+        "cross_repo_edges": cross_repo_edges,
+        "dangling_refs": dangling_refs,
+        "reverse_deps": reverse_deps,
+        "orphans": sorted(qid for qid in entities if qid not in connected),
+    }

@@ -119,6 +119,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon topic list` | any | every topic bound to an employee, newest first (what the adapter reads) |
 | `holon topic unbind` <chat_id> <topic_id> | chair | remove a topic binding; the topic stops resolving to that employee |
 | `holon venture import` `--dept` `--apply` <path> | chair | read a venture's four artifacts (_org.yaml, cron-jobs/, smoke.yaml, scripts/) and make them a department. A dry run unless --apply; every operation lands unapproved, because an import is not an approval |
+| `holon workspace backup` `--apply` `--keep` `--min-free-pct` `--force` | chair | checkpoint sharded SQLite DBs under var/db/ into var/backups/<stamp>/ |
+| `holon workspace init` `--name` `--no-git` | chair | initialize the multi-repo Hybrid Holding-Company skeleton under $HOLON_HOME |
+| `holon workspace new-service` `--no-git` <slug> | chair | scaffold a new shared service repo under $HOLON_HOME/services/<slug>/ |
+| `holon workspace new-venture` `--subscribe` `--no-git` <slug> | chair | scaffold a new isolated venture repo under $HOLON_HOME/ventures/<slug>/ |
+| `holon workspace status` | any | show workspace layout mode, repos, and sharded SQLite DBs (read-only) |
+| `holon workspace sync` `--apply` `--push` `--max-blob-mb` `--message` `--force` | chair | inspect or commit clean changes across all multi-repo workspace repos |
 | `holon bylaws draft` `--charter` `--service` `--command` `--accepts` `--returns` `--note` `--args` `--health` `--pool-of` `--owner` <slug> | employee | propose a unit manifest from a capability your department keeps running ad hoc (A10): it lands in bylaws/drafts/ and changes nothing until the Chair promotes it |
 | `holon bylaws emit` | chair | derive bylaws/registry.md from the synced units (U3): the unit tree, the services each offers, and the consumption graph |
 | `holon bylaws promote` <slug> | chair | move a draft unit into bylaws/units/ after validation (A10): the ruling that makes a proposed capability part of the organization |

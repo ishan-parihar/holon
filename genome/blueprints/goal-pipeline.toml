@@ -176,6 +176,12 @@ compounds = { to = "axis", min = 1, inverse = "compounded-by", taint = ["superse
 moves = { to = "vector", min = 1, inverse = "moved-by" }
 drives = { to = "drive", max = 2, required_in = ["committed"], inverse = "enacted-by" }
 
+[[kinds.initiative.rules]]
+code = "E512"
+if_present = ["next_rung"]
+then_non_empty = ["axis"]
+message = "{id}.axis is empty while next_rung is set: a rung must name the axis it raises, or it is a claim on any axis at all"
+
 # `drive` — a COORDINATE ON WORK, not a level in the chain. The canonical model is explicit that
 # "the diagnostic unit is the cell, not the axis": (quadrant x drive x line) at a stage. A drive is
 # therefore a coordinate every node carries, not a rung the pipeline passes through.

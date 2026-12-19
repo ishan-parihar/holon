@@ -161,7 +161,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.06-2"
+VERSION = "2026.12.19-1"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
@@ -233,7 +233,8 @@ SEED_SECTIONS = {
 CONFIG_KEYS = {
     "genome": {"modules", "schema_version"},
     "card": {"intent", "architecture", "operate", "decisions", "status", "offer", "purpose", "privacy", "components", "status_into"},
-    "federation": {"repos", "cache", "status_into", "exclude", "parent"},
+    "federation": {"repos", "cache", "status_into", "exclude", "parent", "allow_external_refs"},
+    "relations": {"external_ns", "external"},
     "index": {"embed"},
     "drift": {"mode", "paths", "warn_until"},
     "core": {"append_window", "archive_form", "ask_days", "ask_globs", "ask_index", "budgets", "checklist",
@@ -9063,9 +9064,108 @@ STRUCTURAL_KEYS = {"id", "kind", "state", "title"}  # front-matter keys every en
 STORES = ("dir", "jsonl")
 MUTABILITY = ("current", "amendable", "append-only", "immutable")
 KIND_KEYS = {"path", "id", "store", "mutability", "fields", "states", "initial", "transitions", "evidence_on", "evidence_ref",
-             "human_only", "quarantine", "retired_states", "relations", "description", "key_fields"}
-REL_KEYS = {"to", "inverse", "max", "min", "required_in", "taint", "graph", "symmetric", "default"}
+             "human_only", "quarantine", "retired_states", "relations", "description", "key_fields", "rules"}
+REL_KEYS = {"to", "inverse", "max", "min", "required_in", "taint", "graph", "symmetric", "default", "external_ns", "external"}
+RULE_KEYS = {"code", "message", "severity", "if_present", "if_empty", "if_state_in", "if_eq",
+             "then_present", "then_non_empty", "then_enum"}
+EXT_NS_RE = re.compile(r"^[a-z][a-z0-9_-]*(?::[a-z][a-z0-9_-]*)*$")
+EXT_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d{1,6}$")
 WHERE_RE = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s*(<=|>=|!=|=|<|>|~)\s*(.*?)\s*$")
+
+
+def _as_list(val) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, str):
+        return [val] if val else []
+    if isinstance(val, list):
+        return [str(x) for x in val]
+    return [str(val)]
+
+
+def parse_external_ref(ref: str) -> tuple[str, str] | None:
+    """Parse `<repo_ns>:<ID>` (including multi-segment `service:foo:ID`) or return None."""
+    if not isinstance(ref, str) or ":" not in ref:
+        return None
+    ns, _, eid = ref.rpartition(":")
+    if not EXT_NS_RE.fullmatch(ns) or not EXT_ID_RE.fullmatch(eid):
+        return None
+    return ns, eid
+
+
+def _external_namespaces(cfg: Cfg, rs: dict | None = None) -> set[str]:
+    """Opt-in external namespaces allowed for relation targets."""
+    ns: set[str] = set(_as_list(cfg.get("relations", "external_ns", [])))
+    ext_map = cfg.get("relations", "external", {})
+    if isinstance(ext_map, dict):
+        ns.update(str(k) for k in ext_map.keys())
+    elif ext_map is True:
+        ns.add("*")
+    if cfg.get("federation", "allow_external_refs") is True:
+        ns.add("*")
+    if rs:
+        ns.update(_as_list(rs.get("external_ns")))
+        if rs.get("external") is True:
+            ns.add("*")
+    return ns
+
+
+def is_allowed_external_ref(cfg: Cfg, rs: dict | None, target: str) -> bool:
+    """True only when `target` matches `<ns>:<ID>` AND opt-in external namespaces allow it."""
+    parsed = parse_external_ref(target)
+    if not parsed:
+        return False
+    allowed_ns = _external_namespaces(cfg, rs)
+    if not allowed_ns:
+        return False
+    return "*" in allowed_ns or parsed[0] in allowed_ns
+
+
+def _rule_problems(k: dict, e: dict, where: str) -> list[str]:
+    """Evaluate declarative `[[kinds.<k>.rules]]` cross-field checks for one entity."""
+    out: list[str] = []
+    fields = e["fields"]
+    for rule in k.get("rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        code = str(rule.get("code", "E512")).strip() or "E512"
+        sev = str(rule.get("severity", "error")).lower()
+        if sev == "warning" and not code.startswith(("W", "E")):
+            code = "W" + code
+        elif sev == "error" and not code.startswith(("E", "W")):
+            code = "E" + code
+
+        if_state_in = _as_list(rule.get("if_state_in"))
+        if if_state_in and e["state"] not in if_state_in:
+            continue
+        if_present = _as_list(rule.get("if_present"))
+        if any(fields.get(f) in (None, "") for f in if_present):
+            continue
+        if_empty = _as_list(rule.get("if_empty"))
+        if any(fields.get(f) not in (None, "") for f in if_empty):
+            continue
+        if_eq = rule.get("if_eq") or {}
+        if isinstance(if_eq, dict) and any(str(fields.get(f, "")) != str(v) for f, v in if_eq.items()):
+            continue
+
+        msg_tpl = str(rule.get("message", "")).strip()
+        for f in _as_list(rule.get("then_present")):
+            if f not in fields:
+                msg = msg_tpl or f"{e['id']}.{f} must be present"
+                out.append(f"{code} {where} {msg.format(id=e['id'], field=f, value=fields.get(f, ''))}")
+        for f in _as_list(rule.get("then_non_empty")):
+            if not str(fields.get(f, "") if fields.get(f) is not None else "").strip():
+                msg = msg_tpl or f"{e['id']}.{f} must not be empty"
+                out.append(f"{code} {where} {msg.format(id=e['id'], field=f, value=fields.get(f, ''))}")
+        then_enum = rule.get("then_enum") or {}
+        if isinstance(then_enum, dict):
+            for f, allowed in then_enum.items():
+                allowed_s = [str(x) for x in (allowed if isinstance(allowed, list) else [allowed])]
+                cur = str(fields.get(f, "") if fields.get(f) is not None else "")
+                if cur not in allowed_s:
+                    msg = msg_tpl or f"{e['id']}.{f} must be one of {allowed_s} (got `{cur}`)"
+                    out.append(f"{code} {where} {msg.format(id=e['id'], field=f, value=cur)}")
+    return out
 
 
 def kind_specs(cfg: Cfg) -> dict[str, dict]:
@@ -9185,8 +9285,9 @@ def kind_problems(cfg: Cfg) -> list[str]:
             if set(rs) - REL_KEYS:
                 bad(f"relation `{r}` has unknown keys {sorted(set(rs) - REL_KEYS)} (known: {', '.join(sorted(REL_KEYS))})")
             targets = [t for t in str(rs.get("to", "")).split("|") if t]
+            has_ext_ns = bool(_external_namespaces(cfg, rs))
             for t in targets:
-                if t != "*" and t not in specs:
+                if t != "*" and t not in specs and not has_ext_ns:
                     bad(f"relation `{r}` points at unknown kind `{t}`")
             for key in ("min", "max"):
                 if key in rs and not (isinstance(rs[key], int) and rs[key] >= 0):
@@ -9199,6 +9300,37 @@ def kind_problems(cfg: Cfg) -> list[str]:
                 known = {s for t in targets for s in (specs[t]["states"] if t in specs else [])}
                 if "*" not in targets and set(rs["taint"]) - known:
                     bad(f"relation `{r}`: taint names states its targets do not have: {sorted(set(rs['taint']) - known)}")
+            if "external_ns" in rs:
+                if not isinstance(rs["external_ns"], list) or not all(isinstance(x, str) for x in rs["external_ns"]):
+                    bad(f"relation `{r}`: `external_ns` must be a list of namespace strings")
+            if "external" in rs and not isinstance(rs["external"], bool):
+                bad(f"relation `{r}`: `external` must be a boolean")
+        for idx, rule in enumerate(k.get("rules") or [], 1):
+            if not isinstance(rule, dict):
+                bad(f"rules[{idx}] must be a table")
+                continue
+            extra_rk = set(rule) - RULE_KEYS
+            if extra_rk:
+                bad(f"rules[{idx}] has unknown keys {sorted(extra_rk)} (known: {', '.join(sorted(RULE_KEYS))})")
+            if not isinstance(rule.get("code"), str) or not rule["code"].strip():
+                bad(f"rules[{idx}] requires a non-empty `code` string")
+            sev = rule.get("severity", "error")
+            if sev not in ("error", "warning"):
+                bad(f"rules[{idx}]: severity must be 'error' or 'warning', got `{sev}`")
+            for fkey in ("if_present", "if_empty", "then_present", "then_non_empty"):
+                for fn in _as_list(rule.get(fkey)):
+                    if fn not in k["fields"]:
+                        bad(f"rules[{idx}].{fkey} names unknown field `{fn}`")
+            for fkey in ("if_eq", "then_enum"):
+                if fkey in rule:
+                    if not isinstance(rule[fkey], dict):
+                        bad(f"rules[{idx}].{fkey} must be a table mapping field -> value")
+                    else:
+                        for fn in rule[fkey]:
+                            if fn not in k["fields"]:
+                                bad(f"rules[{idx}].{fkey} names unknown field `{fn}`")
+            if "if_state_in" in rule and st and set(_as_list(rule["if_state_in"])) - st:
+                bad(f"rules[{idx}].if_state_in names unknown states: {sorted(set(_as_list(rule['if_state_in'])) - st)}")
     return out
 
 
@@ -9405,26 +9537,7 @@ def lint_kinds(cfg: Cfg) -> list[str]:
             out.append(f"E502 {where} {e['id']}.{f} is not a field of kind `{k['name']}`")
         if k["states"] and e["state"] not in k["states"]:
             out.append(f"E503 {where} {e['id']}: state `{e['state']}` is not one of {k['states']}")
-        # A CROSS-FIELD RULE, WHICH IS WHY IT IS HERE AND NOT IN THE SCHEMA. A field
-        # declaration can say "int" or "text"; it cannot say "if one of these is set the
-        # other must be", and an all-entry field pair is allowed to be empty by design. So
-        # the rule that a rung must name its axis has to be a check rather than a constraint,
-        # or it is not a rule at all -- measured 2026-11-16: `axis` and `next_rung` were added
-        # to the goal-pipeline blueprint and the schema accepted a `next_rung` with no `axis`
-        # without complaint. A view cannot carry it either: the where-clause evaluator
-        # (`matches`) forces `=` to False when the field is empty, so there is no expression
-        # for "this field is blank" -- `axis=` matches nothing and `axis!=` matches every
-        # row that HAS one. That leaves lint, which is the surface that already reports a
-        # malformed entity, and it is the one an operator reads after a write.
-        #
-        # The failure it names: a rung with no axis reads as a claim on any axis at all. It
-        # is the shortest path to a goal that cannot be wrong, because it cannot be checked
-        # against anything.
-        if "next_rung" in k["fields"] and "axis" in k["fields"]:
-            rung, axis = e["fields"].get("next_rung"), e["fields"].get("axis")
-            if rung not in (None, "") and not axis:
-                out.append(f"E512 {where} {e['id']}.axis is empty while next_rung={rung}: a rung "
-                           f"must name the axis it raises, or it is a claim on any axis at all")
+        out += _rule_problems(k, e, where)
         out += [f"{code} {where} {msg}" for code, msg in relation_problems(k, e, ents, e["state"])]
         for r, tos in e["rels"].items():
             rs = k["relations"].get(r)
@@ -9436,6 +9549,8 @@ def lint_kinds(cfg: Cfg) -> list[str]:
             allowed = [t for t in str(rs.get("to", "*")).split("|") if t]
             for t in tos:
                 if t not in ents:
+                    if is_allowed_external_ref(cfg, rs, t):
+                        continue
                     out.append(f"E505 {where} {e['id']}.{r} → {t}: no such entity")
                 elif "*" not in allowed and ents[t]["kind"] not in allowed:
                     out.append(f"E506 {where} {e['id']}.{r} → {t}: `{ents[t]['kind']}` is not one of {allowed}")
@@ -9621,6 +9736,8 @@ def draft_entity(cfg: Cfg, k: dict, ents: dict[str, dict], title: str, sets: dic
         allowed = [t for t in str(rs.get("to", "*")).split("|") if t]
         for t in tos:
             if t not in ents:
+                if is_allowed_external_ref(cfg, rs, t):
+                    continue
                 die(f"{k['name']}.{r} → {t}: no such entity")
             if "*" not in allowed and ents[t]["kind"] not in allowed:
                 die(f"{r} points at {allowed}, but {t} is `{ents[t]['kind']}`", ERR)
@@ -9785,15 +9902,15 @@ def cmd_link(args, undo: bool = False) -> None:
     if rs is None:
         die(f"`{k['name']}` has no relation `{args.rel}` (relations: {', '.join(k['relations']) or 'none'})")
     targets = list(dict.fromkeys(t for t in args.b.split(",") if t))
-    missing = [t for t in targets if t not in ents]
+    missing = [t for t in targets if t not in ents and not (undo or is_allowed_external_ref(cfg, rs, t))]
     if missing:
         die(f"no entity `{missing[0]}`")
     allowed = [t for t in str(rs.get("to", "*")).split("|") if t]
     cur, changed = list(e["rels"].get(args.rel, [])), []
     for b in targets:
-        if not undo and "*" not in allowed and ents[b]["kind"] not in allowed:
+        if not undo and b in ents and "*" not in allowed and ents[b]["kind"] not in allowed:
             die(f"{args.rel} points at {allowed}, but {b} is `{ents[b]['kind']}`", ERR)
-        if not undo and rs.get("symmetric") and args.a in ents[b]["rels"].get(args.rel, []):
+        if not undo and b in ents and rs.get("symmetric") and args.a in ents[b]["rels"].get(args.rel, []):
             print(f"{args.a} {args.rel} {b} already holds ({b} → {args.a}; `{args.rel}` is symmetric)")
         elif undo and b in cur:
             cur.remove(b)
@@ -10032,6 +10149,7 @@ def open_index(cfg: Cfg):
     # for the whole index. Measured 2026-12-02 on this repo: index.db is ~200 kB, 8 repos.
     con = sqlite3.connect(p, timeout=30.0)
     con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=FULL")
     con.execute("PRAGMA busy_timeout=30000")
     if con.execute("pragma user_version").fetchone()[0] != INDEX_VERSION:
         for t in ("docs", "sec", "ent", "ent_fts", "edges"):

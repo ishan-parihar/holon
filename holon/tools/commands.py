@@ -27,7 +27,7 @@ FAMILY_ORDER = [
     # conversation at the employee who holds it, and AD-007's whole point is that the kernel mints
     # that pointer rather than the adapter inferring it. A reader looking for "who owns this thread"
     # should not have to know whether the answer is a department or a conversation.
-    ("a system (department)", "dept", "topic", "venture", "bylaws", "scope", "smoke"),
+    ("a system (department)", "dept", "topic", "venture", "workspace", "bylaws", "scope", "smoke"),
     # `migrate` sits with the operations that change the instance on disk: it applies schema
     # migrations and snapshots first, and R7 made it the ONLY thing that may -- a database that is
     # behind refuses to open rather than upgrading itself. A reader looking for "how do I upgrade

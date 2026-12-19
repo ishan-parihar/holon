@@ -2399,13 +2399,14 @@ def genome_slope_problems(axes: list[dict], previous: dict[str, float] | None = 
     return []
 
 
-def _axis_entities() -> list[dict]:
+def _axis_entities(home: Path | None = None) -> list[dict]:
     """The goal-pipeline's axes as {id, state, fields}, read from frontmatter.
 
-    The rules above are only load-bearing if something calls them, so the pack reads the entities
-    the distribution actually holds rather than leaving the functions to the tests.
+    Prefers `$HOLON_HOME/holding/goal-pipeline/axes` when present, falling back to
+    the distribution's `goal-pipeline/axes` until live separation completes.
     """
-    root = DIST / "goal-pipeline" / "axes"
+    from holon.core.topology import resolve_goal_pipeline_dir
+    root = resolve_goal_pipeline_dir(home=home, repo_root=DIST) / "axes"
     out: list[dict] = []
     if not root.is_dir():
         return out
@@ -2444,7 +2445,7 @@ def pack_genome(k, f: Findings) -> None:
     # which is not in this checkout. Calling it with an empty dict would make it quiet forever --
     # a rule nothing can feed is the unreachable-code defect, so it stays a library the lens's
     # reading pass calls, and this comment is where that is written down.
-    axes = _axis_entities()
+    axes = _axis_entities(k.home.root)
     for ax, problem in genome_axis_problems(axes):
         f.add("error", "genome.E514", ax, problem)
     script = DIST / "scripts" / "genome"
