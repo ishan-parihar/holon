@@ -365,8 +365,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon evolve kernel-mutate` `--id` `--repo` `--patch-file` `--apply-cmd` `--test-cmd` `--promote` `--format` | chair | run CEO Constitutional Kernel Gate in isolated git worktree |
 | `holon evolve status` `--format` | any | show Phase 5 immune, evolution ledger, crystallization & kernel-gate summary (read-only) |
 | `holon janitor apply` `--repo` `--max-blob-mb` `--batch-id` `--apply` `--format` | chair | quarantine movable janitor findings reversibly (dry-run unless --apply is passed) |
+| `holon janitor categorize` `--repo` `--dir` `--max-flat-files` `--batch-id` `--apply` `--format` | employee | group oversized flat markdown dir into YYYY-MM/ or topic buckets (dry-run unless --apply) |
+| `holon janitor docs` `--repo` `--action` `--apply` `--dry-run` `--rollback` `--format` | employee | delegate typology doc operations to vendored genome 2026.12.20-1 |
+| `holon janitor register-dir` `--repo` `--path` `--purpose` `--doc-class` `--owner-role` `--altitude` `--scope` `--linked-objective` `--linked-process` `--max-flat-files` `--max-chars` `--ttl-days` `--retention` `--override-reason` `--format` | employee | register a directory in repo layout.toml with scope & anti-redundancy enforcement |
 | `holon janitor rollback` `--format` <batch_id> | chair | restore every file quarantined under a janitor batch ID with SHA-256 verification |
 | `holon janitor scan` `--repo` `--max-blob-mb` `--format` | any | scan holding, ventures, services, and plugins for layout drift (strictly read-only) |
+| `holon janitor tidy` `--repo` `--path` `--altitude` `--max-blob-mb` `--batch-id` `--apply` `--format` | employee | role-scoped reversible cleanup inside owned process or repo (dry-run unless --apply) |
 
 ## isolation: the trust boundary
 

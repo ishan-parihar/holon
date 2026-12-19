@@ -20,13 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from holon.core.topology import (
-    HEAVY_MEDIA_EXTS,
-    REPO_SUBDIRS,
-    SECRET_CONTENT_RE,
-    SECRET_FILENAME_RE,
-    TopologyPaths,
-)
+from holon.capabilities import kb as _kb
+from holon.core.secrets import is_sensitive_path, scan_text_for_secrets
+from holon.core.topology import HEAVY_MEDIA_EXTS, REPO_SUBDIRS, TopologyPaths
+from holon.planes.platform.layout_manifest import load_layout_manifest
 
 # Categories emitted by `scan_workspace`.
 CAT_STRAY_TMP_OR_BAK = "STRAY_TMP_OR_BAK"
@@ -204,8 +201,9 @@ def _safe_ns_dir(ns: str) -> str:
 
 
 def _looks_like_secret(rel_posix: str, path: Path) -> tuple[bool, str]:
-    if SECRET_FILENAME_RE.search(rel_posix):
-        return True, "secret filename pattern"
+    hit, reason = is_sensitive_path(rel_posix)
+    if hit:
+        return True, f"sensitive path ({reason})"
     try:
         st = path.stat()
         if st.st_size > _MAX_SECRET_SCAN_BYTES:
@@ -215,8 +213,9 @@ def _looks_like_secret(rel_posix: str, path: Path) -> tuple[bool, str]:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False, ""
-    if SECRET_CONTENT_RE.search(text):
-        return True, "secret content pattern"
+    kinds = scan_text_for_secrets(text)
+    if kinds:
+        return True, f"secret content pattern ({kinds[0]})"
     return False, ""
 
 
@@ -433,7 +432,12 @@ def _scan_one_repo(
                     is_dir=True,
                 ))
 
-    # 5. EMPTY_DIR (bottom-up, excluding protected & canonical empty layout dirs).
+    # 5. EMPTY_DIR (bottom-up, excluding protected & canonical/declared empty layout dirs).
+    layout_entries, _ = load_layout_manifest(repo_root)
+    empty_keep = _CANONICAL_EMPTY_KEEP | frozenset({
+        "archive", "docs/ephemeral", "docs/plans", "docs/audit", "docs/reports",
+        *(e.path for e in layout_entries),
+    })
     for dirpath, dirnames, filenames in os.walk(repo_root, topdown=False, followlinks=False):
         dp = Path(dirpath)
         if dp == repo_root:
@@ -442,7 +446,7 @@ def _scan_one_repo(
         rel_posix = rel_p.as_posix()
         if rel_p.parts[0] in (".git", "var") or _is_protected(rel_p.parts):
             continue
-        if rel_posix in _CANONICAL_EMPTY_KEEP:
+        if rel_posix in empty_keep:
             continue
         try:
             if not any(dp.iterdir()):
@@ -634,6 +638,367 @@ def rollback_janitor_batch(home: Path | str, batch_id: str) -> dict[str, Any]:
     }
 
 
+# ── Phase 10B: Layout-Aware Guards, Scoped Tidy, Categorize & Genome Doc Delegation ─────────
+
+_DATED_MD_RE = re.compile(r"^(\d{4}-\d{2})(?:-\d{2})?[-_].+\.md$", re.IGNORECASE)
+_FM_HEAD_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
+_COVERS_FM_RE = re.compile(r"(?m)^\s*covers\s*:\s*\S")
+_TOPIC_FM_RE = re.compile(r"(?m)^\s*(?:topic|doc_class)\s*:\s*['\"]?([A-Za-z0-9_-]+)")
+
+
+def _has_covers_stamp(path: Path) -> bool:
+    """True if a markdown document carries a `covers:` frontmatter stamp (`W401`-governed)."""
+    if path.suffix.lower() != ".md" or not path.is_file():
+        return False
+    try:
+        head = path.read_text(encoding="utf-8", errors="ignore")[:2048]
+    except OSError:
+        return False
+    m = _FM_HEAD_RE.match(head)
+    if not m:
+        return False
+    return bool(_COVERS_FM_RE.search(m.group(1)))
+
+
+def _contract_protected_paths(repo_root: Path) -> set[str]:
+    """Return repo-relative paths pinned by `external_actions.contract.toml` (`entry_sha256` scripts)."""
+    import tomllib
+    contract_path = repo_root / "external_actions.contract.toml"
+    if not contract_path.is_file():
+        return set()
+    try:
+        data = tomllib.loads(contract_path.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    protected: set[str] = set()
+    for clause in data.get("clauses") or []:
+        if not isinstance(clause, dict):
+            continue
+        for key in ("entry", "entry_path", "script"):
+            val = clause.get(key)
+            if isinstance(val, str) and val.strip():
+                protected.add(val.strip().replace("\\", "/").lstrip("/"))
+        for pid in clause.get("allowed_processes") or []:
+            if isinstance(pid, str) and pid.strip():
+                pdir = repo_root / "processes" / pid.strip()
+                if pdir.is_dir():
+                    for child in pdir.rglob("*"):
+                        if child.is_file():
+                            protected.add(child.relative_to(repo_root).as_posix())
+    return protected
+
+
+def _resolve_repo_for_actor(home: Path, repo: str | None) -> tuple[str, Path]:
+    tp = TopologyPaths(home)
+    repos = tp.all_repos()
+    if not repo:
+        raise ValueError("--repo is required for scoped janitor operations")
+    rf = repo.strip()
+    for ns, path in sorted(repos.items()):
+        if ns == rf or ns.endswith(f":{rf}"):
+            return ns, path
+    raise LookupError(f"unknown workspace repo: {repo!r}")
+
+
+def _check_tidy_scope(
+    repo_root: Path,
+    actor_altitude: str,
+    scope_path: str | None,
+) -> str:
+    alt = str(actor_altitude or "").strip().lower()
+    if alt not in ("emp", "hod", "ceo", "chair"):
+        raise PermissionError(f"invalid actor altitude for janitor tidy: {actor_altitude!r}")
+    norm_scope = ""
+    if scope_path:
+        raw = str(scope_path).strip().replace("\\", "/")
+        if raw.startswith("/") or ".." in raw.split("/"):
+            raise PermissionError(f"invalid scope path: {scope_path!r}")
+        while raw.startswith("./"):
+            raw = raw[2:]
+        norm_scope = raw.strip("/")
+    if alt == "emp":
+        parts = norm_scope.split("/") if norm_scope else []
+        if len(parts) < 2 or parts[0] != "processes":
+            raise PermissionError(
+                "emp may only run `janitor tidy` inside `processes/<owned_process>`"
+            )
+    # Ensure resolved scope stays strictly inside repo_root.
+    if norm_scope:
+        resolved = (repo_root / norm_scope).resolve()
+        try:
+            resolved.relative_to(repo_root.resolve())
+        except ValueError as exc:
+            raise PermissionError(f"scope escapes repository root: {scope_path!r}") from exc
+    return norm_scope
+
+
+def tidy_scoped(
+    home: Path | str,
+    *,
+    repo: str,
+    actor_altitude: str,
+    scope_path: str | None = None,
+    max_git_blob_mb: float = 5.0,
+    apply_changes: bool = False,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    """Role-scoped cleanup protecting manifests, `covers:`-stamped docs, `EA-*` entries & secrets."""
+    root = Path(home)
+    ns, repo_root = _resolve_repo_for_actor(root, repo)
+    norm_scope = _check_tidy_scope(repo_root, actor_altitude, scope_path)
+    contract_paths = _contract_protected_paths(repo_root)
+    entries, _ = load_layout_manifest(repo_root)
+    declared_dirs = {e.path for e in entries}
+
+    plan = scan_workspace(root, max_git_blob_mb=max_git_blob_mb, repo_filter=ns)
+    scoped_findings: list[JanitorFinding] = []
+    for f in plan.findings:
+        if norm_scope and not (f.rel_path == norm_scope or f.rel_path.startswith(norm_scope + "/")):
+            continue
+        fp = Path(f.abs_path)
+        if f.rel_path in contract_paths:
+            scoped_findings.append(JanitorFinding(**{
+                **f.to_dict(),
+                "auto_movable": False,
+                "reason": f"{f.reason} [protected: external_actions.contract.toml]",
+            }))
+            continue
+        if _has_covers_stamp(fp):
+            scoped_findings.append(JanitorFinding(**{
+                **f.to_dict(),
+                "auto_movable": False,
+                "reason": f"{f.reason} [protected: covers-stamped doc]",
+            }))
+            continue
+        if f.category == CAT_EMPTY_DIR and f.rel_path in declared_dirs:
+            continue
+        scoped_findings.append(f)
+
+    filtered_plan = JanitorPlan(
+        home=str(root),
+        repos_scanned=[ns],
+        max_git_blob_mb=max_git_blob_mb,
+        findings=scoped_findings,
+    )
+    if not apply_changes:
+        out = filtered_plan.to_dict()
+        out["dry_run"] = True
+        out["scope_path"] = norm_scope or "."
+        out["actor_altitude"] = actor_altitude
+        return out
+    res = apply_janitor_plan(root, filtered_plan, batch_id=batch_id)
+    res["dry_run"] = False
+    res["scope_path"] = norm_scope or "."
+    res["actor_altitude"] = actor_altitude
+    return res
+
+
+def _categorize_bucket(fp: Path) -> str:
+    m = _DATED_MD_RE.match(fp.name)
+    if m:
+        return m.group(1)
+    try:
+        head = fp.read_text(encoding="utf-8", errors="ignore")[:2048]
+    except OSError:
+        return "general"
+    fm = _FM_HEAD_RE.match(head)
+    if fm:
+        tm = _TOPIC_FM_RE.search(fm.group(1))
+        if tm:
+            return tm.group(1).lower()
+    return "general"
+
+
+def _write_dir_index(target_dir: Path, rel_dir: str) -> Path:
+    idx = target_dir / "INDEX.md"
+    lines = [f"# Index — `{rel_dir}`", ""]
+    subdirs = sorted(p for p in target_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
+    for sd in subdirs:
+        files = sorted(f.name for f in sd.iterdir() if f.is_file() and f.name != "INDEX.md")
+        lines.append(f"## `{sd.name}/` ({len(files)})")
+        for fn in files:
+            lines.append(f"- [{fn}]({sd.name}/{fn})")
+        lines.append("")
+    top_files = sorted(f.name for f in target_dir.iterdir() if f.is_file() and f.name != "INDEX.md")
+    if top_files:
+        lines.append(f"## Uncategorized ({len(top_files)})")
+        for fn in top_files:
+            lines.append(f"- [{fn}]({fn})")
+        lines.append("")
+    idx.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return idx
+
+
+def categorize_dir(
+    home: Path | str,
+    *,
+    repo: str,
+    target_dir: str,
+    max_flat_files: int = 12,
+    apply_changes: bool = False,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    """Categorize flat markdown directories into `YYYY-MM/` or topic buckets with `INDEX.md`.
+
+    Skips sensitive files, `covers:`-stamped docs, `INDEX.md`, and inbound-referenced files.
+    Every applied move is recorded in `janitor_moves.jsonl` for lossless `rollback_janitor_batch`.
+    """
+    root = Path(home)
+    ns, repo_root = _resolve_repo_for_actor(root, repo)
+    rel_clean = str(target_dir or "").strip().replace("\\", "/").strip("/")
+    if not rel_clean or ".." in rel_clean.split("/") or rel_clean.startswith("/"):
+        raise ValueError(f"invalid target_dir: {target_dir!r}")
+    tdir = (repo_root / rel_clean).resolve()
+    try:
+        tdir.relative_to(repo_root.resolve())
+    except ValueError as exc:
+        raise PermissionError(f"target_dir escapes repo root: {target_dir!r}") from exc
+    if not tdir.is_dir():
+        raise FileNotFoundError(f"directory not found: {tdir}")
+
+    flat_mds = sorted(
+        f for f in tdir.iterdir()
+        if f.is_file() and f.suffix.lower() == ".md" and f.name.upper() != "INDEX.MD"
+        and f.name not in _protected_filenames()
+    )
+    if len(flat_mds) <= max_flat_files:
+        return {
+            "repo": ns,
+            "target_dir": rel_clean,
+            "flat_count": len(flat_mds),
+            "max_flat_files": max_flat_files,
+            "dry_run": not apply_changes,
+            "moved_count": 0,
+            "skipped_count": 0,
+            "moves": [],
+            "skipped": [],
+            "status": "within_budget",
+        }
+
+    corpus = _collect_repo_text_corpus(repo_root)
+    planned: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for fp in flat_mds:
+        rel_p = fp.relative_to(repo_root).as_posix()
+        sec, sec_reason = is_sensitive_path(rel_p)
+        if sec:
+            skipped.append({"rel_path": rel_p, "reason": f"sensitive ({sec_reason})"})
+            continue
+        if _has_covers_stamp(fp):
+            skipped.append({"rel_path": rel_p, "reason": "protected covers-stamped doc"})
+            continue
+        if _is_referenced(rel_p, fp.name, corpus):
+            skipped.append({"rel_path": rel_p, "reason": "blocked_referenced"})
+            continue
+        bucket = _categorize_bucket(fp)
+        dst = tdir / bucket / fp.name
+        planned.append({
+            "src": str(fp),
+            "dst": str(dst),
+            "rel_path": rel_p,
+            "bucket": bucket,
+            "size_bytes": fp.stat().st_size,
+        })
+
+    if not apply_changes:
+        return {
+            "repo": ns,
+            "target_dir": rel_clean,
+            "flat_count": len(flat_mds),
+            "max_flat_files": max_flat_files,
+            "dry_run": True,
+            "planned_count": len(planned),
+            "skipped_count": len(skipped),
+            "planned": planned,
+            "skipped": skipped,
+            "status": "would_categorize",
+        }
+
+    bid = batch_id or datetime.now(timezone.utc).strftime("JC-%Y%m%dT%H%M%SZ")
+    log_path = _moves_log_path(root)
+    moved: list[dict[str, Any]] = []
+    for item in planned:
+        src = Path(item["src"])
+        dst = _unique_dest(Path(item["dst"]))
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        sha256 = _sha256_file(src)
+        shutil.move(str(src), str(dst))
+        entry = {
+            "batch_id": bid,
+            "timestamp": _iso_now(),
+            "category": "CATEGORIZE_MOVE",
+            "repo": ns,
+            "rel_path": item["rel_path"],
+            "src": str(src),
+            "dst": str(dst),
+            "sha256": sha256,
+            "size_bytes": item["size_bytes"],
+            "is_dir": False,
+            "is_symlink": False,
+            "link_target": "",
+        }
+        moved.append(entry)
+
+    idx_path = _write_dir_index(tdir, rel_clean)
+    if moved:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as fh:
+            for entry in moved:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+
+    return {
+        "batch_id": bid,
+        "repo": ns,
+        "target_dir": rel_clean,
+        "flat_count": len(flat_mds),
+        "max_flat_files": max_flat_files,
+        "dry_run": False,
+        "moved_count": len(moved),
+        "skipped_count": len(skipped),
+        "moves": moved,
+        "skipped": skipped,
+        "index_path": str(idx_path),
+        "log_path": str(log_path),
+        "status": "categorized",
+    }
+
+
+def doc_compile(home: Path | str, *, repo: str, dry_run: bool = False) -> dict[str, Any]:
+    """Delegate deterministic `genome compile` for a workspace repo."""
+    _ns, repo_root = _resolve_repo_for_actor(Path(home), repo)
+    return _kb.compile_docs(repo_root, dry_run=dry_run)
+
+
+def doc_check(home: Path | str, *, repo: str) -> dict[str, Any]:
+    """Delegate `genome compile --check` + `genome lint --fast` for a workspace repo."""
+    _ns, repo_root = _resolve_repo_for_actor(Path(home), repo)
+    comp = _kb.compile_docs(repo_root, check=True)
+    lint_res = _kb.lint_typology(repo_root, fast=True)
+    return {
+        "ok": bool(comp["ok"] and lint_res["ok"]),
+        "compile": comp,
+        "lint": lint_res,
+    }
+
+
+def doc_archive(
+    home: Path | str,
+    *,
+    repo: str,
+    apply_changes: bool = False,
+    rollback: str | None = None,
+) -> dict[str, Any]:
+    """Delegate reversible `genome archive` (dry-run by default)."""
+    _ns, repo_root = _resolve_repo_for_actor(Path(home), repo)
+    return _kb.archive_docs(repo_root, apply=apply_changes, dry_run=not apply_changes, rollback=rollback)
+
+
+def doc_budgets(home: Path | str, *, repo: str) -> dict[str, Any]:
+    """Delegate polyglot `genome budgets` check for a workspace repo."""
+    _ns, repo_root = _resolve_repo_for_actor(Path(home), repo)
+    return _kb.check_code_budgets(repo_root)
+
+
 __all__ = [
     "CAT_BROKEN_SYMLINK",
     "CAT_EMPTY_DIR",
@@ -647,6 +1012,12 @@ __all__ = [
     "JanitorFinding",
     "JanitorPlan",
     "apply_janitor_plan",
+    "categorize_dir",
+    "doc_archive",
+    "doc_budgets",
+    "doc_check",
+    "doc_compile",
     "rollback_janitor_batch",
     "scan_workspace",
+    "tidy_scoped",
 ]

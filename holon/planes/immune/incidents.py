@@ -19,7 +19,8 @@ from typing import Any
 
 from holon.core.db import BUSY_TIMEOUT_MS, apply_pragmas, iso
 from holon.core.ids import ulid
-from holon.core.topology import SECRET_CONTENT_RE, TopologyPaths, layout_mode
+from holon.core.secrets import redact_secrets
+from holon.core.topology import TopologyPaths, layout_mode
 
 INCIDENT_STATUSES: tuple[str, ...] = (
     "open",
@@ -133,7 +134,7 @@ def _now_dt(now: datetime | None = None) -> datetime:
 def sanitize_sample(text: str, *, max_chars: int = MAX_SAMPLE_CHARS) -> str:
     """Strip control chars, redact secret-like tokens, and bound sample length."""
     cleaned = _CTRL_RE.sub(" ", str(text or "")).strip()
-    cleaned = SECRET_CONTENT_RE.sub("<secret>", cleaned)
+    cleaned = redact_secrets(cleaned)
     cleaned = _WS_RE.sub(" ", cleaned)
     if len(cleaned) > max_chars:
         return cleaned[: max_chars - 3] + "..."

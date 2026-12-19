@@ -82,17 +82,8 @@ _EXECUTABLE_KINDS = ("script", "plugin", "unit", "skill", "automation")
 _STORE_DIR_HINTS = ("/kb/", "/data/", "/stores/", "/state/", "/items/", "/index.db",
                     "registry.json", "_org.yaml", "smoke.yaml")
 
-# Credential shapes. Deliberately conservative: a false positive costs one `--force`-free
-# refusal with a clear fix (use an env-var indirection), a false negative ships a secret.
-_SECRET_RES = (
-    ("private-key-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("openai-style-key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
-    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
-    ("slack-token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("bearer-literal", re.compile(r"(?i)(api[_-]?key|secret|token|password)\s*=\s*['\"][^'\"$\s{][^'\"]{7,}['\"]")),
-)
+# Credential shapes come from the unified L0 core (`holon.core.secrets`).
+from holon.core.secrets import SECRET_LINE_PATTERNS as _SECRET_RES, is_sensitive_path as _is_sensitive_path  # noqa: E402
 
 # A host-absolute path that names a USER's home — the portability defect. `/home/` alone is
 # not enough (a container path is legitimate); the second component must look like a user.
@@ -543,6 +534,24 @@ def admit_file(path: Path, *, kind: str | None = None, home_root: Path | None = 
                      "if the path is genuinely instance config, move it to holon.toml"],
                 command=f"grep -n '{m.group(1)}' {path}"))
             break  # one host-path finding is enough; the fix unblocks the rest
+
+    # ── sensitive path check (unified L0 E310 parity) ─────────────────────
+    rel_for_sec = path.name
+    if home_root is not None:
+        try:
+            rel_for_sec = path.resolve().relative_to(home_root.resolve()).as_posix()
+        except ValueError:
+            rel_for_sec = path.as_posix()
+    sec_hit, sec_reason = _is_sensitive_path(rel_for_sec)
+    if sec_hit:
+        findings.append(_finding(
+            "plaintext_secret", str(path),
+            f"{rel_for_sec} matches sensitive file rule ({sec_reason}): never admit "
+            "credential or `.env` files into executable/tracked capability trees.",
+            fix=["move the credential to a 0600 file under ~/.config/holon/ or $HOLON_HOME/keys/",
+                 "declare an env-var indirection under [secrets.dept.<slug>] in holon.toml"],
+            command="holon config set secrets.dept.<slug> ENV_VAR /path/to/keyfile",
+            primitives=["[secrets.dept.<slug>] indirection", "holon.core.secrets"]))
 
     # ── plaintext secrets ─────────────────────────────────────────────────
     for i, line in enumerate(text.splitlines(), 1):

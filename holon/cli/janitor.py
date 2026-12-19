@@ -11,6 +11,7 @@ from typing import Any
 
 from holon.cli._core import _out, arg, command
 from holon.planes.platform import janitor
+from holon.planes.platform.layout_manifest import LayoutDirEntry, register_dir
 
 
 def _emit(args, payload: Any, fmt: str, text_lines: list[str]) -> int:
@@ -89,3 +90,145 @@ def cmd_janitor_rollback(args, k):
         f"rollback batch={res['batch_id']} restored={res['restored_count']} errors={res['error_count']} ok={res['ok']}",
     ]
     return _emit(args, res, args.fmt, lines)
+
+
+def _actor_altitude(args) -> str:
+    explicit = getattr(args, "altitude", None)
+    if explicit:
+        return str(explicit).strip().lower()
+    p = getattr(args, "principal", None)
+    if p is not None and getattr(p, "kind", "") == "chair":
+        return "chair"
+    return "emp"
+
+
+@command(
+    "janitor tidy",
+    "employee",
+    "role-scoped reversible cleanup inside owned process or repo (dry-run unless --apply)",
+    arg("--repo", dest="repo", required=True, help="repo slug or namespace"),
+    arg("--path", dest="scope_path", default=None, help="relative subpath (emp: processes/<id>)"),
+    arg("--altitude", dest="altitude", choices=("emp", "hod", "ceo", "chair"), default=None, help="actor altitude"),
+    arg("--max-blob-mb", dest="max_blob_mb", type=float, default=5.0, help="blob size threshold in MB"),
+    arg("--batch-id", dest="batch_id", default=None, help="explicit batch ID for rollback"),
+    arg("--apply", dest="apply_changes", action="store_true", help="execute reversible quarantine moves"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
+    mutates=True,
+)
+def cmd_janitor_tidy(args, k):
+    alt = _actor_altitude(args)
+    if getattr(args, "principal", None) and getattr(args.principal, "kind", "") == "employee" and alt in ("chair", "ceo"):
+        raise PermissionError("employees cannot escalate janitor tidy altitude to chair/ceo")
+    res = janitor.tidy_scoped(
+        Path(k.home.root),
+        repo=args.repo,
+        actor_altitude=alt,
+        scope_path=args.scope_path,
+        max_git_blob_mb=args.max_blob_mb,
+        apply_changes=args.apply_changes,
+        batch_id=args.batch_id,
+    )
+    tag = "DRY-RUN" if res.get("dry_run") else f"applied batch={res.get('batch_id')}"
+    count = res.get("summary", {}).get("auto_movable", res.get("moved_count", 0))
+    return _emit(args, res, args.fmt, [f"tidy {tag} repo={args.repo} scope={res.get('scope_path')} count={count}"])
+
+
+@command(
+    "janitor categorize",
+    "employee",
+    "group oversized flat markdown dir into YYYY-MM/ or topic buckets (dry-run unless --apply)",
+    arg("--repo", dest="repo", required=True, help="repo slug or namespace"),
+    arg("--dir", dest="target_dir", required=True, help="repo-relative directory to categorize"),
+    arg("--max-flat-files", dest="max_flat_files", type=int, default=12, help="flat-file threshold"),
+    arg("--batch-id", dest="batch_id", default=None, help="explicit batch ID for rollback"),
+    arg("--apply", dest="apply_changes", action="store_true", help="execute reversible moves and update INDEX.md"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
+    mutates=True,
+)
+def cmd_janitor_categorize(args, k):
+    res = janitor.categorize_dir(
+        Path(k.home.root),
+        repo=args.repo,
+        target_dir=args.target_dir,
+        max_flat_files=args.max_flat_files,
+        apply_changes=args.apply_changes,
+        batch_id=args.batch_id,
+    )
+    lines = [
+        f"categorize status={res['status']} repo={res['repo']} dir={res['target_dir']} "
+        f"flat={res['flat_count']}/{res['max_flat_files']} dry_run={res['dry_run']}",
+    ]
+    return _emit(args, res, args.fmt, lines)
+
+
+@command(
+    "janitor register-dir",
+    "employee",
+    "register a directory in repo layout.toml with scope & anti-redundancy enforcement",
+    arg("--repo", dest="repo", required=True, help="repo slug or namespace"),
+    arg("--path", dest="path", required=True, help="repo-relative directory path"),
+    arg("--purpose", dest="purpose", required=True, help="non-empty purpose description"),
+    arg("--doc-class", dest="doc_class", default="structure", help="typology or operational class"),
+    arg("--owner-role", dest="owner_role", default="emp", choices=("emp", "hod", "ceo", "chair"), help="owner role"),
+    arg("--altitude", dest="altitude", choices=("emp", "hod", "ceo", "chair"), default=None, help="actor altitude"),
+    arg("--scope", dest="actor_scope", default=None, help="owned process scope for emp"),
+    arg("--linked-objective", dest="linked_objective", default="", help="optional OB-* ID"),
+    arg("--linked-process", dest="linked_process", default="", help="optional P-* ID"),
+    arg("--max-flat-files", dest="max_flat_files", type=int, default=12, help="flat-file budget"),
+    arg("--max-chars", dest="max_chars", type=int, default=16000, help="doc char budget"),
+    arg("--ttl-days", dest="ttl_days", type=int, default=14, help="ephemeral TTL in days"),
+    arg("--retention", dest="retention", default="active", choices=("active", "ephemeral", "evidence", "archive", "runtime"), help="retention mode"),
+    arg("--override-reason", dest="override_reason", default="", help="explicit reason to bypass synonym check"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
+    mutates=True,
+)
+def cmd_janitor_register_dir(args, k):
+    alt = _actor_altitude(args)
+    if getattr(args, "principal", None) and getattr(args.principal, "kind", "") == "employee" and alt in ("chair", "ceo"):
+        raise PermissionError("employees cannot escalate register-dir altitude to chair/ceo")
+    _ns, repo_root = janitor._resolve_repo_for_actor(Path(k.home.root), args.repo)
+    entry = LayoutDirEntry(
+        path=args.path,
+        purpose=args.purpose,
+        owner_role=args.owner_role,
+        doc_class=args.doc_class,
+        linked_objective=args.linked_objective,
+        linked_process=args.linked_process,
+        max_flat_files=args.max_flat_files,
+        max_chars=args.max_chars,
+        ttl_days=args.ttl_days,
+        retention=args.retention,
+        override_reason=args.override_reason,
+    )
+    res = register_dir(
+        repo_root,
+        entry,
+        actor_altitude=alt,
+        actor_scope=args.actor_scope,
+    )
+    return _emit(args, res, args.fmt, [f"{res['action']} {entry.path} in {repo_root / 'layout.toml'}"])
+
+
+@command(
+    "janitor docs",
+    "employee",
+    "delegate typology doc operations to vendored genome 2026.12.20-1",
+    arg("--repo", dest="repo", required=True, help="repo slug or namespace"),
+    arg("--action", dest="action", choices=("check", "compile", "archive", "budgets"), default="check", help="doc action"),
+    arg("--apply", dest="apply_changes", action="store_true", help="apply archive moves (dry-run by default)"),
+    arg("--dry-run", dest="dry_run", action="store_true", help="preview compile/archive without writing"),
+    arg("--rollback", dest="rollback", default=None, help="archive move ID or 'last' to roll back"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
+    mutates=True,
+)
+def cmd_janitor_docs(args, k):
+    home = Path(k.home.root)
+    if args.action == "check":
+        res = janitor.doc_check(home, repo=args.repo)
+    elif args.action == "compile":
+        res = janitor.doc_compile(home, repo=args.repo, dry_run=args.dry_run)
+    elif args.action == "archive":
+        res = janitor.doc_archive(home, repo=args.repo, apply_changes=args.apply_changes, rollback=args.rollback)
+    else:
+        res = janitor.doc_budgets(home, repo=args.repo)
+    return _emit(args, res, args.fmt, [f"docs action={args.action} repo={args.repo} ok={res.get('ok')}"])

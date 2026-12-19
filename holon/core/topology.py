@@ -78,18 +78,8 @@ HEAVY_MEDIA_EXTS: frozenset[str] = frozenset({
     ".parquet", ".feather", ".arrow", ".sqlite", ".db",
 })
 
-# Secret-scrub patterns shared by git_sync and migration tooling (zero secrets in Git!).
-SECRET_FILENAME_RE = re.compile(
-    r"(?:^|/)(?:\.env(?:\.[^/]+)?|.*\.key|.*\.pem|.*\.token|telegram.*\.json|credentials\.json|secrets/.*)$",
-    re.IGNORECASE,
-)
-SECRET_CONTENT_RE = re.compile(
-    r"Bearer\s+[A-Za-z0-9._~+/=-]{20,}"
-    r"|\b(?:sk|pk|ghp|gho|glpat|xox[bap]|ntn)[-_][A-Za-z0-9_-]{16,}"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|\bAKIA[0-9A-Z]{16}\b"
-    r"|\b\d{8,10}:[A-Za-z0-9_-]{35}\b"
-)
+# Secret-scrub patterns re-exported from the single L0 source of truth (`holon.core.secrets`).
+from holon.core.secrets import SECRET_CONTENT_RE, SECRET_FILENAME_RE  # noqa: E402,F401
 
 
 def validate_slug(slug: str) -> str:

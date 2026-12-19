@@ -9,11 +9,49 @@ contracts, or lose sight of their objective's SMART target and `inverse_failure`
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
+from holon.core.secrets import is_sensitive_path
 from holon.core.topology import TopologyPaths
 from holon.graph import context_inject, loader as graph_loader, validator as graph_validator
+
+_MARKER_RE = re.compile(
+    r"<!--\s*genome:begin\s+([A-Za-z0-9_.:-]+)\s*-->\n?(.*?)<!--\s*genome:end\s+\1\s*-->",
+    re.DOTALL,
+)
+
+
+def _extract_compiled_block(repo_root: Path, rel_path: str, block_name: str, *, max_chars: int = 1200) -> str:
+    """Read a compiled `<!-- genome:begin <block> -->` summary safely (`E315` sensitive guard)."""
+    hit, _reason = is_sensitive_path(rel_path)
+    if hit:
+        return ""
+    fp = repo_root / rel_path
+    if not fp.is_file():
+        return ""
+    try:
+        text = fp.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+    for m in _MARKER_RE.finditer(text):
+        if m.group(1) == block_name:
+            body = m.group(2).strip()
+            if len(body) > max_chars:
+                body = body[: max_chars - 3].rstrip() + "..."
+            return body
+    return ""
+
+
+def _resolve_brief_repo(home: Path, slug: str | None) -> Path | None:
+    tp = TopologyPaths(home)
+    if slug:
+        for cand in (tp.ventures / slug, tp.services / slug, tp.plugins / slug):
+            if cand.is_dir():
+                return cand
+        return None
+    return tp.holding if tp.holding.is_dir() else None
 
 _ROLE_CHARTERS: dict[str, tuple[str, str, str]] = {
     "board": (
@@ -291,13 +329,23 @@ def compile_brief(
     s3 = "\n".join(s3_parts)
 
     # 4. Canonical Write-Path Contract (priority 3 — upstream Janitor!)
-    s4 = "\n".join([
-        "## 4. Canonical Write Paths",
-        "- Scripts → `scripts/` | Processes → `processes/` | Skills → `skills/`",
-        "- Objectives → `objectives/` (Board approves) | ADRs → `adrs/` | Guards → `guards/`",
-        "- Scratch/temp/reports → `var/tmp/`, `var/reports/` | Media/DBs → `var/media/<slug>/`",
-        "- Never drop `.tmp`/`.bak`/loose `report*.md`/secrets into repo root or git!",
-    ])
+    brief_repo = _resolve_brief_repo(root, slug)
+    compiled_typology = _extract_compiled_block(brief_repo, "AGENTS.md", "typology_map") if brief_repo else ""
+    compiled_progress = _extract_compiled_block(brief_repo, "docs/PROGRESS.md", "state_rollup") if brief_repo else ""
+    if compiled_typology:
+        s4 = "\n".join([
+            "## 4. Canonical Write Paths (compiled from `AGENTS.md`)",
+            compiled_typology,
+            "- Never drop `.tmp`/`.bak`/loose `report*.md`/secrets into repo root or git!",
+        ])
+    else:
+        s4 = "\n".join([
+            "## 4. Canonical Write Paths",
+            "- Scripts → `scripts/` | Processes → `processes/` | Skills → `skills/`",
+            "- Objectives → `objectives/` (Board approves) | ADRs → `adrs/` | Guards → `guards/`",
+            "- Scratch/temp/reports → `var/tmp/`, `var/reports/` | Media/DBs → `var/media/<slug>/`",
+            "- Never drop `.tmp`/`.bak`/loose `report*.md`/secrets into repo root or git!",
+        ])
 
     # 5. Live Operational Delta (priority 4 — trims first under tight budget)
     align = report.scores.get(graph_scope, report.overall_score).total if graph_scope else report.overall_score.total
@@ -307,7 +355,7 @@ def compile_brief(
         "hod": "`holon graph qa --venture " + (slug or "<slug>") + "`, `holon permit audit --all`, `holon evolve due --altitude hod`",
         "emp": "`holon graph validate --venture " + (slug or "<slug>") + "`, `holon permit status --all`, `holon evolve due --altitude emp`",
     }
-    s5 = "\n".join([
+    s5_lines = [
         "## 5. Live Operational Delta",
         (
             f"- Alignment: {align:.1f}/100 | Errors: {report.error_count} | Warnings: {report.warning_count} "
@@ -318,7 +366,10 @@ def compile_brief(
             f"(clusters={delta['cross_venture_clusters']}) | Due evolutions: {delta['due_evolutions']}"
         ),
         f"- Next commands: {next_cmds[alt]}",
-    ])
+    ]
+    if compiled_progress:
+        s5_lines.extend(["", "### Compiled Progress Rollup (`docs/PROGRESS.md`)", compiled_progress])
+    s5 = "\n".join(s5_lines)
 
     markdown = _assemble_budgeted(
         [

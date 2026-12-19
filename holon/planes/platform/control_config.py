@@ -37,6 +37,10 @@ DEFAULT_CONTROL_CONFIG: dict[str, dict[str, Any]] = {
         "max_git_blob_mb": 5.0,
         "quarantine_retention_days": 30,
         "auto_apply": False,
+        "respect_layout_manifest": True,
+        "auto_categorize": False,
+        "auto_archive": False,
+        "default_max_flat_files": 12,
     },
     "board": {
         "budget_chars": 24000,
@@ -97,6 +101,8 @@ def validate_control_config(raw: dict[str, Any] | None = None) -> tuple[dict[str
             errors.append("[janitor] max_git_blob_mb must be >= 1")
         if int(jan["quarantine_retention_days"]) < 1:
             errors.append("[janitor] quarantine_retention_days must be >= 1")
+        if int(jan["default_max_flat_files"]) < 1:
+            errors.append("[janitor] default_max_flat_files must be >= 1")
     except (TypeError, ValueError):
         errors.append("[janitor] numeric settings are invalid")
 

@@ -112,50 +112,13 @@ def fts_query(text: str, max_terms: int = 12) -> str:
 
 
 # ── the write-side scrub (HOLON-MEM v2 G2) ────────────────────────────────────────────────
-# The store consolidated whatever it was handed, so a lesson that quoted a key stored the key, and
-# `memory search` returned it to whoever asked. Redact to `[REDACTED:<kind>]` -- never drop the row:
-# that a secret was mishandled is itself worth remembering.
-#
-# Deterministic and pattern-based on purpose. An entropy pass over prose cries wolf (base64 blobs,
-# hashes, ids) and a model-based scrub is neither deterministic nor stdlib (law 1).
-_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("private_key", re.compile(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
-    # a credential inside a URL: keep the scheme and host, lose the password
-    ("url_password", re.compile(r"(?P<head>[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@/]+:)(?P<pw>[^/\s@]+)(?=@)")),
-    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}")),
-    ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b")),
-    ("api_key", re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9]{16,}\b")),
-    # `api_key = value`, `password: value` -- the shape a config file and a lesson both use.
-    # A value that is itself a REFERENCE (`$VAR`, `${VAR}`, `name://...`) is not a secret: the
-    # indirection is exactly what the reject guard's remediation teaches, so it must pass.
-    # A `[REDACTED:...]` placeholder is this module's own scrub output: without the exclusion a
-    # scrubbed row re-violates forever (`token = [REDACTED:secret]` still matches), so the
-    # write-side redaction would never satisfy the audit that shares this predicate.
-    # A value that ENDS in a short alphabetic extension is a filename or a path, not a
-    # credential: `secret: memory.db` is a sentence about a file. `name.ext` is also the
-    # one shape prose produces constantly ("the token: config/secrets.yaml"), and no real
-    # key looks like it. The lookahead anchors at the value's end so a JWT or a dotted
-    # token with a long base64 tail still violates.
-    ("assigned_secret", re.compile(
-        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)"
-        r"(?!\$|//|\[REDACTED:|[\w./-]*\.[A-Za-z]{1,6}(?=[\s,)\].;\"']|$))\S{6,}")),
+# Unified on L0 `holon.core.secrets` so memory, incidents, admit, git_sync, janitor, and lint
+# share one definition of credential shapes and preserve `[REDACTED:<kind>]` idempotency.
+from holon.core.secrets import (  # noqa: E402
+    SECRET_PATTERNS as _SECRET_PATTERNS,
+    redact_secrets as scrub_text,
+    secret_violation,
 )
-
-
-def scrub_text(text: str) -> str:
-    """Redact credential-shaped substrings. Never raises, never drops content."""
-    out = text
-    for kind, pattern in _SECRET_PATTERNS:
-        if kind == "url_password":
-            out = pattern.sub(lambda m: f"{m.group('head')}[REDACTED:password]", out)
-        elif kind == "assigned_secret":
-            out = pattern.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED:secret]", out)
-        else:
-            out = pattern.sub(f"[REDACTED:{kind}]", out)
-    return out
-
 
 # Q6: what the write door does with a credential shape. "scrub" is the G2 contract — redact,
 # never drop. "reject" refuses the write outright and names the indirection to store instead
@@ -164,16 +127,6 @@ def scrub_text(text: str) -> str:
 # The default holds: scrubbing keeps the lesson ("a key was mishandled here") that a rejection
 # would lose.
 DEFAULT_SECRET_GUARD = "scrub"
-
-
-def secret_violation(text: str) -> str | None:
-    """The credential shape `text` carries, or None — the ONE definition the write guard and
-    doctor's `memory.plaintext_secret` audit share, so the door and the check cannot disagree
-    about what a secret is."""
-    for kind, pattern in _SECRET_PATTERNS:
-        if pattern.search(text):
-            return kind
-    return None
 
 
 # "read prev from the row" -- distinct from an explicit None, which means "nothing preceded this".

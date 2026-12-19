@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from holon.core.secrets import is_sensitive_path
 from holon.core.topology import TopologyPaths, layout_mode
 from holon.graph import loader as graph_loader
 from holon.graph import qa_auditor
@@ -676,8 +677,22 @@ def render_boardroom_prompt(pack_dir: Path | str, *, minutes_tail_lines: int = 2
     return "\n".join(parts).rstrip() + "\n"
 
 
+def _refuse_sensitive(path: Path, root: Path | None = None) -> None:
+    """Defense-in-depth (`E315` parity): refuse to read/inline sensitive or `.env` files."""
+    rel = path.name
+    if root is not None:
+        try:
+            rel = path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = path.as_posix()
+    hit, reason = is_sensitive_path(rel)
+    if hit:
+        raise PermissionError(f"E315 refused sensitive file in board pack ({reason}): {rel}")
+
+
 def _transition_objective_state(obj_path: Path, new_state: str) -> tuple[bool, str]:
     """Safely transition a draft/proposed objective markdown file's frontmatter `state`."""
+    _refuse_sensitive(obj_path)
     if not obj_path.is_file():
         return False, f"objective file not found: {obj_path}"
     text = obj_path.read_text(encoding="utf-8")
