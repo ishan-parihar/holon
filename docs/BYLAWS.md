@@ -327,7 +327,37 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[skills]` | `refine_after_failures` | 3 | runs that loaded a stage-brief skill before its refinement is due anyway (§12) |
 | `[skills]` | `refine_after_rework` | 2 | loaded runs of one skill that were reworked before its refinement is due |
 | `[objectives]` | `review_every_days` | 7 | an objective is reviewed when its pool finishes a cycle, and at least this often while anything moves |
+| `[control_plane]` | `enabled` | false | opt-in Phase 7 supervisor hook running `run_control_plane_cycle` after each tick; `false` leaves legacy supervisor ticks unchanged |
+| `[immune]` | `base_cooldown_h` | 6.0 | base quiet window (hours) after an immune incident is resolved/suppressed; doubles exponentially on reopen |
+| `[immune]` | `max_cooldown_h` | 168.0 | maximum exponential backoff quiet window (hours) for recurring immune incidents |
+| `[immune]` | `operational_min_pct` | 60 | minimum reserved share (%) of worker slots for operational work |
+| `[immune]` | `immune_max_pct` | 25 | hard maximum cap (%) of worker slots for immune/healing work when other lanes have demand |
+| `[immune]` | `evolution_min_pct` | 15 | guaranteed floor (%) of worker slots for self-evolution work (anti-starvation) |
+| `[evolution]` | `emp_ops_n` | 5 | completed process operations before an `emp`-altitude fresh-init review is due |
+| `[evolution]` | `emp_fail_streak` | 2 | consecutive failures before an `emp`-altitude review triggers early |
+| `[evolution]` | `emp_cooldown_m` | 15 | minimum cooldown (minutes) between `emp` reviews |
+| `[evolution]` | `hod_emp_evolutions_n` | 5 | `emp` evolutions before a `hod`-altitude review is due |
+| `[evolution]` | `hod_ops_n` | 25 | department operations before a `hod`-altitude review is due |
+| `[evolution]` | `hod_cooldown_h` | 6 | minimum cooldown (hours) between `hod` reviews |
+| `[evolution]` | `ceo_hod_audits_n` | 6 | `hod` audits before a `ceo`-altitude review is due |
+| `[evolution]` | `ceo_ops_n` | 100 | holding operations before a `ceo`-altitude review is due |
+| `[evolution]` | `ceo_cooldown_h` | 24 | minimum cooldown (hours) between `ceo` reviews (bypassed only on critical safety alarms) |
+| `[evolution]` | `staleness_days` | 7 | days since last review (with >=1 op) before a staleness review triggers |
+| `[janitor]` | `enabled` | true | enables manifest-enforced directory drift scanning (dry-run by default) |
+| `[janitor]` | `max_git_blob_mb` | 5.0 | max single-file size (MB) allowed inside Git repos before flagging for media offload |
+| `[janitor]` | `quarantine_retention_days` | 30 | retention target (days) for reversible janitor quarantine batches |
+| `[janitor]` | `auto_apply` | false | keep false so janitor never mutates files without explicit `--apply` |
+| `[board]` | `budget_chars` | 24000 | maximum character budget of generated `BOARD_PACK.md` |
+| `[board]` | `freshness_days` | 7 | days before the latest Boardroom pack is flagged stale |
+| `[board]` | `default_cadence` | weekly | default cadence label for generated `BP-YYYY-WNN` packs |
 | `[classes]` | `org`, `<dept slug>` | (any) | the task classes work may carry, organization-wide and per department; agents proposing work with another class breach the contract, `holon doctor` warns about open work outside it. Track records (novelty floors, earned authority, sampling) accrue per class, so a small shared taxonomy is what lets trust grow |
+
+### Ratified Governance Addendum (Agentic-OS Phase 4–7)
+
+- **`contract_scoped` autonomy mode:** opt-in `[autonomy] mode = "contract_scoped"` allows zero-friction `emp` autonomy on owned internal processes while routing every external action strictly through signed `external_actions.contract.toml` clauses (`holon permit verify`).
+- **`$0.00` default spend cap:** `max_spend_usd = 0.0` blocks every nonzero spend unless a Chair-signed override (`spend_override_approved = true`) is present.
+- **N-ops self-evolution cadences:** `emp = 5` completed ops (`15m` cooldown), `hod = 5` `emp` evolutions / `25` ops (`6h` cooldown), `ceo = 6` `hod` audits / `100` ops (`24h` cooldown), with `60/25/15` anti-starvation lane quotas.
+- **Constitutional Kernel Gate:** CEO autonomous `kernel.mutate` actions require isolated `git worktree` execution, protected-gate tamper check, Python 3.11 syntax + `F821` + acyclic DAG check, tests, SLO canary delta gate, `pre-evo-*` rollback tagging, and post-swap watchdog rollback.
 
 **Reading and changing it.** `holon config show` publishes every key above with its effective
 value and whether `holon.toml` sets it or the kernel's default applies, plus the keys the file

@@ -58,6 +58,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from holon.core.vocab import ACTOR_CLASSES, CHAIR, DIGEST_KINDS, STAGE_READY  # noqa: E402  (the path shim above)
 from adapters.web.emitter import Program, emit_error_program, num, q, short  # noqa: E402
+from adapters.web import exec_panes as _exec_panes  # noqa: E402
 from holon.core import vocab  # noqa: E402
 try:
     from adapters.web import emitter as _emitter_mod
@@ -1582,7 +1583,20 @@ def _default_pages() -> dict:
             "org": _page_org, "runs": _page_runs, "departments": _page_departments,
             "evolution": _page_evolution, "knowledge": _page_knowledge, "ops": _page_ops,
             "messages": _page_messages, "console": _page_console,
-            "settings": _page_settings, "trace": _page_trace}
+            "settings": _page_settings, "trace": _page_trace,
+            **{name: (lambda qs="", _n=name: _exec_page(_n, qs)[:2]) for name in _exec_panes.EXEC_PAGE_NAMES}}
+
+
+def _exec_page(name: str, qs: str = ""):
+    home = _home_path()
+    cache_key = ("exec", name, str(home), qs)
+    hit = _page_cache_get(cache_key)
+    if hit is not None:
+        return hit
+    builder = _exec_panes.EXEC_BUILDERS[name]
+    out = builder(home, qs)
+    _page_cache_put(cache_key, out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1901,7 +1915,7 @@ main .openui-horizontal-bar-chart-bar-rect{fill:var(--accent2)!important}
 <script>
 const $=(s)=>document.querySelector(s);
 let TOKEN=null, ACTTOK=null, EPOCH=0, RENDER_ROOT=null, LAST_QS='';
-const PAGES=[['inbox','Inbox'],['overview','Overview'],['approvals','Approvals'],['work','Work'],['org','Organization'],['runs','Runs'],['departments','Departments'],['evolution','Evolution'],['knowledge','Knowledge'],['ops','Operations'],['messages','Messages'],['console','Console'],['settings','Settings'],['trace','Trace']];
+const PAGES=[['inbox','Inbox'],['board','Board'],['objectives','Objectives'],['permits','Permits'],['leverage','Leverage'],['topology','Topology'],['overview','Overview'],['approvals','Approvals'],['work','Work'],['org','Organization'],['runs','Runs'],['departments','Departments'],['evolution','Evolution'],['knowledge','Knowledge'],['ops','Operations'],['messages','Messages'],['console','Console'],['settings','Settings'],['trace','Trace']];
 const params=new URLSearchParams(location.search);
 let DEPT=params.get('dept')||'';
 const _dId=params.get('id')||'';
@@ -2295,6 +2309,8 @@ class Handler(BaseHTTPRequestHandler):
                 # token so a loopback-minted one cannot be replayed here.
                 srv.proof.token = srv.proof._wc.mint()
                 srv.jwt_session_token = srv.proof.token
+            elif self._jwt_authed():
+                srv.jwt_session_token = srv.proof.token
             return self._json(200, {"token": srv.proof.token})
         if path.startswith("/api/page/"):
             name = path[len("/api/page/"):]
@@ -2311,8 +2327,12 @@ class Handler(BaseHTTPRequestHandler):
             # The browser payload drops argv entirely; the store holds it.
             _ACTION_SEQ[0] += 1
             Program.set_namespace(f"r{_ACTION_SEQ[0]}")
+            exec_data = None
             try:
-                program, actions = fn(qs)
+                if name in _exec_panes.EXEC_PAGE_NAMES:
+                    program, actions, exec_data = _exec_page(name, qs)
+                else:
+                    program, actions = fn(qs)
             except Exception as exc:  # a builder fault renders its error, never a stack page
                 program, actions = emit_error_program(f"{type(exc).__name__}: {exc}"), {}
             finally:
@@ -2324,6 +2344,8 @@ class Handler(BaseHTTPRequestHandler):
                                        "fields": v.get("fields") or []}
                                    for k, v in actions.items()},
                        "page": name, "as_of": time.strftime("%H:%M:%S")}
+            if exec_data is not None:
+                payload["data"] = exec_data
             if name in ("overview", "inbox"):
                 payload["strip"] = _strip_line()
             return self._json(200, payload)
@@ -2399,6 +2421,15 @@ class Handler(BaseHTTPRequestHandler):
         direct = payload.get("argv")
         if isinstance(direct, list) and direct:
             argv = [str(a) for a in direct]
+            if len(argv) >= 2 and f"{argv[0]} {argv[1]}" in ("board decide", "permit revoke", "board pack", "janitor scan"):
+                code, out = _exec_panes.dispatch_exec_action(
+                    _home_path(), argv,
+                    confirm=bool(payload.get("confirm")),
+                    note=str(payload.get("note") or ""),
+                )
+                if code == 200:
+                    _page_cache_clear()
+                return self._json(code, out)
             if srv.proof.needs_confirm(argv) and not payload.get("confirm"):
                 return self._json(409, {"error": "confirm required", "argv": argv})
             handler = (ACTIONS.get(" ".join(argv))
@@ -2439,6 +2470,15 @@ class Handler(BaseHTTPRequestHandler):
         if spec is None:
             return self._json(404, {"error": "unknown or expired action; the page re-rendered"})
         argv = list(spec.get("argv") or [])
+        if len(argv) >= 2 and f"{argv[0]} {argv[1]}" in ("board decide", "permit revoke", "board pack", "janitor scan"):
+            code, out = _exec_panes.dispatch_exec_action(
+                _home_path(), [str(a) for a in argv],
+                confirm=bool(payload.get("confirm")),
+                note=str(payload.get("note") or ""),
+            )
+            if code == 200:
+                _page_cache_clear()
+            return self._json(code, out)
         # Generic Console commands are catalogue-declared and may mutate.
         # Curated verbs keep their explicit handlers; a generic command with
         # no curated handler still runs through _write after the same field

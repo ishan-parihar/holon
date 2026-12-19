@@ -769,12 +769,14 @@ class Supervisor:
                  drain_timeout_s: float = 30.0, drift_check_s: float = 10.0,
                  watchdog_every_s: float = 0.0, state_fn: Callable[[], dict] | None = None,
                  tick_extras: Callable[[], dict] | None = None,
+                 control_plane_fn: Callable[[], dict] | None = None,
                  reexec: Callable[[], None] | None = None):
         self.home = Path(home)
         self.cm = child_manager
         self.pool = pool or WorkerPool()
         self.tick_fn = tick_fn
         self.dispatch_fn = dispatch_fn
+        self.control_plane_fn = control_plane_fn
         self.code_root = str(code_root) if code_root else str(self.home)
         self.tick_every_s = tick_every_s
         self.drain_timeout_s = drain_timeout_s
@@ -898,6 +900,13 @@ class Supervisor:
                         except Exception:
                             pass
                         self.events.append({"event": "tick_fault", "error": str(e)})
+                    # Opt-in Phase 7 control-plane cycle (only when explicitly wired).
+                    if self.control_plane_fn is not None:
+                        try:
+                            cp_out = self.control_plane_fn()
+                            self.events.append({"event": "control_plane", "summary": cp_out})
+                        except Exception as e:
+                            self.events.append({"event": "control_plane_fault", "error": str(e)})
                     # claim + prepare ready dispatches and run them through the pool
                     if self.dispatch_fn is not None:
                         try:

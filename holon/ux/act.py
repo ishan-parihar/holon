@@ -20,7 +20,7 @@ from holon.core.db import now
 # Verbs that wipe, close or bulk-act need the caller's explicit confirm. The
 # set is deliberately short and named: an approval or an answer is a decision,
 # a cancel/reject/triage is a destruction.
-NEEDS_CONFIRM = {"plan-reject", "task-cancel", "triage"}
+NEEDS_CONFIRM = {"plan-reject", "task-cancel", "triage", "permit-revoke"}
 
 VERBS = (
     "plan-approve", "plan-reject",
@@ -28,6 +28,7 @@ VERBS = (
     "msg-reply", "msg-ack",
     "schedule-enable", "schedule-disable",
     "breaker-release", "triage",
+    "board-decide", "permit-revoke", "board-pack-generate", "janitor-scan",
 )
 
 
@@ -61,7 +62,7 @@ def run(k, verb: str, target: str = "", text: str = "", *,
         older_than_hours: float | None = None, failure_class: str | None = None) -> dict:
     """Route one audited action. Returns the kernel's own result plus the verb
     that produced it; raises `ActRefused` (a ValueError) on a bad call."""
-    verb = str(verb or "").strip()
+    verb = str(verb or "").strip().replace("_", "-")
     target = str(target or "").strip()
     if verb not in VERBS:
         raise ActRefused(
@@ -106,6 +107,26 @@ def run(k, verb: str, target: str = "", text: str = "", *,
     elif verb == "triage":
         out = _triage(k, target, older_than_hours=older_than_hours,
                       failure_class=failure_class, apply=apply, note=note)
+    elif verb == "board-decide":
+        out = _board_decide(k, target, text, note=note)
+    elif verb == "permit-revoke":
+        out = _permit_revoke(k, target, text, note=note)
+    elif verb == "board-pack-generate":
+        from holon.planes.governance.board import generate_board_pack
+        home_root = _home_root(k)
+        out = generate_board_pack(home_root)
+    elif verb == "janitor-scan":
+        from holon.planes.platform.janitor import scan_workspace
+        home_root = _home_root(k)
+        plan = scan_workspace(home_root)
+        out = {
+            "repos_scanned": list(plan.repos_scanned),
+            "findings_count": len(plan.findings),
+            "findings": [
+                {"category": f.category, "repo": f.repo, "rel_path": f.rel_path, "reason": f.reason}
+                for f in plan.findings[:100]
+            ],
+        }
     else:  # pragma: no cover - guarded by VERBS above
         raise ActRefused(f"unrouted verb {verb!r}")
 
@@ -152,3 +173,96 @@ def _triage(k, target: str, *, older_than_hours, failure_class, apply, note) -> 
         k.work.cancel(r["id"], reason)
         out["cancelled"].append(r["id"])
     return out
+
+
+def _home_root(k):
+    from pathlib import Path
+    if isinstance(k, (str, Path)):
+        return Path(k).expanduser()
+    h = getattr(k, "home", None)
+    if h is not None:
+        return Path(getattr(h, "root", h)).expanduser()
+    return Path(getattr(k, "root", ".")).expanduser()
+
+
+def _board_decide(k, target: str, decision: str, *, note: str = "") -> dict:
+    """Chair-gated board decision (`target` = `<pack_id>:<item_id>`)."""
+    if ":" not in target:
+        raise ActRefused("board-decide target must be '<pack_id>:<item_id>'")
+    pack_id, item_id = target.split(":", 1)
+    dec = str(decision or "").strip().lower()
+    if dec not in ("approve", "defer", "reject", "amend"):
+        raise ActRefused("board-decide decision must be approve, defer, reject, or amend")
+    from holon.planes.governance.board import record_board_decision
+    return record_board_decision(
+        _home_root(k),
+        pack_id.strip(),
+        item_id.strip(),
+        dec,
+        note or f"{dec} via executive surface",
+        actor_altitude=vocab.CHAIR,
+    )
+
+
+def _permit_revoke(k, target: str, clause_id: str, *, note: str = "") -> dict:
+    """Emergency kill-switch (`target` = `<repo_slug>`, `text` = `<clause_id>` or `<slug>:<EA-xxx>`).
+
+    Never signs or grants permits — removal of authority only.
+    """
+    from holon.core.topology import TopologyPaths
+    from holon.planes.governance.contracts import revoke_clause
+    if ":" in target and not clause_id:
+        repo_slug, clause_id = target.split(":", 1)
+    else:
+        repo_slug = target
+    repo_slug = repo_slug.strip()
+    cid = str(clause_id or "").strip()
+    if not repo_slug or not cid:
+        raise ActRefused("permit-revoke needs repo slug and clause id")
+    tp = TopologyPaths(_home_root(k))
+    repo_dir = tp.ventures / repo_slug
+    if not repo_dir.is_dir():
+        repo_dir = tp.services / repo_slug
+    if not repo_dir.is_dir():
+        raise ActRefused(f"no venture or service repo {repo_slug!r}")
+    return revoke_clause(
+        repo_dir,
+        cid,
+        note or "emergency revoke via executive surface",
+        actor_altitude=vocab.CHAIR,
+    )
+
+
+def board_decide(home, pack_id: str, item_id: str, decision: str, note: str = "") -> dict:
+    """Direct helper for web/channel surfaces calling `record_board_decision` as Chair."""
+    from holon.planes.governance.board import record_board_decision
+    return record_board_decision(
+        _home_root(home), pack_id, item_id, decision,
+        note or f"{decision} via executive surface",
+        actor_altitude=vocab.CHAIR,
+    )
+
+
+def permit_revoke(home, venture: str, clause_id: str, reason: str = "") -> dict:
+    """Direct emergency kill-switch helper for web/channel surfaces (never grants)."""
+    return _permit_revoke(home, venture, clause_id, note=reason)
+
+
+def board_pack_generate(home) -> dict:
+    """Direct `$0` deterministic board pack builder."""
+    from holon.planes.governance.board import generate_board_pack
+    return generate_board_pack(_home_root(home))
+
+
+def janitor_scan(home) -> dict:
+    """Strictly read-only janitor scan refresh."""
+    from holon.planes.platform.janitor import scan_workspace
+    plan = scan_workspace(_home_root(home))
+    return {
+        "repos_scanned": list(plan.repos_scanned),
+        "findings_count": len(plan.findings),
+        "findings": [
+            {"category": f.category, "repo": f.repo, "rel_path": f.rel_path, "reason": f.reason}
+            for f in plan.findings[:100]
+        ],
+    }
