@@ -847,7 +847,7 @@ DEFAULT_CONFIG = {
     # the trust boundary (docs/BYLAWS.md §11): agents run as agent_user, through the runner, and reach the
     # organization only through the broker; empty agent_user = off (agents run as the kernel's user)
     "isolation": {"agent_user": "", "broker": "", "runner": "", "grants": [], "reads": [],
-                  "worktrees": False, "path_claims": False},
+                  "worktrees": False, "path_claims": False, "require_memory_isolation": False},
     # playbooks (docs/BYLAWS.md §12): refinement is due after refine_after runs on a version, on any verifier
     # failure or judge/verifier disagreement, or when a criterion averages below the pass bar over
     # min_judged results; a task class gets its first playbook after class_after verified results

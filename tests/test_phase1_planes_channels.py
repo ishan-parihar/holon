@@ -144,3 +144,136 @@ class ChannelHookDecouplingTests(unittest.TestCase):
             text = (repo / rel).read_text()
             self.assertNotIn("telegram.", text, f"functional telegram check leaked into {rel}")
             self.assertNotIn("holon-telegram-", text, f"telegram unit leaked into {rel}")
+
+
+class RuntimeFixesTests(unittest.TestCase):
+    def test_isolation_probe_batches_500_paths_into_single_rpc(self):
+        import time
+        from types import SimpleNamespace
+
+        calls = []
+
+        def fake_run(addr, cmd, cwd, env, timeout_s):
+            calls.append(cmd)
+            return (
+                0,
+                "__HOLON_USER__\nholon-agent\n"
+                "__HOLON_SEC__\n/secret/key\n"
+                "__HOLON_UNW__\n/w/bad\n"
+                "__HOLON_UNR__\n/r/bad\n",
+                "",
+            )
+
+        reads = [f"/tmp/tree/sub{i}/file{i}.py" for i in range(400)] + ["/tmp/tree/.git/HEAD"]
+        writes = [f"/tmp/write/dir{i}" for i in range(100)] + ["/tmp/write/dir0"]
+        fake_k = SimpleNamespace(isolation={"runner": "@fake", "agent_user": "holon-agent"})
+        t0 = time.monotonic()
+        with (
+            mock.patch.object(isolation, "reach", return_value={"reads": reads, "writes": writes}),
+            mock.patch.object(isolation, "secrets", return_value=["/secret/key"]),
+            mock.patch.object(isolation, "run", side_effect=fake_run),
+        ):
+            res = isolation.probe(fake_k)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 10.0)
+        self.assertEqual(len(calls), 1, "probe must batch checks into a single runner RPC")
+        self.assertNotIn(".git/HEAD", calls[0])
+        self.assertEqual(res["user"], "holon-agent")
+        self.assertEqual(res["readable_secrets"], ["/secret/key"])
+        self.assertEqual(res["unwritable"], ["/w/bad"])
+        self.assertEqual(res["unreadable"], ["/r/bad"])
+
+    def test_doctor_isolation_uses_xattr_cache_without_getfacl_storm(self):
+        import types
+        from types import SimpleNamespace
+
+        tmp = Path(tempfile.mkdtemp(prefix="holon-dociso-"))
+        try:
+            nested = tmp / "a" / "b" / "c"
+            nested.mkdir(parents=True)
+            targets = []
+            for i in range(25):
+                f = nested / f"f{i}.txt"
+                f.write_text("x")
+                targets.append(str(f))
+
+            sub_calls = []
+
+            def fake_sub(cmd, **kw):
+                sub_calls.append(cmd)
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            fake_k = SimpleNamespace(
+                home=Home(tmp),
+                isolation={"agent_user": "nobody", "broker": "@fake", "runner": "@fake"},
+            )
+            fake_probe = {
+                "user": "nobody",
+                "error": "",
+                "readable_secrets": [],
+                "unwritable": [],
+                "unreadable": targets,
+            }
+            with (
+                mock.patch.object(isolation, "probe", return_value=fake_probe),
+                mock.patch.object(isolation, "_acl_entry_xattr", return_value=(5, 7)),
+                mock.patch.object(isolation, "connect", side_effect=isolation.IsolationError("down")),
+                mock.patch("holon.integrity.doctor._smoke_paths_outside_reach", return_value=[]),
+                mock.patch("subprocess.run", side_effect=fake_sub),
+            ):
+                doctor._isolation(fake_k, lambda *a: None)
+            self.assertEqual(sub_calls, [], "xattr ACL cache should avoid spawning getfacl")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_deepseek_harness_driver_uses_writable_per_run_dirs(self):
+        from holon.execution.drivers import Driver
+
+        repo = Path(__file__).resolve().parents[1]
+        d = Driver.from_toml(
+            (repo / "adapters" / "deepseek-harness" / "driver.toml").read_text(),
+            "deepseek-harness",
+        )
+        self.assertEqual(d.env.get("DSH_SESSIONS_DIR"), "{brief_dir}/sessions")
+        self.assertEqual(d.env.get("XDG_DATA_HOME"), "{brief_dir}/dsh-data")
+        self.assertEqual(d.env.get("XDG_STATE_HOME"), "{brief_dir}/dsh-state")
+        self.assertEqual(d.env.get("XDG_CACHE_HOME"), "{brief_dir}/dsh-cache")
+
+    def test_operant_declares_unisolated_memory_and_guard_refuses_when_required(self):
+        from holon.execution import drivers
+
+        repo = Path(__file__).resolve().parents[1]
+        raw = (repo / "adapters" / "operant" / "driver.toml").read_text()
+        raw = raw.replace("{operant}", "/usr/bin/operant").replace("{ohome}", "/tmp/ohome")
+        d = drivers.Driver.from_toml(raw, "operant")
+        self.assertFalse(d.memory_isolated)
+        self.assertEqual(d.env.get("OPERANT_SESSION_ID"), "{run_id}")
+
+        tmp = Path(tempfile.mkdtemp(prefix="holon-memiso-"))
+        try:
+            home = Home(tmp)
+            home.root.mkdir(parents=True, exist_ok=True)
+            home.config_file.write_text(MINIMAL + "\n[isolation]\nrequire_memory_isolation = true\n")
+            k = Kernel(home)
+            try:
+                with mock.patch.object(drivers, "get", return_value=d):
+                    with self.assertRaises(drivers.DriverError):
+                        k.run_driver(mock.MagicMock(), "operant")
+            finally:
+                k.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_diagnose_workdir_access_reports_missing_traverse_and_never_chmod777(self):
+        tmp = Path(tempfile.mkdtemp(prefix="holon-wd-"))
+        try:
+            wd = tmp / "oss-growth"
+            wd.mkdir()
+            with mock.patch.object(isolation, "_acl_entry_xattr", return_value=(4, 7)):
+                diag = isolation.diagnose_workdir_access(wd, agent_user="nobody")
+            self.assertFalse(diag["ok"])
+            self.assertIn("setfacl -m u:nobody:x", diag["fix_cmd"])
+            self.assertNotIn("777", diag["fix_cmd"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+

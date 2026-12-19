@@ -417,7 +417,12 @@ def handle_runner(conn: socket.socket, allowed_uids: set[int]) -> None:
             proc = subprocess.Popen(argv, shell=shell, cwd=req["cwd"], env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         except OSError as e:
-            _send(conn, {"exit_code": 127, "stdout": "", "stderr": f"runner: {e}"})
+            detail = f"runner: {e}"
+            if isinstance(e, PermissionError) or e.errno == 13:
+                diag = diagnose_workdir_access(req.get("cwd") or "")
+                if diag.get("fix_cmd"):
+                    detail += f" ({diag['reason']}; safe fix: {diag['fix_cmd']})"
+            _send(conn, {"exit_code": 127, "stdout": "", "stderr": detail})
             return
         stopped = threading.Event()
 
@@ -1445,36 +1450,150 @@ def secrets(k) -> list[str]:
                   and not any(str(p) == d or str(p).startswith(d + "/") for d in declared))
 
 
+def diagnose_workdir_access(cwd: str | Path, agent_user: str | None = None) -> dict:
+    """Read-only diagnostic explaining why `cwd` cannot be entered/accessed.
+
+    Never mutates filesystem permissions (no chmod/setfacl). Returns an actionable suggestion
+    identifying the exact blocking parent directory when an execute/traverse bit is missing.
+    """
+    p = Path(cwd)
+    target = str(p)
+    if not p.exists():
+        return {"ok": False, "path": target, "blocker": target,
+                "reason": "directory does not exist",
+                "fix_cmd": f"# verify the department working root exists: {target}"}
+    if not p.is_dir():
+        return {"ok": False, "path": target, "blocker": target,
+                "reason": "path is not a directory",
+                "fix_cmd": f"# configure a directory working root instead of {target}"}
+    who = agent_user or "<agent_user>"
+    blocker = None
+    try:
+        uid = pwd.getpwnam(agent_user).pw_uid if agent_user else None
+    except KeyError:
+        uid = None
+    for ancestor in reversed([p, *p.parents]):
+        try:
+            st = os.stat(ancestor)
+        except PermissionError:
+            blocker = str(ancestor)
+            break
+        except OSError:
+            continue
+        if uid is not None:
+            ent = _acl_entry_xattr(ancestor, "system.posix_acl_access", uid)
+            if ent is not None:
+                bits, mask = ent
+                if not ((bits & mask) & 1):
+                    blocker = str(ancestor)
+                    break
+            elif not (st.st_mode & 0o001) and st.st_uid != uid:
+                blocker = str(ancestor)
+                break
+    if blocker:
+        return {
+            "ok": False,
+            "path": target,
+            "blocker": blocker,
+            "reason": f"agent user cannot traverse {blocker} to enter {target}",
+            "fix_cmd": f"setfacl -m u:{who}:x {shlex.quote(blocker)}",
+        }
+    return {"ok": True, "path": target, "blocker": None, "reason": "ok", "fix_cmd": ""}
+
+
 def probe(k) -> dict:
-    """Ask the runner, as the agent user, who it is and what it can reach (doctor's isolation checks)."""
+    """Ask the runner, as the agent user, who it is and what it can reach (batched single-RPC).
+
+    Phase 1 optimization: folds `id -un`, `readable_secrets`, `unwritable`, and `unreadable` into
+    one batched runner call (splitting only when a command chunk would approach Linux's 128 KB
+    argv ceiling) and deduplicates path lists before probing.
+    """
     import shlex
     iso = k.isolation
     r = reach(k)
 
-    def ask(test: str, paths: list, report_when: str) -> list[str]:  # in chunks: one shell argument is <128 KB
-        out = []
-        for i in range(0, len(paths), 200):
-            q = " ".join(shlex.quote(str(p)) for p in paths[i:i + 200])
-            _, o, _ = run(iso["runner"], f'for f in {q}; do test {test} "$f" {report_when} echo "$f"; done; true', "/",
-                          {}, 60)
-            out += [x for x in o.splitlines() if x]
-        return out
-    code, user, err = run(iso["runner"], "id -un", "/", {}, 30)
-    # `.git` IS VCS METADATA, NOT OPERATIONAL REACH. The reach grants a scope root's owning
-    # repository so history-reading checks work (the tests above measure that grant), but the
-    # probe's job is narrower: prove the agent can reach what its WORK needs — skills, scripts,
-    # trees. A `.git` dir is reached only by git itself, and a skills store checked out as a
-    # repo puts its `.git` under a read root whether or not any body ever runs git there. Measured
-    # live: a canonical skills checkout's `.git` sat in the read reach, the runner could not
-    # read it, and doctor reported a permanent `isolation.reach` error for metadata no work
-    # item touches. The grant stays (history checks still need it where they run); the PROBE
-    # stops demanding it everywhere else.
     def operational(paths):
-        return [p for p in paths if ".git" not in Path(str(p)).parts]
-    return {"user": user.strip(), "error": err.strip() if code else "",
-            "readable_secrets": ask("-r", secrets(k), "&&"),
-            "unwritable": ask("-w", operational(r["writes"]), "||"),
-            "unreadable": ask("-r", operational(r["reads"]), "||")}
+        seen: set[str] = set()
+        out = []
+        for p in paths:
+            s = str(p)
+            if ".git" in Path(s).parts or s in seen:
+                continue
+            seen.add(s)
+            out.append(s)
+        return out
+
+    sec_paths = list(dict.fromkeys(str(p) for p in secrets(k)))
+    write_paths = operational(r["writes"])
+    read_paths = operational(r["reads"])
+
+    # Build a single batched shell script with explicit section markers.
+    parts = ["echo __HOLON_USER__; id -un"]
+    if sec_paths:
+        for i in range(0, len(sec_paths), 200):
+            q = " ".join(shlex.quote(p) for p in sec_paths[i:i + 200])
+            parts.append(f'echo __HOLON_SEC__; for f in {q}; do test -r "$f" && echo "$f"; done')
+    if write_paths:
+        for i in range(0, len(write_paths), 200):
+            q = " ".join(shlex.quote(p) for p in write_paths[i:i + 200])
+            parts.append(f'echo __HOLON_UNW__; for f in {q}; do test -w "$f" || echo "$f"; done')
+    if read_paths:
+        for i in range(0, len(read_paths), 200):
+            q = " ".join(shlex.quote(p) for p in read_paths[i:i + 200])
+            parts.append(f'echo __HOLON_UNR__; for f in {q}; do test -r "$f" || echo "$f"; done')
+    parts.append("true")
+
+    user = ""
+    errors: list[str] = []
+    readable_secrets: list[str] = []
+    unwritable: list[str] = []
+    unreadable: list[str] = []
+
+    # Send in <= 100 KB command chunks; normally exactly ONE runner RPC.
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    cur_len = 0
+    for stmt in parts:
+        if cur and cur_len + len(stmt) + 2 > 100_000:
+            chunks.append(cur)
+            cur, cur_len = [], 0
+        cur.append(stmt)
+        cur_len += len(stmt) + 2
+    if cur:
+        chunks.append(cur)
+
+    for chunk in chunks:
+        code, o, err = run(iso["runner"], "; ".join(chunk), "/", {}, 60)
+        if code and err.strip():
+            errors.append(err.strip())
+        section = None
+        for line in (o or "").splitlines():
+            if line == "__HOLON_USER__":
+                section = "user"
+            elif line == "__HOLON_SEC__":
+                section = "sec"
+            elif line == "__HOLON_UNW__":
+                section = "unw"
+            elif line == "__HOLON_UNR__":
+                section = "unr"
+            elif not line:
+                continue
+            elif section == "user" and not user:
+                user = line.strip()
+            elif section == "sec":
+                readable_secrets.append(line)
+            elif section == "unw":
+                unwritable.append(line)
+            elif section == "unr":
+                unreadable.append(line)
+
+    return {
+        "user": user,
+        "error": "; ".join(errors),
+        "readable_secrets": readable_secrets,
+        "unwritable": unwritable,
+        "unreadable": unreadable,
+    }
 
 
 def _acl_entry_xattr(path: Path, xattr: str, uid: int) -> tuple[int, int] | None:

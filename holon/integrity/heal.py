@@ -62,7 +62,7 @@ _REPORT_OK = {
     "isolation.half", "isolation.off", "isolation.reach_check", "memory.context_oversize",
     "memory.dangling_link", "memory.fts_parity", "memory.plaintext_secret",
     "memory.supersede_cycle", "metrics.unpriced", "notify.failing", "notify.lag",
-    "notify.unreadable", "redundancy.duplicate", "redundancy.unmeasured",
+    "notify.unreadable", "plugin.health", "redundancy.duplicate", "redundancy.unmeasured",
     "retention.overdue", "runs.expired", "schedule.missed", "runtime.log_errors", "schedule.failing",
     "schedule.nowork", "schedule.refused", "schedule.skipping", "schedule.workdir",
     "schema.migration", "scope.drift", "scope.stray", "security.chair_key",

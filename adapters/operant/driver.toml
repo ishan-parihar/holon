@@ -22,11 +22,17 @@ timeout_s = 3600
 result = "stdout-json"     # a holon_submit call, else the JSON object the reply ends with
 read_only = ""
 read_only_enforced = false
+# Phase 1 honesty flag: operant shares ONE $HERMES_HOME/memory_wire.sqlite across runs on an
+# instance. Declaring `memory_isolated = false` lets the kernel refuse dispatch when
+# `[isolation] require_memory_isolation = true` instead of silently bleeding context across runs.
+memory_isolated = false
 # --no-stream: the non-TUI path prints the final reply as the last output, so the
 # envelope JSON the brief asks for is the last JSON object on stdout.
 
 [env]
 HERMES_HOME = "{ohome}"
+# Scope session identity per run (the one memory-adjacent env var the installed binary honors).
+OPERANT_SESSION_ID = "{run_id}"
 # KB-8 IS NOT DONE, and this line is where the claim was hiding. It used to set
 # `OPERANT_MEMORY_DIR = "{run_memory}"`, with the kernel resolving the placeholder and creating
 # <run>/memory as promised — but operant never reads that variable. VERIFIED 2026-11-16 in the

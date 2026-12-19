@@ -288,6 +288,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[classifier]` | `pass_p_by_model` | {} | per-model thresholds, consulted instead of `pass_p` when the model that ANSWERED is a key here (exact id, or the stem if the id carries a tag). Two models' probabilities are not on one scale (the live instance pins pplx-flash-v13-q4 at 0.62 and d3-nano at 0.5) — so reusing the primary's bar moves every boundary on the day the fallback starts serving. Unknown model takes `pass_p`; a judge that raises closes no work, so an unresolvable threshold must not become a second outage |
 | `[metrics]` | `rubric_agreement_min` | 0.8 | the share of rubric-passed results a sampled verifier also passes; below it the department retro is due |
 | `[isolation]` | `agent_user` | "" (off) | the Unix user agents run as (§11); off, they run as the kernel's user and `holon doctor` warns |
+| `[isolation]` | `require_memory_isolation` | false | when true, refuses dispatch to any driver declaring `memory_isolated = false` (prevents silent cross-run memory bleed) |
 | `[isolation]` | `broker`, `runner` | `@holon-broker-<instance>`, `@holon-runner-<instance>` | the abstract Unix socket names of the broker and the runner |
 | `[isolation]` | `grants` | [] | trees the agent user may write beyond the departments' `[scope]` roots (workdirs, harness homes) |
 | `[isolation]` | `reads` | [] | trees it may only read (beyond the kernel distribution and the drivers' binaries) |
