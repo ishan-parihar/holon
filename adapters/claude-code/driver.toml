@@ -12,3 +12,4 @@ result = "stdout-json"   # result.json when written; else the JSON in Claude's r
 read_only = "--permission-mode plan"
 act_args = "--permission-mode acceptEdits --allowedTools Bash"
 read_only_enforced = true
+instruction_file = "CLAUDE.md"

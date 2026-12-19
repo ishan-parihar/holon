@@ -16,6 +16,22 @@ from holon.core.paths import Home
 from holon.execution import isolation, runtime_log
 from holon.execution.supervisor_units import LEGACY_UNITS, WATCHDOG_UNITS
 from holon.integrity import backup
+from holon.planes.platform import control_config, harnesses, janitor
+from holon.planes.platform.control_config import (
+    DEFAULT_CONTROL_CONFIG,
+    load_control_config,
+    validate_control_config,
+)
+from holon.planes.platform.harnesses import (
+    discover_harnesses,
+    probe_harnesses,
+    render_harness_shims,
+)
+from holon.planes.platform.janitor import (
+    apply_janitor_plan,
+    rollback_janitor_batch,
+    scan_workspace,
+)
 
 PLANE = {
     "id": "platform",
@@ -103,17 +119,29 @@ def backup_status(k) -> dict[str, Any]:
 
 
 __all__ = [
+    "DEFAULT_CONTROL_CONFIG",
     "DISK_ERROR_PCT",
     "DISK_WARN_PCT",
     "LEGACY_UNITS",
     "PLANE",
     "WATCHDOG_UNITS",
+    "apply_janitor_plan",
     "backup",
     "backup_status",
+    "control_config",
     "db_health",
+    "discover_harnesses",
     "disk_status",
+    "harnesses",
     "isolation",
     "isolation_probe",
     "isolation_reach",
+    "janitor",
+    "load_control_config",
+    "probe_harnesses",
+    "render_harness_shims",
+    "rollback_janitor_batch",
     "runtime_snapshot",
+    "scan_workspace",
+    "validate_control_config",
 ]

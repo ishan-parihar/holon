@@ -44,3 +44,17 @@ provider of its own). The key file is read at run time; keep it mode 0600.
   `HERMES_STREAM_STALE_TIMEOUT` and `HERMES_API_TIMEOUT` (`--stall-timeout`, default 300 s).
 - Skills exported to Hermes serve every instance: `$holon` is rendered as `${HOLON:-holon}`, the
   command each run exports, never one instance's path.
+
+## Boardroom Integration
+
+Hermes Agent serves as the primary interactive Boardroom harness (`boardroom_capable = true`):
+
+```sh
+holon board pack                          # generate immutable BP-YYYY-WNN snapshot
+holon board prompt BP-YYYY-WNN            # compile cold-start BOARD_PACK.md + minutes tail
+holon board decide BP-YYYY-WNN D-01 approve "verified hash and SMART target"
+```
+
+The prompt contains only the budgeted `BOARD_PACK.md` (default `<= 24,000` chars), the compact
+tail of `BOARD_MINUTES.md`, and the explicit `holon board decide ...` commands for human-gated
+items (`D-01`, `D-02`, ...).
