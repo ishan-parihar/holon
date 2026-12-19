@@ -914,8 +914,10 @@ DEFAULT_CONFIG = {
                    "drain_timeout_s": 30, "drift_check_s": 10, "restart_backoff_s": 1,
                    "restart_backoff_max_s": 60, "restart_breaker": 5, "watchdog_every_s": 0,
                    "shutdown_hard_s": 75},
-    # Phase 7 opt-in multi-repo control-plane cycle (disabled by default for legacy compat).
-    "control_plane": {"enabled": False},
+    # Phase 7/8B opt-in multi-repo control-plane cycle (disabled by default for legacy compat).
+    "control_plane": {"enabled": False, "enqueue_evolution": False},
+    # Phase 8B opt-in objective-graph task binding checks (auto-active in multi_repo mode).
+    "graph": {"validate_objective_links": False, "strict_objective_binding": False},
     # Phase 5/6 immune anti-starvation lane quotas & cooldowns (`control_config.py`).
     "immune": {"base_cooldown_h": 6.0, "max_cooldown_h": 168.0,
                "operational_min_pct": 60, "immune_max_pct": 25, "evolution_min_pct": 15},

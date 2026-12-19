@@ -42,10 +42,17 @@ class LaneConfig:
 def allocate_slots(
     total_slots: int,
     demand: dict[str, int],
-    config: LaneConfig | None = None,
+    config: LaneConfig | dict | None = None,
 ) -> dict[str, int]:
     """Deterministically allocate `total_slots` across `operational`, `immune`, and `evolution`."""
-    cfg = config or LaneConfig()
+    if isinstance(config, dict):
+        cfg = LaneConfig(
+            operational_min_pct=int(config.get("operational_min_pct", 60)),
+            immune_max_pct=int(config.get("immune_max_pct", 25)),
+            evolution_min_pct=int(config.get("evolution_min_pct", 15)),
+        )
+    else:
+        cfg = config or LaneConfig()
     slots = max(0, int(total_slots))
     dem = {lane: max(0, int(demand.get(lane, 0) or 0)) for lane in LANES}
     alloc = {"operational": 0, "immune": 0, "evolution": 0}

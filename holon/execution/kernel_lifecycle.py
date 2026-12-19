@@ -108,6 +108,10 @@ class LifecycleMixin:
             return None
         node, run = got
         work = self.work.work_of(node)
+        if node["stage"] == "execute":
+            from holon.execution import plane_bridge as _pb
+            if not _pb.enforce_execute_claim_gate(self, who, node, work, run):
+                return None
         try:   # G8: only the acting stage carries a department's secrets — a missing key file
             # must refuse an execute, never stop an observer from looking
             secrets_env = self._dept_secrets(self._dept_slug(node["dept_id"])) if node["stage"] == "execute" else {}
@@ -1004,6 +1008,12 @@ class LifecycleMixin:
                 self.work._event("run", run_id, None, None,
                                  "peer claims disagree: " +
                                  "; ".join(c["locus"] for c in contradictions)[:400])
+        # Phase 8B: closed-loop N-ops evolution tracking (only when control_plane.enabled=true).
+        try:
+            from holon.execution import plane_bridge as _pb
+            _pb.record_evolution_progress(self, work, run, stage, env, out, exit_code)
+        except Exception:
+            pass
         return {**out, "stage": stage}
 
     def _hold_for_merge_audit(self, run: dict, work: dict, node: dict, promo: dict) -> None:

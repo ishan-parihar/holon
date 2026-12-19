@@ -119,9 +119,12 @@ class Kernel(
     OperationsMixin,
 ):
     def __init__(self, home: Home, actor: str = CHAIR, readonly: bool = False,
-                 allow_behind: bool = False):
+                 allow_behind: bool = False, work_db_path: Path | str | None = None,
+                 shard_id: str | None = None):
         self.home = home
         self.actor = actor
+        self.work_db_path = Path(work_db_path) if work_db_path is not None else home.work_db
+        self.shard_id = shard_id
         # AGENTS.md: "read live state only with mode=ro ... before you conclude." An audit,
         # a doctor run and a survey all reason about state that already exists, and every
         # one of them used to construct the write side of it: `connect` defaults to
@@ -135,7 +138,8 @@ class Kernel(
         self.readonly = readonly
         if not readonly:
             home.ensure()
-        self.wconn = connect(home.work_db, readonly=readonly)
+            self.work_db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.wconn = connect(self.work_db_path, readonly=readonly)
         self.mconn = connect(home.memory_db, readonly=readonly)
         if readonly:
             # A read-only open skips `init_or_check` entirely — which is what lets a diagnostic
@@ -181,6 +185,16 @@ class Kernel(
         # through this binding rather than naming a harness (law 2).
         failure.bind_home(home)
         self.work = Work(self.wconn, actor, KernelRules(self))
+        # Phase 8B: enable Work._add_work objective binding validation automatically on
+        # multi_repo workspaces (or when explicitly opted in via [graph] validate_objective_links).
+        from holon.core.topology import layout_mode as _layout_mode
+        _gcfg = self.config.get("graph") or {}
+        if _layout_mode(self.home.root) == "multi_repo" or bool(_gcfg.get("validate_objective_links", False)):
+            self.work.validate_objective_links = True
+            self.work.strict_objective_binding = bool(_gcfg.get("strict_objective_binding", False))
+            self.work.objective_graph_loader = lambda: __import__(
+                "holon.graph.loader", fromlist=["load_workspace_graph"]
+            ).load_workspace_graph(self.home.root)
         # THE BREAKER IS LIVE ONLY WHEN THE CHAIR ARMED IT. `healing.breaker_enabled` defaults to
         # false, and the default holds: the heartbeat imports the working tree, so a gate nobody
         # tested must not start refusing claims on the next tick. With it off, `work.breaker` is

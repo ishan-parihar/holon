@@ -391,6 +391,46 @@ def run_migration(home: Path, kernel_repo: Path, *, target: Path | None = None,
 
     init_workspace(target_root, init_git=True)
     paths = TopologyPaths(target_root)
+    # Write v2 staged holon.toml defaults (opt-in active control plane & contract_scoped).
+    staged_toml = target_root / "holon.toml"
+    if not staged_toml.exists():
+        staged_toml.write_text(
+            '[autonomy]\n'
+            'mode = "contract_scoped"\n\n'
+            '[control_plane]\n'
+            'enabled = true\n'
+            'enqueue_evolution = true\n\n'
+            '[graph]\n'
+            'validate_objective_links = true\n'
+            'strict_objective_binding = false\n\n'
+            '[immune]\n'
+            'base_cooldown_h = 6.0\n'
+            'max_cooldown_h = 168.0\n'
+            'operational_min_pct = 60\n'
+            'immune_max_pct = 25\n'
+            'evolution_min_pct = 15\n\n'
+            '[evolution]\n'
+            'emp_ops_n = 5\n'
+            'emp_fail_streak = 2\n'
+            'emp_cooldown_m = 15\n'
+            'hod_emp_evolutions_n = 5\n'
+            'hod_ops_n = 25\n'
+            'hod_cooldown_h = 6\n'
+            'ceo_hod_audits_n = 6\n'
+            'ceo_ops_n = 100\n'
+            'ceo_cooldown_h = 24\n'
+            'staleness_days = 7\n\n'
+            '[janitor]\n'
+            'enabled = true\n'
+            'max_git_blob_mb = 5.0\n'
+            'quarantine_retention_days = 30\n'
+            'auto_apply = false\n\n'
+            '[board]\n'
+            'budget_chars = 24000\n'
+            'freshness_days = 7\n'
+            'default_cadence = "weekly"\n',
+            encoding="utf-8",
+        )
     depts_dir = home / "departments"
     work_db = _resolve_legacy_db(home, "execution/runtime/work.db", "work.db")
     applied: dict = {

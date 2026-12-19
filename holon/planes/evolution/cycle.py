@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from holon.core.topology import TopologyPaths
+from holon.planes.evolution.briefs import compile_evolution_brief
 from holon.planes.evolution.constitutional_gate import (
     default_kernel_gate_db_path,
     list_mutations,
@@ -65,6 +66,66 @@ def _board_pack_freshness(home: Path, now: datetime, freshness_days: int) -> dic
     }
 
 
+def _enqueue_due_evolutions(
+    kernel: Any,
+    due: list[Any],
+    *,
+    clusters: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Materialize each due trigger into 1 deduplicated `evolution`-lane task."""
+    enqueued: list[dict[str, Any]] = []
+    if kernel is None or getattr(kernel, "readonly", False):
+        return enqueued
+    for t in due:
+        pref = f"evolution:{t.scope_key}"
+        existing = kernel.wconn.execute(
+            "SELECT id FROM tasks WHERE stage IS NULL AND task_class='evolution' "
+            "AND project_ref=? AND status IN ('open','blocked','waiting','needs_input') LIMIT 1",
+            (pref,),
+        ).fetchone()
+        if existing is not None:
+            continue
+        ctx: dict[str, Any] = {}
+        if t.altitude == "ceo" and clusters:
+            ctx["cross_venture_clusters"] = [
+                f"{c['failure_class']} across {','.join(c['ventures'])} ({c['total_hits']} hits)"
+                for c in clusters
+            ]
+        brief_md = compile_evolution_brief(
+            t.altitude,
+            t.scope_id,
+            ctx,
+            cold_start=(t.mode == "cold_start"),
+        )
+        dept_arg: str | None = None
+        if t.altitude in ("emp", "hod") and t.scope_id:
+            cand = t.scope_id.split(":", 1)[0]
+            try:
+                kernel.org.dept(cand)
+                dept_arg = cand
+            except Exception:
+                dept_arg = None
+        w = kernel.work.add_work(
+            f"Evolution: {t.scope_key} ({t.reason})",
+            brief_md,
+            dept=dept_arg,
+            project_ref=pref,
+            task_class="evolution",
+            source="kernel",
+            priority=1 if t.priority == "critical" else 2,
+            lane="full",
+            expand=True,
+        )
+        enqueued.append({
+            "task_id": w["id"],
+            "scope_key": t.scope_key,
+            "altitude": t.altitude,
+            "reason": t.reason,
+            "mode": t.mode,
+        })
+    return enqueued
+
+
 def run_control_plane_cycle(
     home: Path | str,
     *,
@@ -74,6 +135,8 @@ def run_control_plane_cycle(
     signals: dict[str, dict[str, Any]] | None = None,
     config_raw: dict[str, Any] | None = None,
     readonly: bool = True,
+    enqueue_evolution: bool = False,
+    enqueue_kernel: Any = None,
 ) -> dict[str, Any]:
     """Evaluate one deterministic control-plane cycle snapshot (zero side effects when `readonly=True`)."""
     root = Path(home)
@@ -147,12 +210,18 @@ def run_control_plane_cycle(
     # 5. Board pack freshness check (pure filesystem read — zero cycle with governance.board).
     freshness = _board_pack_freshness(root, dt, int(brd_cfg["freshness_days"]))
 
+    # 6. Optional closed-loop evolution task materialization (never runs when readonly=True).
+    enqueued: list[dict[str, Any]] = []
+    if not readonly and enqueue_evolution and enqueue_kernel is not None and due:
+        enqueued = _enqueue_due_evolutions(enqueue_kernel, due, clusters=clusters)
+
     return {
         "home": str(root),
         "evaluated_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "config_errors": cfg_errors,
         "demand": demand,
         "allocation": allocation,
+        "enqueued": enqueued,
         "immune": {
             "open_incidents": len(open_incidents),
             "cross_venture_clusters": len(clusters),

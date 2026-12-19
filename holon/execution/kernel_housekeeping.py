@@ -1509,6 +1509,30 @@ class HousekeepingMixin:
         return False
 
     def _incident(self, title: str, intent: str) -> dict | None:
+        # Phase 8B: when control_plane is enabled, route failures into the fingerprinted
+        # `immune_incidents` ledger and suppress raw work.db Incident: spam unless escalated to ceo.
+        from holon.core import runtime_hooks
+        from holon.execution import plane_bridge as _pb
+        if _pb.is_control_plane_enabled(self.config):
+            _rec = runtime_hooks.get("immune.record_failure")
+            if _rec is not None:
+                _inc = _rec(
+                    _pb.immune_db_path(self.home.root),
+                    repo=str(getattr(self, "shard_id", None) or ""),
+                    process_id="",
+                    failure_class="incident",
+                    error_text=f"{title}\n{intent}",
+                    title=title,
+                    evidence=intent[:500],
+                )
+                if _inc.get("owner_altitude") != "ceo":
+                    return {
+                        "immune_incident": _inc["id"],
+                        "action": _inc.get("action"),
+                        "hit_count": _inc.get("hit_count", 1),
+                        "title": title,
+                    }
+                title = f"Incident: [CEO cluster {_inc['cause_hash'][:8]}] {title}"
         dept = self.config["healing"]["incident_dept"]
         try:
             self.org.dept(dept)
