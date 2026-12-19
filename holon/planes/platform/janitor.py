@@ -21,14 +21,15 @@ from pathlib import Path
 from typing import Any
 
 from holon.capabilities import kb as _kb
-from holon.core.secrets import is_sensitive_path, scan_text_for_secrets
+from holon.core.secrets import is_sensitive_path, scan_text_for_secret_alerts
 from holon.core.topology import HEAVY_MEDIA_EXTS, REPO_SUBDIRS, TopologyPaths
-from holon.planes.platform.layout_manifest import load_layout_manifest
+from holon.planes.platform.layout_manifest import load_layout_manifest, rule_for_path
 
 # Categories emitted by `scan_workspace`.
 CAT_STRAY_TMP_OR_BAK = "STRAY_TMP_OR_BAK"
 CAT_MISPLACED_DOC = "MISPLACED_DOC"
 CAT_OVERSIZED_MEDIA = "OVERSIZED_TRACKED_MEDIA"
+CAT_TRACKED_DB = "TRACKED_DB"
 CAT_STRAY_PROCESS = "STRAY_PROCESS_ARTIFACT"
 CAT_EMPTY_DIR = "EMPTY_DIR"
 CAT_BROKEN_SYMLINK = "BROKEN_SYMLINK"
@@ -85,9 +86,10 @@ _MISPLACED_DOC_RE = re.compile(
     r"^(?:report.*\.md|STATUS.*\.md|TODO.*\.md|.*-PLAN\.md|classify-.*\.md|audit-.*\.md)$",
     re.IGNORECASE,
 )
-_MEDIA_OR_DB_EXTS: frozenset[str] = HEAVY_MEDIA_EXTS | frozenset({
-    ".sqlite3", ".sqlite-wal", ".sqlite-shm", ".db-wal", ".db-shm",
+_DB_EXTS: frozenset[str] = frozenset({
+    ".db", ".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm", ".db-wal", ".db-shm",
 })
+_MEDIA_EXTS: frozenset[str] = HEAVY_MEDIA_EXTS - _DB_EXTS
 _TEXT_SCAN_EXTS: frozenset[str] = frozenset({
     ".py", ".toml", ".yaml", ".yml", ".json", ".md", ".sh", ".cfg", ".ini", ".txt",
 })
@@ -213,7 +215,7 @@ def _looks_like_secret(rel_posix: str, path: Path) -> tuple[bool, str]:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False, ""
-    kinds = scan_text_for_secrets(text)
+    kinds = scan_text_for_secret_alerts(text)
     if kinds:
         return True, f"secret content pattern ({kinds[0]})"
     return False, ""
@@ -258,6 +260,7 @@ def _scan_one_repo(
 ) -> list[JanitorFinding]:
     findings: list[JanitorFinding] = []
     corpus = _collect_repo_text_corpus(repo_root)
+    layout_entries, _ = load_layout_manifest(repo_root)
     slug = _repo_slug(ns)
     ns_dir = _safe_ns_dir(ns)
     secret_rels: set[str] = set()
@@ -354,12 +357,32 @@ def _scan_one_repo(
                 ))
                 continue
 
-            # 3. OVERSIZED_TRACKED_MEDIA
-            if fp.suffix.lower() in _MEDIA_OR_DB_EXTS or size > max_git_blob_bytes:
+            # 3a. TRACKED_DB (honoring layout.toml `allow_small_readonly_db` + `max_db_mb`)
+            ext_low = fp.suffix.lower()
+            if ext_low in _DB_EXTS:
+                rule = rule_for_path(layout_entries, rel_posix)
+                if rule is not None and rule.allow_small_readonly_db and size <= int(rule.max_db_mb * 1024 * 1024):
+                    continue
+                ref = _is_referenced(rel_posix, fn, corpus)
+                findings.append(JanitorFinding(
+                    category=CAT_TRACKED_DB,
+                    repo=ns,
+                    rel_path=rel_posix,
+                    abs_path=str(fp),
+                    suggested_dest=f"var/media/{slug}/{rel_posix}",
+                    size_bytes=size,
+                    reason=f"tracked database file ({ext_low}); move to var/ or declare allow_small_readonly_db in layout.toml",
+                    auto_movable=not ref,
+                    blocked_referenced=ref,
+                ))
+                continue
+
+            # 3b. OVERSIZED_TRACKED_MEDIA (non-DB heavy media or blobs > max_git_blob_mb)
+            if ext_low in _MEDIA_EXTS or size > max_git_blob_bytes:
                 ref = _is_referenced(rel_posix, fn, corpus)
                 why = (
-                    f"heavy media/DB extension ({fp.suffix.lower()})"
-                    if fp.suffix.lower() in _MEDIA_OR_DB_EXTS
+                    f"heavy media extension ({ext_low})"
+                    if ext_low in _MEDIA_EXTS
                     else f"exceeds max_git_blob_mb ({size / (1024 * 1024):.2f} MB)"
                 )
                 findings.append(JanitorFinding(
@@ -433,7 +456,6 @@ def _scan_one_repo(
                 ))
 
     # 5. EMPTY_DIR (bottom-up, excluding protected & canonical/declared empty layout dirs).
-    layout_entries, _ = load_layout_manifest(repo_root)
     empty_keep = _CANONICAL_EMPTY_KEEP | frozenset({
         "archive", "docs/ephemeral", "docs/plans", "docs/audit", "docs/reports",
         *(e.path for e in layout_entries),
@@ -528,7 +550,7 @@ def apply_janitor_plan(
         src = Path(f.abs_path)
         if not src.exists() and not src.is_symlink():
             continue
-        if f.category == CAT_OVERSIZED_MEDIA:
+        if f.category in (CAT_OVERSIZED_MEDIA, CAT_TRACKED_DB):
             dst = tp.media(_repo_slug(f.repo)) / f.rel_path
         else:
             dst = qroot / bid / _safe_ns_dir(f.repo) / f.rel_path
@@ -1004,6 +1026,7 @@ __all__ = [
     "CAT_EMPTY_DIR",
     "CAT_MISPLACED_DOC",
     "CAT_OVERSIZED_MEDIA",
+    "CAT_TRACKED_DB",
     "CAT_SECRET_IN_REPO",
     "CAT_STRAY_PROCESS",
     "CAT_STRAY_TMP_OR_BAK",

@@ -62,6 +62,8 @@ class LayoutDirEntry:
     ttl_days: int = 14
     retention: str = "active"
     override_reason: str = ""
+    allow_small_readonly_db: bool = False
+    max_db_mb: float = 5.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -144,6 +146,9 @@ def render_layout_toml(entries: list[LayoutDirEntry], *, schema_version: int = 1
         ])
         if e.override_reason:
             lines.append(f"override_reason = {_toml_str(e.override_reason)}")
+        if e.allow_small_readonly_db:
+            lines.append("allow_small_readonly_db = true")
+            lines.append(f"max_db_mb = {float(e.max_db_mb):g}")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -176,6 +181,9 @@ def _parse_entry(raw: dict[str, Any]) -> LayoutDirEntry:
         raise ValueError(f"layout entry {path!r}: max_chars must be >= 200")
     if ttl_days < 1:
         raise ValueError(f"layout entry {path!r}: ttl_days must be >= 1")
+    max_db_mb = float(raw.get("max_db_mb", 5.0))
+    if max_db_mb <= 0:
+        raise ValueError(f"layout entry {path!r}: max_db_mb must be > 0")
     return LayoutDirEntry(
         path=path,
         purpose=purpose,
@@ -188,6 +196,8 @@ def _parse_entry(raw: dict[str, Any]) -> LayoutDirEntry:
         ttl_days=ttl_days,
         retention=retention,
         override_reason=str(raw.get("override_reason", "") or "").strip(),
+        allow_small_readonly_db=bool(raw.get("allow_small_readonly_db", False)),
+        max_db_mb=max_db_mb,
     )
 
 

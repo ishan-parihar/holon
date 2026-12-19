@@ -6,6 +6,7 @@ Thin L4 read-only CLI wiring delegating to `holon.capabilities.brief` (L1).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from holon.capabilities import brief as brief_mod
@@ -26,12 +27,15 @@ from holon.cli._core import _out, arg, command
     readonly=True,
 )
 def cmd_brief(args, k):
+    cwd = args.auto_cwd
+    if cwd is None and (args.altitude is None or args.scope is None):
+        cwd = os.getcwd()
     res = brief_mod.compile_brief(
         Path(k.home.root),
         altitude=args.altitude,
         scope=args.scope,
         budget_chars=args.budget,
-        cwd=args.auto_cwd,
+        cwd=cwd,
         task_hint=args.task_hint,
     )
     if args.fmt == "json":

@@ -326,6 +326,17 @@ def compile_brief(
         s3_parts.append("- Skills: " + ", ".join(f"`{sk}`" for sk in inv["skills"][:15]))
     if inv["services"]:
         s3_parts.append("- Shared services: " + ", ".join(f"`{sv}`" for sv in inv["services"]))
+    try:
+        from holon.capabilities import cap_dirs as _cap_dirs, plugins as _plugins
+        from holon.core.paths import Home as _Home
+        plug_lines = _plugins.summary_lines(_Home(root), limit=5)
+        cap_lines = _cap_dirs.summary_lines(root, dept=slug, limit=8)
+        if plug_lines:
+            s3_parts.append("- Installed plugins:\n" + "\n".join(f"  {ln}" for ln in plug_lines))
+        if cap_lines:
+            s3_parts.append("- Native capabilities:\n" + "\n".join(f"  {ln}" for ln in cap_lines))
+    except Exception:
+        pass
     s3 = "\n".join(s3_parts)
 
     # 4. Canonical Write-Path Contract (priority 3 — upstream Janitor!)

@@ -510,6 +510,146 @@ def decompose(home: Home, plugin_id: str | None = None,
     return {"ceiling": loc_ceiling, "candidates": out}
 
 
+def inspect_plugin(home: Home, plugin_id: str) -> dict:
+    """Read-only inspection of one installed plugin: manifest, hooks, skills, scripts, panes."""
+    pid = (plugin_id or "").strip()
+    if not pid or "/" in pid or ".." in pid or not ID_RE.match(pid):
+        raise PluginError(f"invalid plugin id {plugin_id!r}; run `holon plugin list` to see installed plugins")
+    pdir = plugins_dir(home) / pid
+    mf = pdir / PLUGIN_FILE
+    if not pdir.is_dir() or not mf.is_file():
+        raise PluginError(f"plugin {pid!r} is not installed under {plugins_dir(home)}; run `holon plugin list`")
+    raw_text = mf.read_text(encoding="utf-8")
+    v = validate(raw_text, source=str(mf))
+    data = tomllib.loads(raw_text) if v["ok"] or not any("valid TOML" in e for e in v["errors"]) else {}
+    skills: list[str] = []
+    sk_root = pdir / "skills"
+    if sk_root.is_dir():
+        skills = sorted(p.name for p in sk_root.iterdir() if p.is_dir() and not p.name.startswith("."))
+    scripts: list[str] = []
+    seen: set[str] = set()
+    for base in (pdir / "scripts", pdir / "tools"):
+        if base.is_dir():
+            for f in sorted(base.iterdir()):
+                if f.is_file() and f.suffix in (".py", ".sh", ".bash"):
+                    rel = f.relative_to(pdir).as_posix()
+                    if rel not in seen:
+                        seen.add(rel)
+                        scripts.append(rel)
+    if sk_root.is_dir():
+        for f in sorted(sk_root.glob("*/scripts/*")):
+            if f.is_file() and f.suffix in (".py", ".sh", ".bash"):
+                rel = f.relative_to(pdir).as_posix()
+                if rel not in seen:
+                    seen.add(rel)
+                    scripts.append(rel)
+    panes = list(data.get("panes") or (data.get("dashboard") or {}).get("panes") or [])
+    commands = data.get("commands") or data.get("cli") or {}
+    return {
+        "id": pid,
+        "path": str(pdir),
+        "version": (v.get("plugin") or {}).get("version"),
+        "kind": (v.get("plugin") or {}).get("kind"),
+        "ok": bool(v.get("ok")),
+        "errors": v.get("errors") or [],
+        "hooks": v.get("hooks") or [],
+        "skills": skills,
+        "scripts": scripts,
+        "commands": commands,
+        "panes": panes,
+        "health_cmd": (v.get("plugin") or {}).get("health_cmd") or "",
+    }
+
+
+def call_plugin(
+    home: Home,
+    plugin_id: str,
+    action: str,
+    extra_args: list[str] | None = None,
+    *,
+    timeout_s: int = HEALTH_TIMEOUT_S,
+) -> dict:
+    """Invoke a declared command/action or safe script inside an installed plugin directory."""
+    import os
+    import sys
+
+    detail = inspect_plugin(home, plugin_id)
+    pdir = Path(detail["path"]).resolve()
+    act = (action or "").strip()
+    if not act:
+        raise PluginError(
+            f"action is required for plugin {plugin_id!r}; scripts={detail['scripts']}, health='health'"
+        )
+    if act == "health" and detail["health_cmd"]:
+        hr = _health(pdir, detail["health_cmd"])
+        return {"ok": bool(hr.get("ok")), "plugin": plugin_id, "action": "health", **hr}
+
+    cmds = detail.get("commands") if isinstance(detail.get("commands"), dict) else {}
+    cand: Path | None = None
+    base_args: list[str] = []
+    if act in cmds:
+        spec = cmds[act]
+        raw_t = spec.get("target") if isinstance(spec, dict) else (spec if isinstance(spec, str) else "")
+        if raw_t:
+            direct = (pdir / raw_t).resolve()
+            try:
+                direct.relative_to(pdir)
+                if direct.is_file():
+                    cand = direct
+                    if isinstance(spec, dict) and isinstance(spec.get("args"), list):
+                        base_args = [str(a) for a in spec["args"]]
+            except ValueError as exc:
+                raise PluginError(f"plugin command {act!r} escapes {pdir}") from exc
+    if cand is None:
+        for s in detail["scripts"]:
+            if s == act or Path(s).name == act or Path(s).stem == act:
+                cand = (pdir / s).resolve()
+                break
+    if cand is None or not cand.is_file():
+        raise PluginError(
+            f"unknown action {act!r} for plugin {plugin_id!r}; run `holon plugin inspect {plugin_id}`"
+        )
+    rel = cand.relative_to(pdir).as_posix()
+    argv = [sys.executable, str(cand)] if cand.suffix == ".py" else (
+        ["bash", str(cand)] if cand.suffix in (".sh", ".bash") else [str(cand)]
+    )
+    argv.extend(base_args)
+    if extra_args:
+        argv.extend(str(a) for a in extra_args)
+    env = {**os.environ, "HOLON_HOME": str(home.root)}
+    r = subprocess.run(argv, cwd=pdir, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
+    return {
+        "ok": r.returncode == 0,
+        "plugin": plugin_id,
+        "action": rel,
+        "argv": argv,
+        "rc": r.returncode,
+        "stdout": r.stdout,
+        "stderr": r.stderr,
+    }
+
+
+def summary_lines(home: Home, *, limit: int = 8) -> list[str]:
+    """Tight 1-line-per-installed-plugin summary for `holon brief` and `compile_context`."""
+    rows = installed(home)
+    lines: list[str] = []
+    for r in rows[:limit]:
+        pid = r.get("id")
+        if not pid:
+            continue
+        try:
+            d = inspect_plugin(home, pid)
+            sc = len(d["scripts"])
+            sk = len(d["skills"])
+            lines.append(
+                f"- plugin/{pid} v{d['version'] or '?'} [{d['kind'] or '?'}] "
+                f"skills={sk} scripts={sc} (`holon plugin inspect {pid}`)"
+            )
+        except Exception:
+            lines.append(f"- plugin/{pid} v{r.get('version') or '?'} [{r.get('kind') or '?'}] (`holon plugin inspect {pid}`)")
+    return lines
+
+
 def consolidate(k) -> dict:
     """Delegate cross-registry redundancy consolidation to `holon.planes.registry.consolidate`."""
     from holon.core import runtime_hooks

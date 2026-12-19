@@ -602,6 +602,17 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                          " — pooling grants presence and reads, never the pen.")
             b.add("Capabilities (what this run may use — prefer the named route)",
                   "\n".join(block))
+    try:
+        from holon.capabilities import cap_dirs as _cap_dirs, plugins as _plugins
+        native_lines = (
+            _plugins.summary_lines(home, limit=5)
+            + _cap_dirs.summary_lines(home, dept=task_dept or (employee.get("dept") if employee else None), limit=8)
+        )
+        if native_lines:
+            b.add("Installed plugins & capability folders (native CLI: `holon plugin`, `holon cap`)",
+                  "\n".join(native_lines))
+    except Exception:
+        pass
     if stage == "retro":
         b.add("History of this work", _history(work, task_id))
         if task.get("task_class") == "retro" and task_dept:

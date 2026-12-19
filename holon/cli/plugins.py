@@ -103,6 +103,33 @@ def cmd_plugin_decompose(args, k):
     _out(args, r, "\n".join(f"{c['id']}: {c['why']}" for c in r.get("candidates") or [])
            or "no plugin past the decompose thresholds")
 
+@command("plugin inspect", "any", "inspect one installed plugin's skills, scripts, hooks, and panes",
+         arg("id"), mutates=False, readonly=True)
+def cmd_plugin_inspect(args, k):
+    from holon.capabilities import plugins
+    r = plugins.inspect_plugin(k.home, args.id)
+    lines = [
+        f"{r['id']} v{r['version']} [{r['kind']}] ok={r['ok']}",
+        f"  skills:  {', '.join(r['skills']) or '(none)'}",
+        f"  scripts: {', '.join(r['scripts'][:12]) or '(none)'}",
+        f"  hooks:   {len(r['hooks'])}  panes: {len(r['panes'])}",
+    ]
+    if r["health_cmd"]:
+        lines.append(f"  health:  {r['health_cmd']}")
+    _out(args, r, "\n".join(lines))
+
+
+@command("plugin call", "employee", "invoke a declared action, script, or `health` on an installed plugin",
+         arg("id"), arg("action"),
+         arg("--arg", dest="call_args", action="append", default=[], help="argument passed through (repeatable)"))
+def cmd_plugin_call(args, k):
+    from holon.capabilities import plugins
+    r = plugins.call_plugin(k.home, args.id, args.action, list(args.call_args or []))
+    text = (r.get("stdout") or "").rstrip() or (r.get("stderr") or "").rstrip() or f"rc={r.get('rc')}"
+    _out(args, r, text)
+    return 0 if r.get("ok") else (r.get("rc") or 1)
+
+
 @command("plugin consolidate", "chair", "duplicate hooks across skills, units and automations, grouped", mutates=False)
 def cmd_plugin_consolidate(args, k):
     from holon.planes import registry

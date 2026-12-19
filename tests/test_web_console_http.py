@@ -84,14 +84,13 @@ class _HttpBase(unittest.TestCase):
 
     def setUp(self):
         import holon_web
-        # Isolate from the LIVE instance's lockscreen config: the gate reads
-        # $HOLON_HOME/holon.toml, and the live home now says mode=always —
-        # these tests pin their own (empty) home so the Wave-2 contract runs
-        # unchanged regardless of the deployed instance's settings.
+        # Isolate from the LIVE instance's lockscreen config: the gate now
+        # fails closed (`mode=always`) by default, so Wave-2 loopback contract
+        # tests explicitly opt in to `tunnel` mode against an empty temp home.
         self._saved_env = {k: os.environ.get(k) for k in
                            ("HOLON_HOME", "HOLON_WEB_LOCKSCREEN_MODE")}
         os.environ["HOLON_HOME"] = tempfile.mkdtemp(prefix="holon-http-test-")
-        os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None)
+        os.environ["HOLON_WEB_LOCKSCREEN_MODE"] = "tunnel"
         self.addCleanup(self._restore_env)
         self.web = holon_web
         self.writes = []
