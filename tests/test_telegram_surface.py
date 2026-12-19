@@ -574,7 +574,14 @@ class TheNeedsPaneReadsTheDigestNotTheWorkRow(unittest.TestCase):
     PORT = 18712
 
     def setUp(self):
+        import os, tempfile
+        from unittest import mock
         import adapters.web.holon_web as web
+        self._tmp_home = tempfile.TemporaryDirectory(prefix="holon-tg-needs-")
+        self._env_patch = mock.patch.dict(
+            os.environ, {"HOLON_HOME": self._tmp_home.name, "HOLON_WEB_LOCKSCREEN_MODE": "tunnel"},
+        )
+        self._env_patch.start()
         web.READS.clear()
         web.READS.update(web._default_reads())
 
@@ -582,6 +589,8 @@ class TheNeedsPaneReadsTheDigestNotTheWorkRow(unittest.TestCase):
         import adapters.web.holon_web as web
         web.READS.clear()
         web.READS.update(web._default_reads())
+        self._env_patch.stop()
+        self._tmp_home.cleanup()
 
     def _get(self, path, headers=None):
         import http.client
@@ -695,9 +704,20 @@ class TheLoopbackConsoleServesTheChair(unittest.TestCase):
         it from the real defaults before every test -- a shared mutable registry is the same defect
         class as two copies of one rule, and the leak shows up as a test proving the stub against
         itself. MEASURED 2026-11-26: the two `health` guards kept seeing the earlier test's stub."""
+        import os, tempfile
+        from unittest import mock
         import adapters.web.holon_web as web
+        self._tmp_home = tempfile.TemporaryDirectory(prefix="holon-tg-console-")
+        self._env_patch = mock.patch.dict(
+            os.environ, {"HOLON_HOME": self._tmp_home.name, "HOLON_WEB_LOCKSCREEN_MODE": "tunnel"},
+        )
+        self._env_patch.start()
         web.READS.clear()
         web.READS.update(web._default_reads())
+
+    def tearDown(self):
+        self._env_patch.stop()
+        self._tmp_home.cleanup()
 
     def _server(self, rows=(), argv=None, stub_health=True):
         import adapters.web.holon_web as web

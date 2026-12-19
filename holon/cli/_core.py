@@ -789,7 +789,10 @@ def _compact_manifest(m: list[dict]) -> dict:
                 # 75th family a reader tries to run.
                 row["globals"] = True
             if head.get("help"):
-                row["help"] = head["help"][:104]
+                t = " ".join(str(head["help"]).split())
+                if len(t) > 54:
+                    t = t[:54].rsplit(" ", 1)[0].rstrip(" ,;:-(") or t[:54]
+                row["help"] = t
             families.append(row)
         else:
             families.append({"line": f"holon {f} ...", "actor": head["actor"],

@@ -102,19 +102,22 @@ failures and repeated rejections queue a retro whose actions become new work.
 
 ## Harnesses (the employees' bodies)
 
-Five of the six ship an installer (`zeroclaw`, `hermes`, `jcode`, `operant`, `deepseek-harness`);
-`claude-code` is a driver only, with no installer and not yet through conformance. Each installer
+Five of the nine ship an installer (`zeroclaw`, `hermes`, `jcode`, `operant`, `deepseek-harness`);
+`claude-code`, `codex`, `devin`, and `antigravity` are driver-only adapters. Each installer
 takes `--holon-home` and the same model flags, so the runbook above works with any of them by
 changing the path and `--driver`.
 
 | Adapter | Harness | Notes |
 |---|---|---|
 | `adapters/zeroclaw` | [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) | sandboxed agent aliases per scope; Holon as native MCP tools |
-| `adapters/hermes` | [Hermes](https://github.com/nousresearch/hermes-agent) | one-shot sessions; see its README for read-only limits |
+| `adapters/hermes` | [Hermes](https://github.com/nousresearch/hermes-agent) | one-shot sessions & boardroom-capable; see its README for read-only limits |
 | `adapters/jcode` | [jcode](https://github.com/1jehuang/jcode) | about 3 MB per headless session |
-| `adapters/operant` | [Operant](https://github.com/ishan-parihar/operant) | Rust harness; the organization runtime (its `docs/agentic-os/` has the integration plan) |
+| `adapters/operant` | [Operant](https://github.com/ishan-parihar/operant) | Rust harness; `memory_isolated = false` until operant honours per-run memory dir |
 | `adapters/claude-code` | Claude Code | driver only; not yet through conformance |
-| `adapters/deepseek-harness` | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | native bundle (brief, skills, typed submit, policy guard) over an isolated headless profile; an operator Command Center UI (`dashboard/`) for the Chair |
+| `adapters/deepseek-harness` | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | native bundle (brief, skills, typed submit, policy guard) over an isolated headless profile |
+| `adapters/codex` | Codex | driver only; multi-harness shim support |
+| `adapters/devin` | Devin | driver only; multi-harness shim support |
+| `adapters/antigravity` | Antigravity (`agy`) | driver only; active (`agy 1.6.1`) |
 
 Anything else: copy `holon/execution/drivers/generic-shell.toml` into your instance's
 `config/drivers/` and point it at whatever runs one agent turn — or use **pull mode**: any agent

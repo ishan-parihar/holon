@@ -16,6 +16,7 @@ from holon.ux.web_console import (  # noqa: F401
     RateLimiter,
     WebAuth,
     WebAuthNotConfigured,
+    _instance_web_config,
     client_ip,
     host_name,
     is_loopback_host,

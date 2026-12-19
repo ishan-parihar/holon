@@ -2445,17 +2445,18 @@ def pack_genome(k, f: Findings) -> None:
     # which is not in this checkout. Calling it with an empty dict would make it quiet forever --
     # a rule nothing can feed is the unreachable-code defect, so it stays a library the lens's
     # reading pass calls, and this comment is where that is written down.
-    axes = _axis_entities(k.home.root)
-    for ax, problem in genome_axis_problems(axes):
-        f.add("error", "genome.E514", ax, problem)
-    from holon.core.topology import layout_mode
-    if layout_mode(k.home.root) == "multi_repo":
-        from holon.graph import loader as _g_loader, validator as _g_validator
-        g_graph = _g_loader.load_workspace_graph(k.home.root)
-        g_report = _g_validator.validate_workspace(g_graph)
-        for gf in g_report.findings:
-            if gf.severity in ("error", "warning"):
-                f.add(gf.severity, f"graph.{gf.code}", gf.entity_id, gf.message)
+    if k is not None:
+        axes = _axis_entities(k.home.root)
+        for ax, problem in genome_axis_problems(axes):
+            f.add("error", "genome.E514", ax, problem)
+        from holon.core.topology import layout_mode
+        if layout_mode(k.home.root) == "multi_repo":
+            from holon.graph import loader as _g_loader, validator as _g_validator
+            g_graph = _g_loader.load_workspace_graph(k.home.root)
+            g_report = _g_validator.validate_workspace(g_graph)
+            for gf in g_report.findings:
+                if gf.severity in ("error", "warning"):
+                    f.add(gf.severity, f"graph.{gf.code}", gf.entity_id, gf.message)
     script = DIST / "scripts" / "genome"
     if not (script).exists():
         # Genome resolves its root by walking UP for a config. Without one in THIS distribution it
