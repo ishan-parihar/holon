@@ -1,7 +1,7 @@
 """The command catalogue a remote surface reads: the manifest, and the configuration surface.
 
-The Command Center's console (adapters/deepseek-harness/dashboard) builds its forms and its
-argv from `holon help --json`, which is `cli.manifest()`. That makes the manifest a CONTRACT, not
+The web console (adapters/web/holon_web.py) and remote surfaces build forms and argv from
+`holon help --json`, which is `cli.manifest()`. That makes the manifest a CONTRACT, not
 a convenience: what it says about an argument is what a browser is allowed to send.
 
 Two things are pinned here:
