@@ -950,7 +950,7 @@ def cmd_bylaws_promote(args, k):
     p = units.promote(k, args.slug, args.principal.actor)
     _out(args, {"unit": str(p)}, f"promoted {args.slug} -> {p}\n  `holon bylaws sync` to load it")
 
-@command("capability list", "any", "[bylaws unit_services alias; prefer `holon cap` for $HOLON_HOME/capabilities/] search the capability registry: every route this organization "
+@command("capability list", "any", "[bylaws unit_services alias; prefer `holon cap list` for $HOLON_HOME/capabilities/] search the capability registry: every route this organization "
          "owns, by kind, function, utility, owner, unit or free text. The dimension an agentic "
          "loop sorts on (holon capability list --function publish --utility core)",
          arg("--kind"), arg("--function"), arg("--utility"), arg("--unit"), arg("--owner"),
@@ -989,7 +989,7 @@ def cmd_capability_list(args, k):
               f"(kind/function/utility), so no filter on those fields reaches them: "
               f"the sortable set is {total - unfilled}, not {total}.")
 
-@command("capability show", "any", "[bylaws unit_services alias; prefer `holon cap` for $HOLON_HOME/capabilities/] one capability in full: its route, its contract, its taxonomy, "
+@command("capability show", "any", "[bylaws unit_services alias; prefer `holon cap list` for $HOLON_HOME/capabilities/] one capability in full: its route, its contract, its taxonomy, "
          "and the note that says which to prefer", arg("id"), mutates=False, readonly=True)
 def cmd_capability_show(args, k):
     from holon.bylaws import units
@@ -1095,7 +1095,7 @@ def cmd_cap_integrity(args, k):
     # could not see this command at all -- it reads `SystemExit` as "argparse refused the argv".
     return 1 if bad else 0
 
-@command("capability doctor", "any", "[bylaws unit_services alias; prefer `holon cap` for $HOLON_HOME/capabilities/] the capability layer's integrity check: every declared route "
+@command("capability doctor", "any", "[bylaws unit_services alias; prefer `holon cap list` for $HOLON_HOME/capabilities/] the capability layer's integrity check: every declared route "
          "that resolves, every pooled unit with a closed fence, and every first-party capability "
          "that nothing declares (the same finding lint reports, as a command a fleet can run)",
          mutates=False, readonly=True)

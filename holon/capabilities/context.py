@@ -609,7 +609,7 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             + _cap_dirs.summary_lines(home, dept=task_dept or (employee.get("dept") if employee else None), limit=8)
         )
         if native_lines:
-            b.add("Installed plugins & capability folders (native CLI: `holon plugin`, `holon cap`)",
+            b.add("Installed plugins & capability folders (native CLI: `holon plugin`, `holon cap list`)",
                   "\n".join(native_lines))
     except Exception:
         pass

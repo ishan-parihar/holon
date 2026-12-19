@@ -3533,8 +3533,14 @@ class MarkdownTables(KernelCase):
         if lint.is_overlay():
             self.skipTest("an overlay's citations point at its own records and the other stack's; "
                           "measurable here and resolved there")
-        docs = sorted(p for p in repo.rglob("*.md")
-                      if ".git/" not in str(p) and not str(p).startswith(str(repo / "build")))
+        # Only TRACKED markdown is "a document this repo carries": an untracked scratch file
+        # (an `_audit/` dump, a `graphify-out/` report, an uncommitted research pack) is not a
+        # citation the distribution owes a reader, and scanning it made this guard fail on
+        # files no commit could ever fix.
+        import subprocess
+        docs = sorted(repo / rel for rel in subprocess.run(
+            ["git", "ls-files", "*.md"], cwd=repo, capture_output=True, text=True,
+            check=True).stdout.split())
         # paths the law itself places outside this repository, each named for a reason
         outside = {
             "docs/STATUS.md",                        # the operator overlay's own file
@@ -3542,6 +3548,9 @@ class MarkdownTables(KernelCase):
             "docs/lifeos/SCHEMA.md",                 # instance state, generated live, no longer shipped
             "docs/lifeos/RELATIONS.md",              # ditto, named only without its prefix
             "docs/lifeos/DEPARTMENT.md",             # ditto, named by the immutable 2026-11-27 plan
+            "docs/PROGRESS.md",                      # instance state named by the 2026-12 Phase-12A
+                                                     # red-team report (a migrated repo's stale doc,
+                                                     # not a file this distribution carries)
             # ── 2026-12-04 triage: 34 more measured paths, none of which this repository ever
             # carried (`git log --all -- <path>` empty for the suspicious ones; the rest are
             # plainly other projects' records). Every CITER is a dated design record, an archive
@@ -6267,6 +6276,21 @@ class ADeclaredRootIsNotAStray(KernelCase):
                              f"a path the runner was granted is not a stray: {mine}")
         finally:
             _iso.setup_plan = orig
+
+    def test_the_multi_repo_topology_roots_are_vocabulary_not_strays(self):
+        """Found live 2026-12-20: a correctly-laid-out multi_repo instance carried a
+        permanent `scope.stray` warning for `holding/` — the canonical root the whole
+        topology hangs off — because `_vocab` named `ventures/` but not its siblings.
+        The check's own rule is "the kernel owns it"; these five ARE the kernel's
+        topology (core/topology.py), so they belong in the vocabulary."""
+        from holon.integrity import doctor as _d
+        k = self.k
+        for name in ("holding", "services", "plugins", "var", "archive"):
+            (k.home.root / name).mkdir(exist_ok=True)
+        rows = [f for f in _d.run(k) if f["check"] == "scope.stray"]
+        mine = [r for r in rows if any(f"/{n}/" in (r.get("message") or "") or r["message"].startswith(f"{n}/")
+                                       for n in ("holding", "services", "plugins", "var", "archive"))]
+        self.assertFalse(mine, f"canonical topology roots must not read as strays: {mine}")
 
 
 class AnIncidentWarningNamesTheIncidentItMeans(KernelCase):

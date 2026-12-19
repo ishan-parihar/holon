@@ -3111,7 +3111,12 @@ def run(k) -> list[dict]:
     # instance with a repo carried a permanent `scope.stray` warning for a directory the kernel
     # itself made.
     _vocab = {"config", "execution", "capabilities", "bylaws", "skills", "kb", "genome",
-              "adapters", "backups", "ventures", "governance", ".clock", "ad", "isolation", ".git"}
+              "adapters", "backups", "ventures", "governance", ".clock", "ad", "isolation", ".git",
+              # the multi_repo topology's own roots (core/topology.py): holding/, services/,
+              # plugins/, var/ and archive/ are canonical instance structure, not strays --
+              # measured live 2026-12-20, `holding/` alone drew a permanent scope.stray warning
+              # on a correctly-laid-out instance.
+              "holding", "services", "plugins", "var", "archive"}
     # A work's workdir may sit *inside* a root directory no work names directly — the recurring
     # plans point at `<root>/operations/<plan>`, and `operations/` is declared by that use. So every
     # ancestor from the workdir up to the instance root is declared, not only the leaf.
