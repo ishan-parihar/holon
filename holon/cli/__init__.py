@@ -351,6 +351,14 @@ from .workspace import (
     cmd_workspace_sync,
 )
 
+from .graph import (
+    cmd_graph_check_adr,
+    cmd_graph_qa,
+    cmd_graph_scaffold_objective,
+    cmd_graph_tree,
+    cmd_graph_validate,
+)
+
 from .supervisor import (
     cmd_supervisor,
     cmd_supervisor_install,
@@ -451,5 +459,7 @@ _MODULES = (
     "holon.cli.observe",
     "holon.cli.ux",
     "holon.cli.web",
+    "holon.cli.workspace",
+    "holon.cli.graph",
     "holon.cli._dispatch",
 )

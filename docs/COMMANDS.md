@@ -214,6 +214,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon ad show` <id> | any | one finding, decision or design record by id |
 | `holon playbook list` `--dept` | any | playbooks: each operation's and task class's protocol and rubric, with its version |
 | `holon playbook show` `--dept` <name> | any | a playbook: its protocol, rubric, and the evidence its next refinement will read |
+| `holon graph check-adr` `--path` `--fix` | any | check ADR frontmatter casing drift and waiver hygiene (read-only unless --fix) |
+| `holon graph qa` `--venture` `--all` `--format` | any | generate deterministic QA Audit & Process-Level Report (read-only) |
+| `holon graph scaffold-objective` `--venture` `--title` `--level` `--horizon` `--dry-run` | hod | scaffold a new draft SMART objective markdown file (never auto-approved) |
+| `holon graph tree` `--venture` `--all` | any | render the holding/venture objective hierarchy (IN/OB -> P -> {AD, G, KPI, RK}) read-only |
+| `holon graph validate` `--venture` `--all` `--format` `--strict` | any | validate SMART objectives, processes, ADRs, guards, and orphan scripts (read-only) |
 
 ## skills
 

@@ -42,6 +42,7 @@ _RANK = {
     "bylaws": 0,        # [bylaws] role/stage/profile data -- read by everyone, serves everyone
     "core": 0,          # vocab, contract, db, ids, paths
     "capabilities": 1,  # memory, context, skills -- the only writers of their own stores
+    "graph": 1,         # federated SMART objective graph (reads core + capabilities.kb only)
     "integrity": 1,     # lint, doctor, conformance -- read the rest, change nothing
     "execution": 2,     # the kernel: work graph, claims, drivers, the loop
     "cli": 3,           # the command registry

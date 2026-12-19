@@ -310,6 +310,22 @@ def _write_if_missing(path: Path, content: str) -> None:
         path.write_text(content)
 
 
+def _install_blueprint(repo: Path, kind: str) -> None:
+    """Install the canonical Phase 3 architecture blueprint into `genome/kinds/`."""
+    bp_dir = Path(__file__).resolve().parents[2] / "graph" / "blueprints"
+    if kind == "holding":
+        src = bp_dir / "holding-architecture.toml"
+        dest = repo / "genome" / "kinds" / "010-holding-architecture.toml"
+    elif kind in ("venture", "service"):
+        src = bp_dir / "venture-architecture.toml"
+        dest = repo / "genome" / "kinds" / "010-venture-architecture.toml"
+    else:
+        return
+    if src.is_file() and not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def _scaffold_common(repo: Path, kind: str, slug: str, *, init_git: bool = True) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     for sub in REPO_SUBDIRS:
@@ -319,6 +335,7 @@ def _scaffold_common(repo: Path, kind: str, slug: str, *, init_git: bool = True)
     _write_if_missing(repo / "AGENTS.md", render_thin_agents_md(kind, slug))
     ext_ns = () if kind == "holding" else ("holding", "service:opportunity-recon")
     _write_if_missing(repo / "genome.toml", render_genome_toml(kind, slug, external_ns=ext_ns))
+    _install_blueprint(repo, kind)
     if init_git:
         _init_git_repo(repo)
 
