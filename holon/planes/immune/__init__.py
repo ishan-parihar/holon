@@ -12,6 +12,16 @@ from typing import Any
 from holon.execution import breaker
 from holon.execution.incident_cause import CHAIR_MESSAGE_KINDS, incident_cause
 from holon.integrity import doctor, heal
+from holon.planes.immune.incidents import (
+    close_incident,
+    compute_cause_hash,
+    default_immune_db_path,
+    detect_cross_venture_clusters,
+    list_incidents,
+    normalize_error_signature,
+    record_failure,
+)
+from holon.planes.immune.lane_quota import LANES, LaneConfig, allocate_slots
 
 PLANE = {
     "id": "immune",
@@ -23,6 +33,8 @@ PLANE = {
         "heal_verdicts",
         "doctor_check",
         "stagnation_summary",
+        "immune_incidents",
+        "lane_quota",
     ),
     "phase5_hook": "immune_incidents",
 }
@@ -77,12 +89,22 @@ def stagnation_summary(k, *, limit: int = 50) -> dict[str, Any]:
 
 __all__ = [
     "CHAIR_MESSAGE_KINDS",
+    "LANES",
+    "LaneConfig",
     "PLANE",
+    "allocate_slots",
     "breaker",
     "breaker_summary",
+    "close_incident",
+    "compute_cause_hash",
+    "default_immune_db_path",
+    "detect_cross_venture_clusters",
     "doctor_check",
     "heal",
     "heal_verdict_sets",
     "incident_cause",
+    "list_incidents",
+    "normalize_error_signature",
+    "record_failure",
     "stagnation_summary",
 ]

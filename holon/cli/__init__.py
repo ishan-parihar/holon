@@ -368,6 +368,15 @@ from .permit import (
     cmd_permit_verify,
 )
 
+from .evolve import (
+    cmd_evolve_brief,
+    cmd_evolve_crystallize,
+    cmd_evolve_due,
+    cmd_evolve_incidents,
+    cmd_evolve_kernel_gate,
+    cmd_evolve_status,
+)
+
 from .supervisor import (
     cmd_supervisor,
     cmd_supervisor_install,
@@ -471,5 +480,6 @@ _MODULES = (
     "holon.cli.workspace",
     "holon.cli.graph",
     "holon.cli.permit",
+    "holon.cli.evolve",
     "holon.cli._dispatch",
 )
