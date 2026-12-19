@@ -259,7 +259,7 @@ DIST_ROOT = HERE.parent.parent            # <dist>/adapters/telegram → <dist>
 if str(DIST_ROOT) not in sys.path:
     sys.path.insert(0, str(DIST_ROOT))
 
-CFG = HERE / "telegram.json"               # {"bot_token": "...", "timeout_s": 25}
+CFG = HERE / "telegram.json.example"       # {"bot_token": "...", "timeout_s": 25}
 
 # The two-tap rule. EVERY mutating action — an approve, a reject, a reply — asks for a
 # second tap, because a single mis-tap on a phone destroys work and there is no undo.
@@ -2748,7 +2748,7 @@ def main(argv: list[str] | None = None) -> int:
 def _config(home: str, surface: str = "dashboard") -> dict:
     """The bot token, resolved from the INSTANCE outward -- never from this checkout.
 
-    WHY THE ORDER MATTERS. `adapters/telegram/telegram.json` is a TRACKED file in a public
+    WHY THE ORDER MATTERS. `adapters/telegram/telegram.json.example` is a TRACKED file in a public
     repository. A token written there is one `git add -A` away from being published, and the
     file's own comment says "0600" while git records 0644 for everyone who clones. Law: keys
     live in the instance, not in the code. So the real token is read from the instance's own
@@ -2756,7 +2756,7 @@ def _config(home: str, surface: str = "dashboard") -> dict:
 
       1. `TELEGRAM_BOT_TOKEN` in the environment -- for a one-off run and for the unit
       2. `$HOLON_HOME/telegram.json` (the instance) -- the deployment's real home
-      3. this adapter's `telegram.json` (the checkout) -- a placeholder, so a dev checkout
+      3. this adapter's `telegram.json.example` (the checkout) -- a placeholder, so a dev checkout
          still runs and fails loudly rather than silently sending nowhere
 
     The Chair's CHAT ids are not here — they live in the kernel's `[chair] channels`, and
