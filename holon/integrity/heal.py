@@ -121,6 +121,42 @@ def is_deterministic_auto(check: str) -> bool:
     return check in DETERMINISTIC_AUTO
 
 
+def all_agent_checks() -> set[str]:
+    """Base AGENT_CHECKS plus any checks declared by registered channel plugins."""
+    from holon.core import runtime_hooks
+    out = set(AGENT_CHECKS)
+    for ch in runtime_hooks.channels():
+        out.update(ch.get("heal_agent_checks") or ())
+    return out
+
+
+def all_chair_checks() -> set[str]:
+    """Base CHAIR_CHECKS plus any checks declared by registered channel plugins."""
+    from holon.core import runtime_hooks
+    out = set(CHAIR_CHECKS)
+    for ch in runtime_hooks.channels():
+        out.update(ch.get("heal_chair_checks") or ())
+    return out
+
+
+def all_report_checks() -> set[str]:
+    """Base _REPORT_OK plus any checks declared by registered channel plugins."""
+    from holon.core import runtime_hooks
+    out = set(_REPORT_OK)
+    for ch in runtime_hooks.channels():
+        out.update(ch.get("heal_report_checks") or ())
+    return out
+
+
+def all_auto_restart_checks() -> set[str]:
+    """Base AUTO_RESTART_CHECKS plus any checks declared by registered channel plugins."""
+    from holon.core import runtime_hooks
+    out = set(AUTO_RESTART_CHECKS)
+    for ch in runtime_hooks.channels():
+        out.update((ch.get("heal_restart_checks") or {}).keys())
+    return out
+
+
 def shadow_key(check: str) -> str:
     """The settings row a check's shadow record lives in (the kernel owns `settings`)."""
     return f"heal_shadow:{check}"

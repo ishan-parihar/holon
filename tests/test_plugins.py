@@ -196,14 +196,17 @@ class PluginLifecycleCase(unittest.TestCase):
         # source that cannot be read is reported, not skipped" — is asserted on the shape it
         # returns rather than on a whole instance.
         from holon.execution.service import Kernel
+        from holon.planes import registry
         from tests.helpers import MINIMAL
         k = Kernel(self.home)
         try:
             k.home.config_file.write_text(MINIMAL)
-            r = plugins.consolidate(k)
+            r = registry.consolidate(k)
             self.assertIn("rows", r)
             self.assertEqual(set(r["rows"]), {"skill", "unit", "automation"})
             self.assertIn("unmeasured", r)
+            # And the legacy `plugins.consolidate` facade delegates cleanly via runtime_hooks.
+            self.assertEqual(set(plugins.consolidate(k)["rows"]), {"skill", "unit", "automation"})
         finally:
             k.close()
 
