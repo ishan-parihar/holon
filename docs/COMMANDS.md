@@ -351,6 +351,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon observe summary` `--days` | any | live observability dashboard: two-plane health, tick liveness, pool/DB saturation, notify health, top refusal causes and the evolution ROI summary — one call, every dimension |
 | `holon observe tick` | any | tick liveness in detail: tick_state.json (started vs completed_ok, per-phase ms, last error), the .clock stamp, and recent runtime.jsonl tick records |
 | `holon trace` `--since` `--until` `--db` `--limit` <id> | any | the causal story of one unit of work, resolved from any id: a work/task (tsk_…), run (run_…), dispatch (dsp_…), schedule (sch_…) or event seq — stages, runs with telemetry + failure digests, dispatches, audit events with hash-chain verification, and matching runtime.jsonl records |
+| `holon evolve brief` `--altitude` `--scope` `--cold-start` `--max-chars` `--format` | any | compile a deterministic ($0) fresh-init evolution brief (read-only) |
+| `holon evolve crystallize` `--format` <action> | any | show crystallization trials or rank candidates (read-only) |
+| `holon evolve due` `--altitude` `--format` | any | list due N-ops, staleness, and interrupt evolution reviews (read-only) |
+| `holon evolve incidents` `--status` `--repo` `--format` | any | list fingerprinted immune_incidents and cross-venture clusters (read-only) |
+| `holon evolve kernel-gate` `--format` <action> | any | show CEO Constitutional Kernel Mutation Gate history (read-only) |
+| `holon evolve status` `--format` | any | show Phase 5 immune, evolution ledger, crystallization & kernel-gate summary (read-only) |
 
 ## isolation: the trust boundary
 
