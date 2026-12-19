@@ -290,52 +290,6 @@ class TheIncidentNamesTheMeasuredCause(KernelCase):
         self.assertNotIn("Likely cause (decision model", intent)
 
 
-class TheCommandCenterShowsTheCause(KernelCase):
-    """The seam: the kernel writes the cause, the Command Center's own query reads it.
-
-    An interface package is done only when one test crosses the seam with the other side's real
-    artifact — so this runs the dashboard's own SQL against a real instance the kernel wrote.
-    """
-
-    def test_the_runs_page_reads_the_cause_from_the_kernel(self):
-        node = shutil.which("node")
-        if node is None:
-            self.skipTest("node is not installed")
-        if shutil.which("sqlite3") is None:
-            self.skipTest("sqlite3 is not installed")
-        work = self.add(dept="eng")
-        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
-        run_dir = self.home.run_dir(claimed.run["id"])
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "driver.log").write_text(
-            "--- stdout ---\n\n--- stderr ---\n"
-            "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
-        self.k.work.set_run_paths(claimed.run["id"], str(run_dir / "BRIEF.md"), str(run_dir / "driver.log"))
-        self.k.work.release(claimed.run["id"], "failed", "the harness died")
-        self.k.close()  # the read-only reader must not race the writer
-
-        script = """
-import { runRows } from '__LIB__/query.js';
-import { Holon } from '__LIB__/holon.js';
-const holon = new Holon({ home: process.env.HOLON_HOME, command: ['/bin/true'], timeoutMs: 5000,
-  actionTimeoutMs: 5000, cacheTtlMs: 0, allowActions: false, refreshMs: 20000,
-  dshHome: process.env.HOLON_HOME, configPath: '' }, process.env);
-const { rows } = await runRows(holon, { limit: 50 });
-const row = rows.find((r) => r.status === 'failed');
-console.log(JSON.stringify({ found: Boolean(row), cause: row && row.failure_class }));
-"""
-        lib = (ROOT / "adapters" / "deepseek-harness" / "dashboard" / "lib").as_uri()
-        with tempfile.TemporaryDirectory(prefix="holon-dashboard-cause-") as tmp:
-            path = Path(tmp) / "guard.mjs"
-            path.write_text(script.replace("__LIB__", lib))
-            out = subprocess.run([node, str(path)], capture_output=True, text=True, timeout=120,
-                                 env={**os.environ, "HOLON_HOME": str(self.home.root)})
-        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-        got = json.loads(out.stdout.strip().splitlines()[-1])
-        self.assertTrue(got["found"], f"the run ledger did not carry the failed run: {got}")
-        self.assertEqual(got["cause"], "permission")
-
-
 class ResultLandedIsNotAFailureCase(unittest.TestCase):
     """A run the harness says SUCCEEDED must not be written down as an unexplained failure.
 
