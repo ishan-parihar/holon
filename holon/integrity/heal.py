@@ -69,8 +69,7 @@ _REPORT_OK = {
     "security.key_dir", "separation.approve", "separation.verify", "skills.export_stale",
     "smoke.dead_subject", "smoke.elsewhere", "smoke.reach", "smoke.retired",
     "smoke.unreachable", "smoke.unreadable", "smoke.verdicts", "stray.db",
-    "telegram.agent", "telegram.flood", "telegram.poller", "telegram.token",
-    "telegram.unit", "telegram.unreachable", "telegram.uptime", "unit.adopted_inactive",
+    "unit.adopted_inactive",
     "unit.scan", "workdir.missing", "code.dirty", "breaker.stage_scope",
     "breaker.stage_scope_unreadable", "breaker.unreadable", "db.foreign_keys",
     "db.integrity", "db.lock_contention", "db.schema_behind",
@@ -87,7 +86,7 @@ AGENT_CHECKS = {"unit.dead_path", "unit.failed", "launcher.dead", "schedule.dead
                 "schedule.stalled", "schedule.unstaffed", "schedule.nowake", "smoke.critical",
                 "isolation.reach", "isolation.broker", "isolation.broker_stale",
                 "isolation.runner",
-                "telegram.serve", "telegram.contract", "breaker.unreleasable",
+                "breaker.unreleasable",
                 "lifecycle.coverage", "artifacts.dangling", "bylaws.stale", "bylaws.registry"}
 
 
@@ -104,7 +103,7 @@ DETERMINISTIC_AUTO = {"code.root"}
 # kernel attempts the deterministic `auto` act first and falls back to opening `repair` work when
 # the conditions do not hold, so an ambiguous relocate or a dirty tree still reaches a body.
 AUTO_RELOCATE_CHECKS = {"smoke.critical", "unit.dead_path", "artifacts.dangling"}
-AUTO_RESTART_CHECKS = {"isolation.broker_stale", "telegram.serve"}
+AUTO_RESTART_CHECKS = {"isolation.broker_stale"}
 AUTO_ISOLATION_CHECKS = {"isolation.reach"}
 AUTO_CAPABLE_CHECKS = AUTO_RELOCATE_CHECKS | AUTO_RESTART_CHECKS | AUTO_ISOLATION_CHECKS
 
@@ -187,11 +186,11 @@ def classify(finding: dict) -> str:
     check becomes work only by being listed here, which is a decision somebody has to make.
     """
     check = finding.get("check") or ""
-    if check in CHAIR_CHECKS:
+    if check in all_chair_checks():
         return "chair"
     if check in SETTING_CHECKS:
         return "auto"
-    if check in AGENT_CHECKS:
+    if check in all_agent_checks():
         return "agent"
     return "report"
 

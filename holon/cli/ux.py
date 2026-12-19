@@ -1,5 +1,5 @@
 """`holon ux`: the shared operator surface — one projection set and one audited
-command router for the Web Command Center, the Telegram surfaces and the push
+command router for the Web Command Center, registered channel surfaces and the push
 briefing (`holon/ux/`).
 
 Reads are `any`/`readonly`: a surface asking "what needs me" can never be the

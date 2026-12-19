@@ -29,7 +29,7 @@ from holon.execution.work import TransitionError
 
 class DispatchMixin:
     def chair_channels(self) -> set[str]:
-        """The Chair's channel identities (H8): '<platform>:<user id>' refs, e.g. 'telegram:123456'.
+        """The Chair's channel identities (H8): '<platform>:<user id>' refs, e.g. 'chat:123456'.
         A runtime that fronts a channel (a gateway) may run Chair commands only for a message from
         one of these identities; the broker allowlist still forbids every Chair command, so an agent
         cannot reach that path."""

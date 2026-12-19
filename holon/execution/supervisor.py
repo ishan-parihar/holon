@@ -13,7 +13,7 @@ Three subsystems, all pure stdlib (law 1):
                     forever. The tick loop is NOT a child: it runs inline in the daemon
                     (`tick_fn`). Nor are the per-department and per-channel host units —
                     feed bridges, liveness probes, `instance-autocommit`, and the channel
-                    adapters (telegram, web-console) are adopted automations or
+                    adapters (channel plugins, web-console) are adopted automations or
                     channel surfaces, not kernel loops: `holon automation
                     internalize`/`unadopt` and `holon supervisor cutover` are their doors.
   WorkerPool        a bounded (20-50) pool that runs prepared dispatches in isolated

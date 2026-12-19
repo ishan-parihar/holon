@@ -221,7 +221,7 @@ def inbox(k, *, message_limit: int = 100, incident_limit: int = 500) -> dict:
     Every item carries the id a surface needs and the `resolve_verb` that acts on
     it — `tsk_*` work resolves through `task answer`/`plan approve`, `msg_*`
     messages through `msg reply`/`msg ack` — so no surface has to re-derive which
-    command an id belongs to (the defect that made Telegram's Answer button call
+    command an id belongs to (the defect that made a channel's Answer button call
     `msg reply` on a `tsk_` id).
     """
     slugs = _dept_slugs(k)

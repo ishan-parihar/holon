@@ -230,7 +230,7 @@ def _render_command(command: str, payloads: dict[str, tuple[str, str]],
     `payloads` maps a placeholder (`{message}`, `{digest_json}`) to
     ``(text, filename)``. Text that fits the exec argument budget is inlined exactly as
     before; anything larger is written to a temp file and the placeholder becomes an
-    `@/path/to/file` argument — the `@` convention a receiver (the Telegram adapter, a
+    `@/path/to/file` argument — the `@` convention a receiver (a channel adapter or
     test double) resolves by reading the file. `{stdin}` anywhere in the command
     switches delivery to a JSON envelope piped to the child's stdin.
 

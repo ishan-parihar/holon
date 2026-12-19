@@ -1064,280 +1064,22 @@ def _redundancy_sweep(k, add) -> None:
             "`holon plugin consolidate` shows the full groups")
 
 
-def _telegram_surface(k, add) -> None:
-    """Every configured Telegram surface: messages ARRIVE and buttons WORK, or this is an error.
+def _channel_surfaces(k, add) -> None:
+    """Invoke health checks registered by channel plugins via the `"channel"` hook.
 
-    WHY THIS IS A DOCTOR CHECK AND NOT A SMOKE PROBE. The instance already declares a
-    `telegram-surface` health probe, and it is not this surface: it runs
-    `capabilities/telegram/bin/surface-probe.sh` against `~/.config/holon/loo.env` and the
-    COMMUNITY bot (`ip_hermesvps_bot`, the LOO group), a different bot on a different code path.
-    Nothing anywhere checked the dashboard adapter -- the surface that actually carries the
-    digest to the Chair's phone and takes their approve/reject taps.
-
-    THAT SILENCE HAS A COST, and it is asymmetric. The kernel runs `[notify] command`, which is
-    `python3 <checkout>/adapters/telegram/holon_telegram.py deliver` -- a SEPARATE short-lived
-    process. The long-running `holon-telegram-dashboard.service` exists only to answer taps. So
-    if the unit dies, messages KEEP ARRIVING while every button silently stops working: the
-    Chair is shown work, taps Approve, and nothing happens, forever, with no signal anywhere.
-    Measured on the live host 2026-11-18: `grep -rn holon-telegram-dashboard` across the repo
-    returned nothing. The surface was undocumented in code and unchecked in health.
-
-    BOTH SURFACES, NOT ONE (D-4, 2026-11-25). The split gave the instance a second unit,
-    `holon-telegram-conversational.service`, and this check kept probing with no `--surface` --
-    so it asked about the dashboard and called the result "the surface". The conversational bot
-    is the half the operator TALKS to: if it dies, the digest still arrives, every button still
-    works, and nothing anywhere says the conversation is gone. So the probe, the unit and the
-    stale-code check all run once per surface, and the conversational rows appear only when
-    `[conversational] enabled` is true -- an instance that does not run it must not carry a
-    permanent error for a unit it never installed.
-
-    Three things are verified per surface, and each maps to a real failure:
-
-    1. THE TOKEN ANSWERS. A revoked or rotated token makes every send fail while the adapter
-       exits 1 and the kernel records the failure -- correct, but the cause is one `getMe` away
-       and invisible on a phone.
-    2. THE BUTTONS HAVE A CONSUMER. The serve unit must be active. This is the asymmetric case
-       above and the reason the check is an error rather than a warning.
-    3. THE RENDERER STILL UNDERSTANDS THE KERNEL. The renderer restates kernel enums as data
-       (it cannot import `holon`) and the cross-seam test holds them together. It runs here,
-       against the live checkout: a kernel change that adds a digest kind and leaves the renderer
-       behind is a breaking change that DISABLES the upgraded functionality, and this is the hard
-       blocker that says so at the tick rather than at the next audit. It is one property of the
-       distribution, so it runs once rather than per surface.
+    Core kernel code holds zero hardcoded channel-specific probes (Phase 1 decoupling). When no
+    channel plugins are registered, this runs cleanly as a no-op.
     """
-    import subprocess
-    root = _distribution_root()
-    adapter = root / "adapters" / "telegram" / "holon_telegram.py"
-    if not adapter.exists():
-        return          # this checkout does not ship the surface; nothing to check
-
-    surfaces = [("dashboard", "holon-telegram-dashboard.service")]
-    try:
-        conv = (k.config.get("conversational") or {})
-    except Exception:
-        conv = {}
-    if conv.get("enabled"):
-        surfaces.append(("conversational", "holon-telegram-conversational.service"))
-
-    for surface, unit in surfaces:
-        _telegram_one_surface(k, add, surface, unit, adapter, subprocess)
-
-    # 3. the renderer still agrees with the kernel, run against the live checkout
-    if not (root / "tests" / "test_tg_render.py").exists():
-        add("error", "telegram.contract",
-            "the renderer's cross-seam test is missing (tests/test_tg_render.py), so a kernel "
-            "vocabulary change can leave the surface rendering stale words with no gate")
-        return
-    try:
-        r = subprocess.run(["python3", "-m", "unittest", "tests.test_tg_render"],
-                           cwd=str(root), capture_output=True, text=True, timeout=300,
-                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        if r.returncode:
-            tail = (r.stderr or r.stdout or "").strip().splitlines()
-            add("error", "telegram.contract",
-                "the renderer no longer agrees with the kernel — a digest kind, a status word or a "
-                "budget changed and the surface now renders stale or wrong text: "
-                + (tail[-1] if tail else "the cross-seam test failed"))
-    except (OSError, subprocess.SubprocessError):
-        pass            # the test runner being absent is not a surface finding
-
-
-def _telegram_one_surface(k, add, surface: str, unit: str, adapter, subprocess) -> None:
-    """One surface's token, poller and unit. The per-surface half of the check above.
-
-    `surface` is in every message because two units now share the check names: "the poller is
-    wedged" is actionable only when the reader knows WHICH bot's poller, and a doctor that says
-    "the dashboard" about the conversational unit sends the operator to the wrong service.
-    """
-    import json as _json
-    import sys as _sys
-    # 1 + 1b. THE ADAPTER ANSWERS FOR ITSELF. Doctor used to re-derive the token from its own
-    # list of paths and probe Telegram directly. That is two resolutions of "the token", and the
-    # live outage lived in the gap between them: doctor verified the bot its own search found,
-    # the digest left on a different bot, and a dead poller on the live one was invisible to the
-    # only check that existed to catch it (measured 2026-11-23: both pollers stopped for 43 h,
-    # every green). `holon_telegram.py probe --json` reports the token it will really use, who
-    # Telegram says it answers as, and whether anything holds its one allowed long-poll.
-    probe_home = ""
-    for attr in ("root", "home"):
-        val = getattr(k, attr, None)
-        if val is not None:
-            probe_home = str(getattr(val, "root", val))
-            break
-    probe = None
-    try:
-        env = {**os.environ}
-        if probe_home:
-            env["HOLON_HOME"] = probe_home
-        r = subprocess.run([_sys.executable, str(adapter), "--surface", surface,
-                            "probe", "--json"],
-                           capture_output=True, text=True, timeout=30, env=env)
-        parsed = _json.loads((r.stdout or "").strip() or "{}")
-        # A PAYLOAD THAT IS NOT AN OBJECT IS A PROBE THAT DID NOT WORK. The adapter's contract is
-        # one JSON object; anything else -- an exit code, a traceback one line long, an empty
-        # stdout -- means the adapter could not answer, and reading `.get` off it would raise
-        # inside `doctor.run`, taking the whole report down over a check that is supposed to make
-        # the report more honest.
-        if not isinstance(parsed, dict):
-            raise ValueError(f"probe returned {type(parsed).__name__}, not an object")
-        probe = parsed
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
-        add("warning", "telegram.unreachable",
-            f"the {surface} surface's own probe could not be run: {type(e).__name__}: {e}")
-    if probe is not None:
-        who = (probe.get("bot") or {}).get("username") or ""
-        source = probe.get("token_source") or "—"
-        beat = probe.get("heartbeat") or {}
-        age = beat.get("age_s")
-        if not probe.get("token"):
-            add("error", "telegram.token",
-                f"the {surface} surface has no bot token — the adapter resolved none, so every "
-                "send fails and the reader receives nothing. It looks in, in order: "
-                "$TELEGRAM_BOT_TOKEN, the per-surface file, the checkout's placeholder, "
-                "~/.config/holon/telegram.json, $HOLON_HOME/telegram.json")
-        else:
-            for line in (probe.get("errors") or []):
-                if str(line).startswith("getMe"):
-                    add("error", "telegram.token",
-                        f"Telegram rejected the {surface} surface's token ({source}): "
-                        f"{str(line).split(':', 1)[-1].strip()[:160]}")
-                elif str(line).startswith("getUpdates"):
-                    # A 409 MEANS ANOTHER PROCESS HOLDS THIS TOKEN'S ONE LONG-POLL (B-4).
-                    # Ours is `beat.pid`, so the reader is told which process is NOT the
-                    # consumer and where to look for the one that is.
-                    add("warning", "telegram.unreachable",
-                        f"the {surface} surface's inbox could not be read: "
-                        f"{str(line).split(':', 1)[-1].strip()[:160]}"
-                        + (f" (this surface's own pid is {beat.get('pid') or 'unknown'}, so "
-                           f"another process holds the token's one allowed long-poll)"
-                           if "Conflict" in str(line) or "409" in str(line) else ""))
-                elif str(line).startswith("getWebhookInfo"):
-                    add("warning", "telegram.unreachable",
-                        f"the {surface} surface's webhook state could not be read: "
-                        f"{str(line).split(':', 1)[-1].strip()[:160]}")
-                elif str(line).startswith("webhook"):
-                    add("warning", "telegram.poller",
-                        f"the {surface} surface's token has a webhook URL set "
-                        f"({str(line).split(':', 1)[-1].strip()[:160]}): updates go to the "
-                        "webhook, not the long-poll serve")
-        if probe.get("token") and age is not None and age > 180:
-            # THE PROBE'S OWN PULSE, AND THE CHECK THAT WOULD HAVE CAUGHT THE 43-HOUR OUTAGE.
-            # The serve writes a heartbeat every poll, including a failed one, so a pulse older
-            # than three minutes means the loop is not turning. `systemctl is-active` cannot see
-            # this: a unit whose `getUpdates` never returns is active, and its journal's last
-            # line looks exactly like a clean stop.
-            add("error", "telegram.poller",
-                f"the {surface} poller is WEDGED: it last beat {age:g}s ago (pid "
-                f"{beat.get('pid') or 'unknown'}, {beat.get('errors') or 0} consecutive errors)"
-                + (f", last error: {str(beat.get('last_error'))[:160]}" if beat.get("last_error")
-                   else "")
-                + f". Nothing is reading {surface}'s updates. Restart it: `systemctl --user "
-                  f"restart {unit}`")
-        elif beat.get("errors"):
-            add("warning", "telegram.poller",
-                f"the {surface} poller is running but failing: {beat.get('errors')} consecutive "
-                f"errors, last: {str(beat.get('last_error'))[:160]}")
-        # A SURFACE WHOSE TURNS NEVER REACH THE READER IS DEGRADED, NOT HEALTHY. The adapter
-        # counts them (`agent_failures`) and the count was written with no reader, so a dead
-        # agent was invisible here while the ledger claimed otherwise (F-7). A flood wait is the
-        # same shape one layer out: the surface is rate-limited, which is not a fault but is not
-        # health either.
-        # THE UPTIME, READ AT LAST (R-2). `started` was written on every beat and read by
-        # nothing; a surface that has been up for days while the code changed is the shape B-2
-        # names, and the operator is the one who finds it.
-        _started = float(beat.get("started") or 0)
-        _up = (time.time() - _started) / 3600.0 if _started else 0.0
-        if _up >= 6:
-            add("warning", "telegram.uptime",
-                f"the {surface} poller has been up {_up:.1f}h; if the adapter changed since, it "
-                f"is running old bytes -- restart it (`systemctl --user restart {unit}`)")
-        _failed = int(beat.get("agent_failures") or 0)
-        if _failed:
-            add("warning", "telegram.agent",
-                f"the {surface} surface lost {_failed} agent turn(s) since it started: the reader "
-                f"was offered the picker instead of an answer. The reason is in the unit's journal "
-                f"(`journalctl --user -u {unit}`)")
-        _flood = int(beat.get("flood_waits") or 0)
-        if _flood:
-            add("warning", "telegram.flood",
-                f"the {surface} surface has been rate-limited {_flood} time(s) since it started: "
-                f"Telegram refused pieces and the adapter waited and resent them")
-        # A SINGLE "free" SAMPLE IS NOT PROOF, AND THIS FIRED ON A COIN FLIP. MEASURED 2026-11-23:
-        # the serve's long-poll holds for 25 s of every cycle, so an instant getUpdates lands in the
-        # gap between polls about half the time -- eight probes in a row returned
-        # `free held free held free held free held`, while the serve's own heartbeat showed
-        # `errors: 0` and a 15 s pulse. The doctor opened an ERROR on every "free" half: "every
-        # button on every digest is dead", which was false, on the Chair's own surface.
-        #
-        # The heartbeat is the designed liveness signal -- written on every poll, including a failed
-        # one (that is what caught the 43-hour outage). So "free" only means nothing is consuming
-        # when the heartbeat does NOT prove the loop is turning: either it is stale (the WEDGED
-        # branch above owns that) or it is missing (a poller that never started).
-        _alive = age is not None and age <= 180 and not beat.get("errors")
-        if probe.get("poller") == "free" and not _alive:
-            add("error", "telegram.poller",
-                f"NOTHING is consuming {surface}'s inbox: the surface's own getUpdates answered "
-                f"normally for @{who or 'this token'} (from {source}), so no process holds its one "
-                "allowed long-poll. Messages reach Telegram and are never read. Check "
-                f"`systemctl --user status {unit}` and its journal.")
-
-    # 2. is anything answering this surface's taps?
-    try:
-        r = subprocess.run(["systemctl", "--user", "is-active", unit],
-                           capture_output=True, text=True, timeout=15)
-        state = (r.stdout or "").strip()
-    except (OSError, subprocess.SubprocessError):
-        state = ""
-    if state != "active":
-        # An ERROR, not a warning: the digest still arrives, so from the phone the failure looks
-        # like nothing at all. Only the buttons are dead, and they are how the Chair approves work.
-        add("error", "telegram.unit",
-            f"the {surface} surface is DOWN: {unit} is '{state or 'not running'}'. "
-            + ("Messages still reach the Chair but NOTHING answers their taps: [notify] is a "
-               "separate process, so every button silently does nothing. " if surface == "dashboard"
-               else "Nothing answers a sentence in a thread: the conversation is gone while the "
-                    "dashboard keeps working. ")
-            + f"Start it: `systemctl --user start {unit}`")
-
-    # 4. the serve runs the code that is on disk. A long-running serve loaded
-    # holon_telegram.py into memory at start; an edit since -- a peer's commit, a
-    # hotfix -- is live for fresh `deliver` processes and NOT for the serve, so the
-    # buttons keep running old code with no signal anywhere. Measured 2026-11-20:
-    # the serve ran Nov-19 code for a day while three rounds of button fixes
-    # shipped under it; every tap was consumed and every answer was built by the
-    # old code. systemd read "active", and no check existed.
-    try:
-        r = subprocess.run(["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
-                           capture_output=True, text=True, timeout=15)
-        pid = (r.stdout or "").strip()
-        if pid.isdigit():
-            # /proc/<pid>/stat field 22 is the process start in clock ticks since boot.
-            # The comm field can contain spaces, so split after the last ')'.
-            with open(f"/proc/{pid}/stat") as f:
-                fields = f.read().rsplit(") ", 1)[-1].split()
-            start_ticks = int(fields[19])      # field 22 overall, index 19 after the comm field
-            with open("/proc/uptime") as f:
-                uptime_s = float(f.read().split()[0])
-            hz = os.sysconf("SC_CLK_TCK")
-            import time as _time
-            started = _time.time() - uptime_s + start_ticks / hz
-            # EVERY module beside the entry point, not a hand-kept pair. Measured 2026-11-24: the
-            # list was `(holon_telegram.py, render.py)` while the adapter had FOUR modules, so a
-            # change to `threads.py` or `answers.py` left the serve stale with the doctor reporting
-            # FRESH -- a guard blind to half the surface it exists to watch, which is worse than no
-            # guard because it reports healthy over a real defect. A new module must not be able
-            # to escape this check by the accident of being added after the list was written.
-            modules = sorted(adapter.parent.glob("*.py"))
-            newer = [p.name for p in modules
-                     if p.exists() and p.stat().st_mtime > started]
-            if newer:
-                add("error", "telegram.serve",
-                    f"the {surface} serve is running STALE code: the process started before "
-                    f"{' and '.join(newer)} was last modified, so every fix since is live for the "
-                    "`deliver` process and NOT for this one. Restart it: `systemctl --user "
-                    f"restart {unit}`")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass            # no /proc, no systemd, or no serve process: covered above
+    from holon.core import runtime_hooks
+    for ch in runtime_hooks.channels():
+        fn = ch.get("doctor_checks")
+        if fn is None:
+            continue
+        try:
+            fn(k, add)
+        except Exception as e:
+            cid = ch.get("id") or "channel"
+            add("warning", "plugin.health", f"channel plugin {cid!r} doctor_checks failed: {type(e).__name__}: {e}")
 
 
 def cold_start(k) -> list[dict]:
@@ -1782,7 +1524,7 @@ def run(k) -> list[dict]:
     _mark("lifecycle")
     _smoke_findings(k, add)
     _mark("smoke")
-    _telegram_surface(k, add)
+    _channel_surfaces(k, add)
     _mark("surfaces")
     _approve_age(k, add)
     _schema_behind(k, add)
