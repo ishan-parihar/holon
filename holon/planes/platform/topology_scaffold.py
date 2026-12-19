@@ -67,17 +67,29 @@ telegram*.json
 secrets/
 """
 
-EXTERNAL_ACTIONS_CONTRACT_STUB = """# Fail-closed external action contract (ready for Phase 4 signing).
-[contract]
-version = 1
-signed = false
-default_effect = "deny"
+EXTERNAL_ACTIONS_CONTRACT_STUB = """# Fail-closed v1 external-action contract (signed via `holon permit sign`).
+schema_version = 1
+repo = ""
+max_spend_usd = 0.0
+contract_status = "draft"      # draft | active | suspended
 
 # Declared allowed external actions (empty by default).
-# [[actions]]
-# name = "example.send"
-# effect = "external_write"
-# requires_approval = true
+# [[clauses]]
+# id = "EA-001"
+# name = "Describe the external action"
+# channel = "channel_name"
+# allowed_processes = ["P-001"]
+# entry_sha256 = ""
+# max_per_day = 1
+# max_spend_usd = 0.0
+# validator_guards = ["G-001"]
+# rollback_or_kill_switch = "revoke"
+# status = "draft"             # draft | active | revoked | expired
+# signed_by = ""
+# signed_at = ""
+# expires_at = ""
+# spend_override_approved = false
+# signature = ""
 """
 
 
@@ -331,7 +343,10 @@ def _scaffold_common(repo: Path, kind: str, slug: str, *, init_git: bool = True)
     for sub in REPO_SUBDIRS:
         (repo / sub).mkdir(parents=True, exist_ok=True)
     _write_if_missing(repo / ".gitignore", CANONICAL_GITIGNORE)
-    _write_if_missing(repo / "external_actions.contract.toml", EXTERNAL_ACTIONS_CONTRACT_STUB)
+    _write_if_missing(
+        repo / "external_actions.contract.toml",
+        EXTERNAL_ACTIONS_CONTRACT_STUB.replace('repo = ""', f'repo = "{slug}"', 1),
+    )
     _write_if_missing(repo / "AGENTS.md", render_thin_agents_md(kind, slug))
     ext_ns = () if kind == "holding" else ("holding", "service:opportunity-recon")
     _write_if_missing(repo / "genome.toml", render_genome_toml(kind, slug, external_ns=ext_ns))

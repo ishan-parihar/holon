@@ -80,7 +80,7 @@ FAMILY_ORDER = [
     # debugger, reads over the same signals the checks above watch.
     ("intactness", "lint", "doctor", "watchdog", "supervisor", "gc", "backup", "restore", "keys",
      "guards", "incident", "observe", "trace"),
-    ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),
+    ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter", "permit"),
     ("the harness contract", "contract", "classify", "route"),
     # `queues` sits with `status`/`metrics` because it is the same question at a different
     # resolution: status says whether the instance is alive, queues says how deep the five
