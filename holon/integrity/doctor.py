@@ -3546,6 +3546,29 @@ def run(k) -> list[dict]:
         add("warning", "entropy.structural",
             f"the anti-entropy scan could not run: {type(e).__name__}: {e}")
     _mark("entropy")
+    # Sprint 3 dept-lint hook: per-repo department lint counts (read-only summary).
+    # Never crashes the report and never lints a repo that is not part of the
+    # topology; schema_version=2 repos simply skip v3-only checks inside dept_lint.
+    try:
+        from holon.core.topology import layout_mode as _lm
+        if _lm(k.home.root) == "multi_repo":
+            from holon.integrity import dept_lint as _dl
+            snap = _dl.build_runtime_snapshot(k.home.root)
+            summary = _dl.lint_all(k.home.root, runtime_snapshot=snap, run_genome=True)
+            for res in summary.get("scopes") or []:
+                if res.get("error"):
+                    add("warning", "dept.lint", f"{res['scope']}: {res['error']}")
+                    continue
+                c = res.get("counts") or {}
+                total = c.get("errors", 0) + c.get("warnings", 0)
+                if total:
+                    add("warning" if c.get("errors") else "info", "dept.lint",
+                        f"{res['scope']}: {c.get('errors', 0)} error(s), "
+                        f"{c.get('warnings', 0)} warning(s) dept-lint findings "
+                        f"(`holon lint --scope {res['scope']} --format json`)")
+    except Exception as e:
+        add("info", "dept.lint", f"dept lint summary unavailable: {type(e).__name__}: {e}")
+    _mark("dept_lint")
     k._doctor_check_ms = {n: round(v, 1) for n, v in checks_ms.items()}
     return cap_repeats(out)
 

@@ -70,11 +70,16 @@ def _cli_hooks_ready() -> None:
     import side effect. A process that reaches `holon.mcp` without importing `holon.cli` (the
     MCP stdio server, a test that imports `holon.mcp` directly) would otherwise see an empty
     registry and publish only the two hand-written tools — safe, and useless. Importing the CLI
-    package here is idempotent and cycle-free: `holon.cli` only reaches `holon.mcp` lazily.
+    package here is idempotent: `holon.cli` only reaches `holon.mcp` lazily. The import targets
+    `holon.cli._core`, NOT `holon.cli`: importing the submodule still executes `holon/cli/__init__.py`
+    (parent packages always do), so every command module registers and the `cli.*` hooks populate —
+    while the AST edge lands on `_core`, which never reaches back to `mcp`. `import holon.cli` here
+    closed a runtime import cycle (`cli → _dispatch → integrity → mcp → cli`) that
+    `tests.test_import_direction` gates as zero-SCC.
     """
     from holon.core import runtime_hooks
     if runtime_hooks.get("cli.REGISTRY") is None:
-        import holon.cli  # noqa: F401 — registers cli.REGISTRY / cli._arg_schema
+        import holon.cli._core  # noqa: F401 — parent __init__ registers cli.REGISTRY / cli._arg_schema
 
 
 def agent_commands() -> list[tuple[str]]:

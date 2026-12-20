@@ -1,13 +1,16 @@
-"""5-Check Deterministic Gap Validator & Alignment Scorer.
+"""6-Check Deterministic Gap Validator & Alignment Scorer.
 
 Layer: L1 (`holon.graph.validator`, stdlib-only, zero LLM calls, strictly read-only).
 
 Checks:
-  1. `GAP_COVERAGE`    — missing automation, broken process entries, blank EA clause, dangling cross-repo refs
+  1. `GAP_COVERAGE`    — missing automation, broken process entries, blank EA clause, dangling cross-repo refs,
+                         genome-v3 SMART bindings, mode drift, missing live automation
   2. `GAP_AMBIGUITY`   — SMART/first-principles/inverse omissions, vague words without numbers, missing KPI/risk, cycles
-  3. `GAP_ORPHAN`      — active processes, schedules, or top-level scripts with zero path to any active objective
-  4. `GAP_GUARD`       — unguarded active ADRs (no valid waiver), broken guard targets (`path::func`), unmitigated high/critical risks
+  3. `GAP_ORPHAN`      — active processes, schedules, live automations, or top-level scripts with zero path to any active objective
+  4. `GAP_GUARD`       — unguarded active ADRs (no valid waiver), broken guard targets (`path::func`), unmitigated high/critical risks,
+                         external-action processes without a contract clause
   5. `GAP_CRYSTALLIZE` — deterministic crystallization candidates from `ProcessTelemetry`
+  6. `GAP_REPORT`      — active processes missing `report_path` or `telemetry_schema`
 """
 
 from __future__ import annotations
@@ -42,6 +45,24 @@ _NUMERIC_TARGET_RE = re.compile(
 _ACTIVE_OBJ_STATES = frozenset({"approved", "active"})
 _ACTIVE_PROC_STATES = frozenset({"active", "shadow", "crystallizing"})
 _ACTIVE_INIT_STATES = frozenset({"chartered", "committed", "active"})
+
+# genome v3 (schema_version = 3) field sets — mirrored from OB001–OB009 / PR001–PR007 in
+# `holon/vendor/genome.py`. The graph layer re-checks them against the *federated* graph
+# (cross-repo bindings, live automation) rather than duplicating record-local lint.
+_V3_OB_SMART_FIELDS: tuple[str, ...] = (
+    "metric", "baseline", "target", "unit", "deadline", "evidence_source",
+)
+_V3_OB_INVERSION_FIELDS: tuple[str, ...] = ("failure_modes", "anti_goals", "kill_criteria")
+_V3_OB_MARKERS: frozenset[str] = frozenset(
+    set(_V3_OB_SMART_FIELDS) | set(_V3_OB_INVERSION_FIELDS)
+    | {"assumptions", "decomposes_from", "bound_processes", "board_approval_ref", "owner_repo"}
+)
+_V3_PROC_MARKERS: frozenset[str] = frozenset({
+    "mode", "entrypoint", "step_kinds", "schedule_or_trigger", "telemetry_schema",
+    "report_path", "contract_clause_id", "external_action", "objective_ids",
+    "adr_ids", "guard_ids", "owner_role",
+})
+_AGENTIC_LANES: frozenset[str] = frozenset({"agent", "agentic", "fast", "full", "llm"})
 
 
 def _is_truthy(val: object) -> bool:
@@ -154,6 +175,15 @@ def _reachable_to_active_goal(graph: WorkspaceGraph) -> set[str]:
             rev.setdefault(e.dst, set()).add(e.src)
             if e.rel in ("constrains", "mitigated_by"):
                 rev.setdefault(e.src, set()).add(e.dst)
+    # genome v3 bindings count as goal paths for orphan detection. `objective_ids`/
+    # `adr_ids`/`guard_ids` run child→parent (same direction as `enacts`); the
+    # `bound_*`/`child_ids` conveniences run parent→child, so they are reversed here.
+    for e in graph.edges:
+        if e.rel in ("objective_ids", "adr_ids", "guard_ids"):
+            rev.setdefault(e.dst, set()).add(e.src)
+        elif e.rel in ("bound_processes", "bound_objectives", "bound_guards",
+                       "bound_adrs", "child_ids"):
+            rev.setdefault(e.src, set()).add(e.dst)
     visited = set(goal_qids)
     queue = list(goal_qids)
     while queue:
@@ -174,12 +204,126 @@ def _has_active_enacting_process(graph: WorkspaceGraph, obj_qid: str) -> bool:
         proc = graph.entities.get(e.dst)
         if proc and proc.kind == "process" and proc.state in _ACTIVE_PROC_STATES:
             return True
+    # genome v3: `bound_processes:` on an OB-* binds PR-* records directly.
+    for e in graph.outgoing(obj_qid, "bound_processes"):
+        proc = graph.entities.get(e.dst)
+        if proc and proc.kind == "process" and proc.state in _ACTIVE_PROC_STATES:
+            return True
     return False
+
+
+def _is_v3_objective(node: GraphNode, v3_repos: frozenset[str] = frozenset()) -> bool:
+    if node.kind != "objective":
+        return False
+    if any(k in node.fields for k in _V3_OB_MARKERS):
+        return True
+    # A marker-less OB-* in a schema_version>=3 repo is still a v3 record:
+    # sparse drafts omit optional fields but the repo opted into the contract.
+    return node.ns in v3_repos and str(node.id).upper().startswith("OB-")
+
+
+def _is_v3_process(node: GraphNode, v3_repos: frozenset[str] = frozenset()) -> bool:
+    if node.kind != "process":
+        return False
+    if any(k in node.fields for k in _V3_PROC_MARKERS):
+        return True
+    return node.ns in v3_repos and str(node.id).upper().startswith("PR-")
+
+
+def _schema3_repos(graph: WorkspaceGraph) -> frozenset[str]:
+    """Namespaces whose genome.toml declares schema_version >= 3."""
+    import tomllib
+    out: set[str] = set()
+    for ns, root in graph.repos.items():
+        cfg = root / "genome.toml"
+        if not cfg.is_file():
+            continue
+        try:
+            data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+            if int((data.get("genome") or {}).get("schema_version") or 0) >= 3:
+                out.add(ns)
+        except Exception:
+            continue
+    return frozenset(out)
+
+
+def _field_text(node: GraphNode, *names: str) -> str:
+    for n in names:
+        v = node.fields.get(n)
+        if v is not None and str(v).strip():
+            return str(v).strip()
+    return ""
+
+
+def _field_list(node: GraphNode, name: str) -> list[str]:
+    v = node.fields.get(name)
+    if v is None:
+        return []
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip() for x in v if str(x).strip()]
+    s = str(v).strip()
+    if not s:
+        return []
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    return [p.strip().strip('"').strip("'") for p in s.split(",") if p.strip()]
+
+
+def _norm_name(s: str) -> str:
+    base = s.replace("\\", "/").rsplit("/", 1)[-1]
+    for suf in (".py", ".sh", ".toml", ".md"):
+        if base.endswith(suf):
+            base = base[: -len(suf)]
+    return base.strip().lower()
+
+
+def _snapshot_names(runtime_snapshot: dict) -> set[str]:
+    """Normalized names of live adopted automations + schedules for orphan matching."""
+    names: set[str] = set()
+    for coll in ("adopted_automations", "schedules"):
+        for item in runtime_snapshot.get(coll) or ():
+            if isinstance(item, str):
+                names.add(_norm_name(item))
+            elif isinstance(item, dict):
+                for key in ("name", "unit", "entrypoint", "script", "command", "id", "slug"):
+                    v = item.get(key)
+                    if v:
+                        names.add(_norm_name(str(v)))
+    return names
+
+
+def _run_stats_for(node: GraphNode, run_stats: dict) -> dict | None:
+    """Best-effort lookup of observed run stats for a process node."""
+    if not run_stats:
+        return None
+    keys = [node.qid, node.id, _field_text(node, "entrypoint", "entry", "name")]
+    keys += [_norm_name(str(k)) for k in keys if k]
+    for key in keys:
+        if not key:
+            continue
+        hit = run_stats.get(key) or run_stats.get(_norm_name(str(key)))
+        if isinstance(hit, dict):
+            return hit
+    return None
+
+
+def _process_match_names(node: GraphNode) -> set[str]:
+    names = {_norm_name(node.id), _norm_name(node.qid)}
+    for f in ("entrypoint", "entry", "name", "schedule_or_trigger"):
+        v = _field_text(node, f)
+        if v:
+            names.add(_norm_name(v))
+    return {n for n in names if n}
 
 
 def _has_child_objective(graph: WorkspaceGraph, obj_qid: str) -> bool:
     for e in graph.incoming(obj_qid, "decomposes_from"):
         child = graph.entities.get(e.src)
+        if child and child.kind == "objective" and child.state not in ("retired",):
+            return True
+    # genome v3 inverse convenience: `child_ids:` on a parent lists its children.
+    for e in graph.outgoing(obj_qid, "child_ids"):
+        child = graph.entities.get(e.dst)
         if child and child.kind == "objective" and child.state not in ("retired",):
             return True
     return False
@@ -216,6 +360,8 @@ def _compute_score(
             orphan_pen += w
         elif f.code == "GAP_CRYSTALLIZE":
             fresh_pen += 2.0
+        elif f.code == "GAP_REPORT":
+            fresh_pen += w
 
     coverage = _clamp_score(100.0 - cov_pen)
     smart_clarity = _clamp_score(100.0 - smart_pen)
@@ -265,10 +411,23 @@ def validate_workspace(
     min_avg_tokens_in: float = 5000.0,
     max_output_variance: float | None = None,
     today: date | None = None,
+    runtime_snapshot: dict | None = None,
 ) -> GapReport:
-    """Run all 5 deterministic checks across `graph` without mutating any file."""
+    """Run all 6 deterministic checks across `graph` without mutating any file.
+
+    `runtime_snapshot` is an optional read-only dict assembled by an L2 caller:
+      - `adopted_automations`: list of live automation names/entrypoints (str or dict)
+      - `schedules`: list of live schedule names/entrypoints (str or dict)
+      - `run_stats`: {process_key: {"lane": ..., "runs": ..., ...}} observed telemetry
+    When omitted, the live-backed sub-checks (mode drift, missing automation,
+    orphan live automation) are skipped rather than guessed.
+    """
     findings: list[GapFinding] = []
     ref_today = today or date.today()
+    snap = runtime_snapshot or {}
+    snap_names = _snapshot_names(snap) if snap else set()
+    snap_run_stats = snap.get("run_stats") or {}
+    snap_present = bool(snap)
     tel_map: dict[str, ProcessTelemetry] = {}
     for t in telemetry:
         tel_map[t.process_qid] = t
@@ -277,6 +436,7 @@ def validate_workspace(
         n.ns == "holding" and n.kind == "initiative" for n in graph.entities.values()
     )
     reachable_goal = _reachable_to_active_goal(graph)
+    v3_repos = _schema3_repos(graph)
 
     # Track script/process paths referenced by active entities (for orphan detection).
     referenced_paths: dict[str, set[str]] = {ns: set() for ns in graph.repos}
@@ -304,6 +464,11 @@ def validate_workspace(
         )
 
     # 2. Check cross-repo & local dangling edges (GAP_COVERAGE)
+    _BINDING_RELS = {
+        "aligns_to", "consumes_feed", "bound_processes", "bound_objectives",
+        "bound_guards", "bound_adrs", "objective_ids", "adr_ids", "guard_ids",
+        "decomposes_from", "child_ids",
+    }
     for e in graph.edges:
         if e.rel in ("aligns_to", "consumes_feed") and e.dst not in graph.entities:
             _emit(
@@ -312,6 +477,15 @@ def validate_workspace(
                 "Broken cross-repo alignment or feed links silently decouple strategy from execution.",
                 f"Verify `{e.dst}` exists in its owning repo or update `{e.src}`.{e.rel}.",
                 "ceo" if e.rel == "aligns_to" else "hod",
+            )
+        elif e.rel in _BINDING_RELS and e.rel not in ("aligns_to", "consumes_feed") \
+                and e.dst not in graph.entities:
+            _emit(
+                "GAP_COVERAGE", "error", f"dangling_{e.rel}", e.ns, e.src,
+                f"dangling {e.rel} target `{e.dst}` (not found in federated workspace graph)",
+                "A v3 binding that resolves to nothing leaves the objective/process pair unmoored.",
+                f"Create the missing record or fix `{e.rel}` on `{e.src}` so `{e.dst}` resolves.",
+                "hod",
             )
 
     # 3. Inspect every entity node
@@ -439,8 +613,67 @@ def validate_workspace(
                     owner_altitude="ceo" if level == "north_star" else "hod",
                 ))
 
+            # --- genome v3 (schema_version = 3) objective checks -----------------
+            # Mirror OB001–OB009 at graph scope: SMART fields, first-principles
+            # assumptions, inversion failure_modes, board approval. Draft records
+            # are exempt — the Board has not ratified them yet.
+            if _is_v3_objective(node, v3_repos):
+                for fname in _V3_OB_SMART_FIELDS:
+                    val = node.fields.get(fname)
+                    if fname == "baseline" and _non_empty(val) and str(val).strip().lower() == "none-yet":
+                        continue  # explicit baseline-capture flag is a legal v3 value
+                    if not _non_empty(val):
+                        findings.append(GapFinding(
+                            code="GAP_AMBIGUITY",
+                            severity="error",
+                            category=f"missing_v3_{fname}",
+                            repo=node.ns,
+                            entity_id=node.qid,
+                            message=f"v3 objective `{node.id}` is missing `{fname}`",
+                            why_it_matters="SMART fields are what make an objective falsifiable; without them attainment is unfalsifiable.",
+                            remediation=f"Populate `{fname}` in `{node.path}` (baseline may be `none-yet` with a capture plan).",
+                            owner_altitude=alt_strat,
+                        ))
+                if not _field_list(node, "assumptions") and not _non_empty(node.fields.get("assumptions")):
+                    findings.append(GapFinding(
+                        code="GAP_AMBIGUITY",
+                        severity="error",
+                        category="missing_v3_assumptions",
+                        repo=node.ns,
+                        entity_id=node.qid,
+                        message=f"v3 objective `{node.id}` has no `assumptions`",
+                        why_it_matters="First-principles objectives name the causal assumptions they bet on; hiding them hides the risk.",
+                        remediation=f"Add a non-empty `assumptions:` list to `{node.path}`.",
+                        owner_altitude=alt_strat,
+                    ))
+                for fname in ("failure_modes", "kill_criteria"):
+                    if not _field_list(node, fname) and not _non_empty(node.fields.get(fname)):
+                        findings.append(GapFinding(
+                            code="GAP_AMBIGUITY",
+                            severity="error",
+                            category=f"missing_v3_{fname}",
+                            repo=node.ns,
+                            entity_id=node.qid,
+                            message=f"v3 objective `{node.id}` has no `{fname}`",
+                            why_it_matters="Inversion/pre-mortem fields are the kill switch; an objective without them can only fail expensively.",
+                            remediation=f"Add a non-empty `{fname}:` list to `{node.path}` (`anti_goals:` may be empty only if explicitly declared).",
+                            owner_altitude=alt_strat,
+                        ))
+                if not _non_empty(node.fields.get("board_approval_ref")):
+                    findings.append(GapFinding(
+                        code="GAP_AMBIGUITY",
+                        severity="error",
+                        category="missing_v3_board_approval",
+                        repo=node.ns,
+                        entity_id=node.qid,
+                        message=f"active/approved v3 objective `{node.id}` lacks `board_approval_ref`",
+                        why_it_matters="Objectives above draft require a Board approval reference before they can steer execution.",
+                        remediation=f"Record the Board approval ref in `{node.path}` or return the record to `draft`.",
+                        owner_altitude="board",
+                    ))
+
         elif node.kind == "process" and node.state in _ACTIVE_PROC_STATES:
-            entry = str(node.fields.get("entry") or "").strip()
+            entry = _field_text(node, "entry", "entrypoint")
             if not entry or (repo_root is not None and not (repo_root / entry).is_file()):
                 findings.append(GapFinding(
                     code="GAP_COVERAGE",
@@ -478,6 +711,80 @@ def validate_workspace(
                     remediation=f"Link `{node.id}` via `enacts: OB-xxx`, mark `shared_util: true`, or deprecate it.",
                     owner_altitude="hod",
                 ))
+
+            # --- genome v3 (schema_version = 3) process checks ------------------
+            if _is_v3_process(node, v3_repos):
+                mode = _field_text(node, "mode").lower()
+                ext_action = _is_truthy(node.fields.get("external_action"))
+                clause = _field_text(node, "contract_clause_id", "external_action_clause")
+                if ext_action and not clause:
+                    findings.append(GapFinding(
+                        code="GAP_GUARD",
+                        severity="error",
+                        category="missing_contract_clause",
+                        repo=node.ns,
+                        entity_id=node.qid,
+                        message=f"process `{node.id}` has `external_action = true` with blank `contract_clause_id`",
+                        why_it_matters="External actions without a contract clause are unbounded side effects.",
+                        remediation=f"Set `contract_clause_id:` (or `external_action_clause: internal|EA-*`) in `{node.path}`.",
+                        owner_altitude="hod",
+                    ))
+                # GAP_REPORT: active processes must declare where reports land and
+                # which telemetry schema they emit.
+                if not _non_empty(node.fields.get("report_path")) or not _non_empty(node.fields.get("telemetry_schema")):
+                    findings.append(GapFinding(
+                        code="GAP_REPORT",
+                        severity="warning",
+                        category="missing_process_report_contract",
+                        repo=node.ns,
+                        entity_id=node.qid,
+                        message=(
+                            f"active process `{node.id}` missing "
+                            f"{'report_path' if not _non_empty(node.fields.get('report_path')) else ''}"
+                            f"{' and ' if not _non_empty(node.fields.get('report_path')) and not _non_empty(node.fields.get('telemetry_schema')) else ''}"
+                            f"{'telemetry_schema' if not _non_empty(node.fields.get('telemetry_schema')) else ''}"
+                        ),
+                        why_it_matters="Without a report path and telemetry schema, process health is unmeasurable and dept reports go blind.",
+                        remediation=f"Populate `report_path:` and `telemetry_schema:` in `{node.path}`.",
+                        owner_altitude="hod",
+                    ))
+                # GAP_COVERAGE live-backed checks (only with a runtime snapshot).
+                if snap_present:
+                    stats = _run_stats_for(node, snap_run_stats)
+                    observed_lane = str((stats or {}).get("lane") or "").strip().lower()
+                    if mode == "deterministic" and observed_lane in _AGENTIC_LANES:
+                        findings.append(GapFinding(
+                            code="GAP_COVERAGE",
+                            severity="error",
+                            category="mode_drift",
+                            repo=node.ns,
+                            entity_id=node.qid,
+                            message=(
+                                f"process `{node.id}` declares `mode: deterministic` but observed runs "
+                                f"execute in agentic lane `{observed_lane}`"
+                            ),
+                            why_it_matters="Declared-deterministic processes silently burning agent tokens are the exact drift the spine exists to catch.",
+                            remediation=f"Either crystallize `{node.id}` into a real deterministic entrypoint or update `mode:` to match reality.",
+                            owner_altitude="hod",
+                        ))
+                    sched = _field_text(node, "schedule_or_trigger")
+                    if sched:
+                        pnames = _process_match_names(node)
+                        if not (pnames & snap_names):
+                            findings.append(GapFinding(
+                                code="GAP_COVERAGE",
+                                severity="warning",
+                                category="missing_live_automation",
+                                repo=node.ns,
+                                entity_id=node.qid,
+                                message=(
+                                    f"scheduled process `{node.id}` (`{sched}`) has 0 matching "
+                                    f"adopted_automations/schedules rows in the live snapshot"
+                                ),
+                                why_it_matters="A schedule that exists only on paper never fires; the objective it serves silently stalls.",
+                                remediation=f"Adopt the automation (`holon adopt`/schedule registration) or fix `schedule_or_trigger`/`entrypoint` in `{node.path}`.",
+                                owner_altitude="hod",
+                            ))
 
             # GAP_CRYSTALLIZE: agentic process eligible for deterministic conversion
             lane = str(node.fields.get("lane") or "").strip().lower()
@@ -599,6 +906,27 @@ def validate_workspace(
             remediation=f"Register `{norm_rel}` as `entry:` of a `processes/P-xxx.md` linked to an OB-*, mark `# shared_util: true`, or retire it.",
             owner_altitude="hod",
         ))
+
+    # 4a. Live automations with zero path to any active objective (runtime snapshot only)
+    if snap_present and snap_names:
+        linked_names: set[str] = set()
+        for n in graph.entities.values():
+            if n.kind == "process" and n.state in _ACTIVE_PROC_STATES:
+                linked_names |= _process_match_names(n)
+        for raw in sorted(snap_names):
+            if raw in linked_names:
+                continue
+            findings.append(GapFinding(
+                code="GAP_ORPHAN",
+                severity="warning",
+                category="orphan_live_automation",
+                repo="runtime",
+                entity_id=f"runtime:{raw}",
+                message=f"live automation/schedule `{raw}` has 0 path to any active objective or process",
+                why_it_matters="Unlinked live automation keeps spending quota and tokens on work nobody can trace to a goal.",
+                remediation=f"Register `{raw}` as a process entrypoint bound to an OB-*, or retire the automation.",
+                owner_altitude="hod",
+            ))
 
     # 4b. Cross-repo DAG integrity & mental-model checks (Phase 13B, read-only)
     dag_idx = dag_engine.build(graph)
