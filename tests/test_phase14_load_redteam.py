@@ -990,7 +990,9 @@ class Phase14LoadRedTeamTests(unittest.TestCase):
             # Zero secret-shaped bytes in any probe output.
             self.assertNotIn("sk-", proc.stdout[:200000])
 
-        # systemd units active (user manager).
+        # Phase 16B: ONE `holon.service` supervises broker + adapter children —
+        # the per-child units are retired. Assert the daemon is active AND its
+        # state.json snapshot reports every expected child alive.
         try:
             units = subprocess.run(
                 ["systemctl", "--user", "list-units", "--type=service",
@@ -1002,25 +1004,36 @@ class Phase14LoadRedTeamTests(unittest.TestCase):
                     parts = line.split()
                     if len(parts) >= 3 and parts[0].endswith(".service"):
                         active[parts[0]] = parts[2]
-                for want in ("holon.service", "holon-broker.service", "holon-web-console.service"):
-                    self.assertIn(want, active, f"{want} not found in user units")
-                    self.assertEqual(active[want], "active", f"{want} is {active[want]}")
-        except (OSError, subprocess.SubprocessError):
-            pass  # systemctl unavailable — probe is best-effort here
+                self.assertIn("holon.service", active, "holon.service not found in user units")
+                self.assertEqual(active["holon.service"], "active",
+                                 f"holon.service is {active['holon.service']}")
+            state = json.loads(
+                (LIVE_HOME / "execution" / "runtime" / "state.json").read_text())
+            services = state.get("services") or {}
+            for want in ("broker", "web-console", "tg-conversational", "tg-dashboard"):
+                self.assertIn(want, services, f"supervised child {want} missing")
+                self.assertTrue(services[want].get("alive"),
+                                f"supervised child {want} not alive: {services[want]}")
+                self.assertFalse(services[want].get("broken"),
+                                 f"supervised child {want} breaker open")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass  # systemctl/state unavailable — probe is best-effort here
 
-        # :8733 web console answers 401 unauthenticated.
+        # :8733 web console: the SPA shell is public (200); DATA endpoints stay
+        # gated — an unauthenticated API call must be refused (401/403).
         import urllib.error
         import urllib.request
         t0 = time.monotonic()
         try:
-            urllib.request.urlopen("http://127.0.0.1:8733/", timeout=5)
+            urllib.request.urlopen("http://127.0.0.1:8733/api/overview", timeout=5)
             code = 200
         except urllib.error.HTTPError as exc:
             code = exc.code
         except (OSError, urllib.error.URLError) as exc:
             self.fail(f"web console :8733 unreachable: {exc}")
         timings["web_console_8733"] = time.monotonic() - t0
-        self.assertEqual(code, 401, f"web console returned {code}, expected 401")
+        self.assertIn(code, (401, 403),
+                      f"web console data endpoint returned {code}, expected 401/403")
 
         # Read-only quick_check across every live DB.
         tp = TopologyPaths(LIVE_HOME)
