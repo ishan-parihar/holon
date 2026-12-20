@@ -229,9 +229,24 @@ def plan_enter(home: Path, driver: str, *,
     from holon.capabilities import brief as brief_mod
 
     spec = load_interactive_spec(Path(home), driver)
-    brief = brief_mod.compile_brief_v2(
-        home, altitude=altitude, dept=dept, process=process, scope=scope,
-        budget_chars=budget, cwd=cwd)
+    brief_kwargs = dict(altitude=altitude, dept=dept, process=process,
+                        scope=scope, budget_chars=budget, cwd=cwd)
+    brief = brief_mod.compile_brief_v2(home, **brief_kwargs)
+    # Second pass with the L2 context the first pass resolved: telemetry,
+    # dept reports, memory and the guardrail globs only exist once altitude
+    # and scope are known (same two-phase shape as cli/brief.py).
+    try:
+        from holon.execution import brief_context
+        ctx = brief_context.collect_brief_context(
+            home,
+            altitude=str(brief.get("altitude") or "ceo"),
+            scope_label=str(brief.get("scope") or "holding"),
+            dept_slug=brief.get("dept") or None,
+            process_id=(brief.get("process_id")
+                        if brief.get("altitude") == "employee" else None))
+        brief = brief_mod.compile_brief_v2(home, ctx=ctx, **brief_kwargs)
+    except Exception:
+        pass
     alt = str(brief.get("altitude") or "ceo")
     scope_label = str(brief.get("scope") or "holding")
     proc_id = brief.get("process_id") or None
