@@ -121,6 +121,48 @@ def render_alert_md2(event: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def render_alert_item_md2(item: Any) -> str:
+    """Render a `holon.ux.alerts.AlertItem` in MarkdownV2 — the SAME wording the
+    web SSE rail shows (`title`/`detail`/`scope`), so Telegram pushes and the
+    dashboard can never diverge into two alert projections (Sprint 7 §7.1).
+
+    Accepts the dataclass or its `as_dict()`/`as_event()` shape; fields fall
+    back to the neutral event dict `as_event()` produces."""
+    if hasattr(item, "as_dict"):
+        d = item.as_dict()
+    elif hasattr(item, "as_event"):
+        d = item.as_event()
+    else:
+        d = dict(item or {})
+    sev = str(d.get("severity") or "medium")
+    icon = "🚨" if sev in ("critical", "high") else "📋"
+    scope = str(d.get("scope") or "holding")
+    title = str(d.get("title") or d.get("summary") or d.get("kind") or "alert")
+    detail = str(d.get("detail") or d.get("summary") or "")
+    lines = [
+        f"{icon} *{md2_escape(title[:120])}*",
+        f"Scope: {md2_escape(scope)}",
+    ]
+    if detail and detail != title:
+        lines.append(md2_escape(detail[:500]))
+    verb = str(d.get("action_verb") or "")
+    target = str(d.get("action_target") or "")
+    if verb or target:
+        lines.append(f"Action: `{md2_escape((verb + ' ' + target).strip())}`")
+    return "\n".join(lines)
+
+
+def alert_item_to_event(item: Any) -> dict[str, Any]:
+    """Normalize an `AlertItem` (or dict) into the neutral event shape
+    `classify_alert`/`render_alert_md2` already understand — the shared payload
+    contract between the web alert bus and this adapter."""
+    if hasattr(item, "as_event"):
+        return item.as_event()
+    if hasattr(item, "as_dict"):
+        return item.as_dict()
+    return dict(item or {})
+
+
 def render_board_screen(home: Path | str, *, hash_map: dict[str, dict[str, str]] | None = None) -> tuple[str, list[list[dict[str, str]]]]:
     """Compact `/board` MarkdownV2 screen with inline Approve/Defer buttons."""
     b = _views.board_overview(home)
@@ -319,12 +361,14 @@ def help_addendum() -> str:
 __all__ = [
     "PUSH_EVENT_KINDS",
     "SUPPRESS_EVENT_KINDS",
+    "alert_item_to_event",
     "cb_hash",
     "classify_alert",
     "filter_alerts",
     "handle_governance_callback",
     "help_addendum",
     "md2_escape",
+    "render_alert_item_md2",
     "render_alert_md2",
     "render_board_screen",
     "render_leverage_screen",

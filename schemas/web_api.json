@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "generated_by": "adapters.web.api.schema",
+  "auth": "holon.ux.web_console (PBKDF2 web_auth.json + HS256 JWT cookie + X-Holon-Session CSRF + Host allowlist + Cloudflare Access)",
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/v1/health",
+      "auth": "public",
+      "returns": "Health"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/deck",
+      "auth": "chair",
+      "returns": "Deck"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/objectives",
+      "auth": "chair",
+      "returns": "ObjectivesDoc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/contracts",
+      "auth": "chair",
+      "returns": "ContractsDoc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/topology",
+      "auth": "chair",
+      "returns": "TopologyDoc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/topology/{scope}",
+      "auth": "chair",
+      "returns": "TopologyScope"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/evolution",
+      "auth": "chair",
+      "returns": "EvolutionDoc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/runs",
+      "auth": "chair",
+      "params": {
+        "scope": "string?",
+        "limit": "int?",
+        "offset": "int?",
+        "kind": "runs|sessions|events"
+      },
+      "returns": "RunsDoc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/alerts",
+      "auth": "chair",
+      "params": {
+        "since": "iso8601?",
+        "limit": "int?"
+      },
+      "returns": "AlertsDoc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/brief",
+      "auth": "chair",
+      "params": {
+        "altitude": "ceo|hod|employee",
+        "dept": "string?",
+        "process": "string?",
+        "budget": "int?"
+      },
+      "returns": "BriefPayload"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/actions",
+      "auth": "chair",
+      "returns": "ActionsDoc"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/events",
+      "auth": "chair",
+      "returns": "SSE stream (text/event-stream)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/act",
+      "auth": "chair+csrf",
+      "body": {
+        "action": "string",
+        "confirm": "bool",
+        "scope": "string?",
+        "objective_id": "string?",
+        "to": "string?",
+        "task_id": "string?",
+        "decision": "string?",
+        "clause_id": "string?",
+        "repo": "string?",
+        "note": "string?"
+      },
+      "returns": "ActResult"
+    }
+  ]
+}
