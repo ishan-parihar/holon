@@ -87,7 +87,26 @@ def blocks(text: str) -> tuple[str, str, str, str]:
     return constants, helpers, rule, w006
 
 
+DEPRECATED = """\
+======================================================================
+DEPRECATED — this script is a no-op and always exits 0.
+
+The F1 rules it re-applied (W00A/W00B suppression audit + helpers, W006
+date strip) were absorbed into upstream project-genome on 2026-12-05 and
+ship NATIVELY in the vendored build (genome 2026.12.20-5). The canonical
+source is agentic-systems/project-genome; the built artifact is
+holon/vendor/genome.py. There is nothing left to re-apply — a re-vendor
+can no longer wipe rules this script would have restored.
+======================================================================
+"""
+
+
 def main() -> int:
+    print(DEPRECATED)
+    return 0
+
+
+def _main_legacy() -> int:
     check = "--check" in sys.argv
     src = VENDOR.read_text()
     present = [m for m in MARKERS if m in src]

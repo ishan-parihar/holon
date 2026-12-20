@@ -26,14 +26,17 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 # The vendored CLI and the distribution's own scripts/genome are the SAME build: a KB's verbs and the
 # repo's own lint must agree, or a KB can pass `holon kb run ... lint` and fail `scripts/genome lint`.
 # The pin is the guard for that (a test asserts the two files are byte-identical).
-# genome 2026.12.20-1 (vendored byte-identical from upstream project-genome):
+# genome 2026.12.20-6 (vendored byte-identical from upstream project-genome,
+# canonical repo: github agentic-systems/project-genome @ tag v2026.12.20-v3alpha1):
 # adds declarative 7-class `[typology]`, Option-A deterministic `compile` (`<!-- genome:begin/end -->`
 # zones + `E315` sensitive/gitignored inline refusal), reversible auto-`archive` (+ `--rollback`),
 # flat-dir `categorize`, polyglot `[code_budgets]` (`W030`/`E030`), universal `E310` sensitive-file
 # gate, and archive exclusion from `ask`/`context`. F1 rules (W00A/W00B, W006 date strip) are
 # upstream; `scripts/genome_apply_f1.py` is deprecated (do NOT run it on this build).
+# NEW in -5: opt-in schema_version=3 modules `objective` (OB001-OB009) and `dept` (PR001-PR007)
+# with structured `lint --json`/`--format json` findings for dept_lint.
 # guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
-GENOME_SHA256 = "7f41492bc4bedbc8c9e2174666cf88a27f7370250c96638b77325cde9a305960"
+GENOME_SHA256 = "854fa57027762293498c168cc371941de28d2bdfe0e27cf96fc9152810f8da2c"
 READ_VERBS = ("find", "view", "ask", "wake", "show", "lint")
 WRITE_VERBS = ("new", "move", "set", "link")
 JSON_VERBS = ("find", "ask", "show", "new")  # the verbs with a --json form

@@ -555,6 +555,23 @@ def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
                 _snap_conn(src, p, "shard")
             finally:
                 src.close()
+    # The kernel's runtime aux stores — the SAME set the full mode carries
+    # (budgets / validation_cache / commands / claims). Incremental mode skips
+    # the whole `execution/` tree as runtime, so without this a git-first
+    # backup silently lost the admission ledger, the frozen command ids and
+    # the path-claim registry — the stores a restore needs to not repeat a
+    # side effect. (circuit.sqlite3 / rate_limits.sqlite3 ride neither mode
+    # today; tracked as a known gap, not silently different here.)
+    for name in ("budgets.sqlite3", "validation_cache.sqlite3",
+                 "commands.sqlite3", "claims.sqlite3"):
+        src = root / "execution" / "runtime" / name
+        if not src.exists():
+            continue
+        conn = _sq.connect(f"file:{src}?mode=ro", uri=True, timeout=30.0)
+        try:
+            _snap_conn(conn, src, "runtime")
+        finally:
+            conn.close()
 
     # ── 3. config files (same rule as full mode) ──────────────────────────
     if k.home.config_file.exists():
@@ -569,6 +586,11 @@ def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
     carried: list[str] = []
     denied: list[dict] = []
     trees = [t for t in instance_trees(k) if t not in repo_top_levels]
+    if with_runs:
+        # `--with-runs` means the same thing in both modes: the run directories
+        # under execution/runtime/runs ride the copy. They are the one part of
+        # the runtime tree a backup may carry.
+        trees.append("execution/runtime/runs")
     covered = [Path(t) for t in trees]
     for t in in_home_workdirs(k):
         p = Path(t)
@@ -798,7 +820,12 @@ def _restore_incremental(k, src_p: Path, check: dict) -> dict:
     restored_dbs: list[str] = []
     dbs_dir = src_p / "dbs"
     if dbs_dir.is_dir():
-        for snap in sorted(dbs_dir.rglob("*.db")):
+        # `.db` shards AND `.sqlite3` runtime aux stores both land under `dbs/`
+        # at their home-relative path — the suffix set must match what
+        # `_backup_incremental` writes or an aux store restores as nothing.
+        snaps = [p for p in sorted(dbs_dir.rglob("*"))
+                 if p.is_file() and p.suffix in (".db", ".sqlite3")]
+        for snap in snaps:
             rel = snap.relative_to(dbs_dir).as_posix()
             src_conn = db.connect(snap)
             try:

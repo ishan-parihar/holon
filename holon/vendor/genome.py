@@ -58,7 +58,8 @@ except ImportError:  # Windows: Guarded falls back to an exclusive-create lock f
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets"}  # commands with a --json form
-MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity")
+MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
+           "objective", "dept")   # objective/dept are schema_version=3 opt-ins; no profile enables them
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
     # able to answer "does it still build", "are its required docs there" and "is its
@@ -68,7 +69,7 @@ PROFILES = {
     "software": ["core", "records", "integrity"],
     "research": ["core", "records", "research", "ops", "integrity"],
     "team": ["core", "records", "agents"],
-    "full": list(MODULES),
+    "full": [m for m in MODULES if m not in ("objective", "dept")],
 }
 LEGACY_MODULES = ["core", "records", "agents"]  # what a kb.toml repo already had
 
@@ -161,7 +162,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.20-1"
+VERSION = "2026.12.20-6"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -340,6 +341,10 @@ CONFIG_KEYS = {
     "outline": {"zones", "gate"},
     "code_budgets": {"enabled", "max_lines", "max_chars", "extensions", "exclude", "mode", "by_ext"},
     "sensitive": {"allowed_local_patterns", "example_exemptions", "extra_patterns"},
+    # schema_version=3 opt-in modules (src/18f_v3.py): `dir` is the record root
+    # (comma-separated for several), `scan` extra dirs joined to the id universe.
+    "objective": {"dir", "scan"},
+    "dept": {"dir", "scan"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
@@ -3814,6 +3819,9 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
     reads the cached verdict instead of re-running them.
     """
     out = []
+    _v3s = globals().get("V3_STRUCTURED")   # schema_version=3 findings channel (18f_v3)
+    if _v3s is not None:
+        _v3s.clear()
     for mod in MODULES:
         if mod in cfg.modules and (only is None or only == mod):
             # `integrity` is the module that owns lint_app; skipping it skips the app
@@ -3843,6 +3851,21 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
     return out
 
 
+def _lint_parts(f: str) -> tuple[str, str, str]:
+    """(code, severity, text) for one finding line.
+
+    Classic codes are `E|W|I` + 3 digits; the schema_version=3 modules (18f_v3)
+    mint `OB###`/`PR###` codes whose first letter is not a severity. Those are
+    governance-spine rules: an objective missing its board approval or a process
+    with no entrypoint is a defect, so they read as errors. The text channel
+    prints the line verbatim either way — this only decides the bucket."""
+    code = f.split(None, 1)[0]
+    sev = SEVERITY.get(code[0])
+    if sev is None:
+        sev = "error" if code.startswith(("OB", "PR")) else "warning"
+    return code, sev, f[len(code):].strip()
+
+
 def cmd_lint(args) -> None:
     cfg = find_cfg()
     fast = getattr(args, "fast", False)
@@ -3865,7 +3888,7 @@ def cmd_lint(args) -> None:
         # fingerprint is not one: a repo whose only finding is the toolchain info line is
         # effectively clean, and nagging it about a filter would be the same defect the note
         # exists to prevent — a message nobody can act on. `--code I` matches those.
-        if not filtered and any(f.startswith(("E", "W")) for f in found):
+        if not filtered and any(_lint_parts(f)[1] in ("error", "warning") for f in found):
             # The note names no code at all. A code in the text would be matched by the very
             # filter that did not match: `lint --code E015` on an E015-free tree would read
             # "E015" in the note and conclude the stale finding was present. Measured
@@ -3874,8 +3897,8 @@ def cmd_lint(args) -> None:
             # The severity COUNTS are safe to name (they are counts, not codes) and they are
             # the whole point: a gate that reads "lint: clean" while the tree holds a real
             # error is the silent weakening this note exists to prevent. Measured 2026-11-03.
-            hid_e = sum(1 for f in found if f.startswith("E"))
-            hid_w = sum(1 for f in found if f.startswith("W"))
+            hid_e = sum(1 for f in found if _lint_parts(f)[1] == "error")
+            hid_w = sum(1 for f in found if _lint_parts(f)[1] == "warning")
             hid = [f"{hid_e} error(s)", f"{hid_w} warning(s)"]
             hid = ", ".join(p for p in hid if not p.startswith("0"))
             # JSON stdout is a CONTRACT: an agent pipes it into json.loads(). Measured
@@ -3904,12 +3927,19 @@ def cmd_lint(args) -> None:
     # binary is on PATH) that no check can call a defect: flagging it as a warning
     # would train the reader to ignore warnings, and as an error it would block a
     # commit for something the environment, not the repo, owns.
-    errs = [f for f in found if f.startswith("E")]
-    infos = [f for f in found if f.startswith("I")]
-    warns = [f for f in found if f.startswith("W")]
+    parts_l = [_lint_parts(f) for f in found]
+    errs = [f for f, (_, s, _) in zip(found, parts_l) if s == "error"]
+    infos = [f for f, (_, s, _) in zip(found, parts_l) if s == "info"]
+    warns = [f for f, (_, s, _) in zip(found, parts_l) if s == "warning"]
     if args.json:
         doc = {"errors": len(errs), "warnings": len(warns), "info": len(infos), "modules": sorted(cfg.modules),
-               "findings": [{"code": f[:4], "severity": SEVERITY[f[0]], "text": f[5:]} for f in sorted(found)]}
+               "findings": [{"code": c, "severity": s, "text": t} for c, s, t in parts_l]}
+        # schema_version=3 modules (src/18f_v3.py) additionally emit STRUCTURED
+        # findings — {code, severity, path, record_id, why, fix_hint} — for
+        # consumers like dept_lint that need fields, not prose. Absent when empty.
+        structured = globals().get("V3_STRUCTURED") or []
+        if structured:
+            doc["structured"] = list(structured)
         # The hidden counts ride along so a JSON consumer sees what the filter hid, rather
         # than reading an empty findings list as a clean tree. Absent, not zero, when
         # nothing was hidden — "hidden: {errors: 0}" would read as "the filter hid nothing
@@ -3920,7 +3950,7 @@ def cmd_lint(args) -> None:
         raise SystemExit(ERR if errs and not args.advisory else 0)
     by: dict[str, list[str]] = {}
     for f in sorted(found):
-        by.setdefault(f[:4], []).append(f)
+        by.setdefault(_lint_parts(f)[0], []).append(f)
     for code, items in by.items():  # capped per code: lint output is read by agents, every line costs
         for f in items if args.all else items[:5]:
             print(f)
@@ -5882,6 +5912,8 @@ MODULE_HELP = {
     "agents": "wf new|add|list, claim, done, claim-register, post, feed (parallel agents)",
     "outline": "outline | outline-check (the stack zone in AGENTS.md, derived from the tree)",
     "integrity": "app build/test/lint by toolchain, [docs] required docs and sections, ops.dir_globs",
+    "objective": "schema_version=3: OB-* objective records, SMART/first-principles/inversion lint (OB001-OB009)",
+    "dept": "schema_version=3: PR-* department-process records and bindings lint (PR001-PR007)",
 }
 
 
@@ -14052,6 +14084,317 @@ def cmd_seed(args) -> None:
     print(f"project state: seeded ({', '.join(declared)}) — `genome lint` now enforces the contract")
 
 
+# ---------------------------------------------------------------- v3: objective + dept (process) records
+#
+# Sprint 2 / Holon v2: opt-in `schema_version = 3` modules. A repo opts in by BOTH
+# declaring `schema_version = 3` in [genome] AND listing the module in
+# `[genome] modules` — either alone does nothing, and a `schema_version = 2` repo
+# sees zero new findings (the strict backwards-compatibility rule).
+#
+#   objective  first-class `OB-*` objective records (SMART + first-principles +
+#              inversion/pre-mortem + bindings), linted OB001-OB009.
+#   dept       first-class `PR-*` department-process records, linted PR001-PR007.
+#
+# Records are markdown files with `---` front-matter under the module's `dir`
+# (default `objectives/` / `processes/`; override in `[objective] dir=` /
+# `[dept] dir=`). List fields accept a JSON array or a comma-separated string.
+# Cross-reference targets are resolved against an id universe built from the
+# module dirs, `goal-pipeline/` and `guards/` when present, the decisions/
+# regressions record roots, and declared kind entities — "when available" means
+# a dangling-ref rule only fires on ids the scan could actually see.
+#
+# Structured findings: every v3 finding appends {code, severity, path,
+# record_id, why, fix_hint} to V3_STRUCTURED, which `lint --json` (and
+# `lint --format json`) carries as `structured` — the dept_lint consumer.
+
+V3_SCHEMA = 3
+V3_STRUCTURED: list[dict] = []
+
+# Register the modules' check functions. `MODULES`/`CHECKS` live earlier in the
+# concatenated file; the tuple itself is edited in 01_constants, the dict is
+# extended here because these functions do not exist yet at 09's def time.
+CHECKS["objective"] = lambda cfg: lint_objective(cfg)
+CHECKS["dept"] = lambda cfg: lint_process(cfg)
+
+_V3_ACTIVE_OBJ = ("approved", "active")
+_V3_STRICT_OBJ = ("approved", "active")
+_V3_PROCESS_STATES = ("proposed", "active", "crystallizing", "deprecated")
+
+_OB_REQUIRED = ("id", "kind", "state", "title", "owner_repo", "owner_role",
+                "metric", "baseline", "target", "unit", "deadline",
+                "evidence_source")
+
+
+def _v3_on(cfg: Cfg, module: str) -> bool:
+    return getattr(cfg, "schema_version", 0) >= V3_SCHEMA and module in cfg.modules
+
+
+def _v3_dirs(cfg: Cfg, section: str, default: str) -> list[Path]:
+    raw = cfg.get(section, "dir", default)
+    if isinstance(raw, str):
+        raw = [d.strip() for d in raw.split(",") if d.strip()]
+    return [cfg.root / d for d in raw]
+
+
+def _v3_scan_dirs(cfg: Cfg, section: str, dirs: list[Path]) -> list[Path]:
+    """Module dirs plus the shared ontology surfaces (`goal-pipeline/`, `guards/`)
+    when they exist — the TL-*/VC-*/AX-*/DV-*/ER-*/IN-* and G-* id space lives
+    there, and a bound_processes/decomposes_from ref must resolve against it."""
+    out = list(dirs)
+    for name in ("goal-pipeline", "guards"):
+        d = cfg.root / name
+        if d.is_dir() and d not in out:
+            out.append(d)
+    extra = cfg.get(section, "scan", [])
+    if isinstance(extra, str):
+        extra = [d.strip() for d in extra.split(",") if d.strip()]
+    for d in extra or []:
+        p = cfg.root / d
+        if p.is_dir() and p not in out:
+            out.append(p)
+    return out
+
+
+_ID_RE = re.compile(r"^([A-Z]{2,4})-(\d+)")
+
+
+def _v3_id_universe(cfg: Cfg, dirs: list[Path]) -> tuple[set[str], dict[str, dict]]:
+    """Every `XX-NNN` id visible to the v3 checks, plus the OB/PR records found.
+
+    Scans markdown front-matter `id:` in the given dirs (any depth), the
+    decisions/regressions record roots (AD-*/RG-*), and declared kind entities.
+    """
+    ids: set[str] = set()
+    recs: dict[str, dict] = {}
+    files: list[Path] = []
+    for d in dirs:
+        if d.is_dir():
+            files += sorted(d.rglob("*.md"))
+    for role in ("decisions", "regressions"):
+        for d in cfg.record_dirs(role):
+            if d.is_dir():
+                files += sorted(d.glob("*.md"))
+    for p in files:
+        try:
+            fm = frontmatter(read(p)[:8000])
+        except OSError:
+            continue
+        rid = fm.get("id") or fm.get("ID") or ""
+        if _ID_RE.match(rid):
+            ids.add(rid)
+            if rid.startswith(("OB-", "PR-")):
+                recs[rid] = {"id": rid, "path": p, "fm": fm,
+                             "rel": cfg.rel(p) if hasattr(cfg, "rel") else str(p)}
+    try:
+        for e in load_entities(cfg)[0].values():
+            if _ID_RE.match(e.get("id", "")):
+                ids.add(e["id"])
+    except Exception:
+        pass
+    return ids, recs
+
+
+def _v3_parse_list(fm: dict, key: str) -> list[str]:
+    v = fm.get(key, "")
+    v = str(v).strip()
+    if not v:
+        return []
+    if v.startswith("["):
+        try:
+            parsed = json.loads(v)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+        v = v.strip("[]")
+    return [x.strip().strip("'\"") for x in v.split(",") if x.strip()]
+
+
+def _v3_flag(fm: dict, key: str) -> bool:
+    return str(fm.get(key, "")).strip().lower() in ("true", "yes", "1")
+
+
+def _v3_findings(cfg: Cfg, out: list[str], code: str, path, rid: str,
+                 why: str, fix: str) -> None:
+    rel = cfg.rel(path) if hasattr(cfg, "rel") else str(path)
+    out.append(f"{code} {rel}: {why}")
+    V3_STRUCTURED.append({"code": code, "severity": "error",
+                          "path": rel, "record_id": rid, "why": why,
+                          "fix_hint": fix})
+
+
+def _v3_recs(cfg: Cfg, section: str, default_dir: str, prefix: str) -> tuple[list[dict], set[str]]:
+    dirs = _v3_dirs(cfg, section, default_dir)
+    # The id universe spans BOTH v3 modules: an OB bound_processes ref must
+    # resolve against processes/, and a PR objective_ids ref against
+    # objectives/ — whichever lint is running.
+    other, other_default = (("dept", "processes") if section == "objective"
+                            else ("objective", "objectives"))
+    for d in _v3_dirs(cfg, other, other_default):
+        if d not in dirs:
+            dirs.append(d)
+    scan = _v3_scan_dirs(cfg, section, dirs)
+    ids, recs = _v3_id_universe(cfg, scan)
+    mine = [r for rid, r in sorted(recs.items()) if rid.startswith(prefix)]
+    return mine, ids
+
+
+def lint_objective(cfg: Cfg) -> list[str]:
+    """OB001-OB009 over `OB-*` records. Silent unless schema_version >= 3 and
+    the `objective` module is enabled (run_lint already gates on the module)."""
+    if not _v3_on(cfg, "objective"):
+        return []
+    recs, ids = _v3_recs(cfg, "objective", "objectives", "OB-")
+    out: list[str] = []
+    by_id = {r["id"]: r for r in recs}
+    pr_states = {rid: str(r["fm"].get("state", "")).lower()
+                 for rid, r in _v3_id_universe(cfg, _v3_scan_dirs(cfg, "dept", _v3_dirs(cfg, "dept", "processes")))[1].items()
+                 if rid.startswith("PR-")} if "dept" in cfg.modules else {}
+
+    # OB005: decomposes_from cycles (computed once over the whole graph). Only
+    # nodes ON a cycle are marked — a chain that merely leads into one is not
+    # itself cyclic.
+    graph = {r["id"]: _v3_parse_list(r["fm"], "decomposes_from") for r in recs}
+    cyclic: set[str] = set()
+    for start in graph:
+        path: list[str] = []
+        pos: dict[str, int] = {}
+        node = start
+        while node in graph and node not in pos:
+            pos[node] = len(path)
+            path.append(node)
+            nxt = [n for n in graph[node] if n in graph]
+            node = nxt[0] if nxt else None
+        if node in pos:
+            cyclic.update(path[pos[node]:])
+
+    for r in recs:
+        fm, rid, p = r["fm"], r["id"], r["path"]
+        state = str(fm.get("state", "")).strip().lower()
+        strict = state in _V3_STRICT_OBJ
+
+        # OB001: required SMART/first-principles/binding fields present.
+        if strict:
+            missing = [k for k in _OB_REQUIRED if not str(fm.get(k, "")).strip()]
+            if missing:
+                _v3_findings(cfg, out, "OB001", p, rid,
+                             f"missing required field(s) for state `{state}`: {', '.join(missing)}",
+                             "declare every required field (SMART + bindings) or move the record to draft")
+        # OB002: numeric target + non-vague title.
+        target = str(fm.get("target", "")).strip()
+        title = str(fm.get("title", "")).strip()
+        if strict and target and not any(c.isdigit() for c in target) \
+                and target.lower() not in ("none-yet", "n/a"):
+            _v3_findings(cfg, out, "OB002", p, rid,
+                         f"target `{target}` carries no number — a vague target cannot be measured",
+                         "express target as a number or a comparable bound (e.g. '>= 40', '< 2%'")
+        if strict and title and len(title.split()) < 3:
+            _v3_findings(cfg, out, "OB002", p, rid,
+                         f"title `{title}` is too vague to route work against",
+                         "title the objective as an outcome, not a topic")
+        # OB003: first-principles assumptions.
+        if strict and not _v3_parse_list(fm, "assumptions"):
+            _v3_findings(cfg, out, "OB003", p, rid,
+                         "no `assumptions` — an objective without stated assumptions cannot be falsified",
+                         "list the load-bearing assumptions (non-empty list)")
+        # OB004: inversion / pre-mortem failure modes.
+        if strict and not _v3_parse_list(fm, "failure_modes"):
+            _v3_findings(cfg, out, "OB004", p, rid,
+                         "no `failure_modes` — the pre-mortem is empty",
+                         "name how this objective fails (non-empty list)")
+        # OB005: decomposes_from cycle.
+        if rid in cyclic:
+            _v3_findings(cfg, out, "OB005", p, rid,
+                         "`decomposes_from` participates in a cycle",
+                         "break the cycle: an objective decomposes downward, never back into its descendant")
+        # OB006/OB007: dangling refs.
+        for pr in _v3_parse_list(fm, "bound_processes"):
+            if pr not in ids:
+                _v3_findings(cfg, out, "OB006", p, rid,
+                             f"bound_processes names `{pr}`, which no scanned record declares",
+                             "fix the id or remove the binding")
+        for d_ in _v3_parse_list(fm, "decomposes_from"):
+            if d_ not in ids:
+                _v3_findings(cfg, out, "OB007", p, rid,
+                             f"decomposes_from names `{d_}`, which no scanned record declares",
+                             "fix the id or remove the link")
+        # OB008: an ACTIVE objective must be carried by an active process.
+        if state == "active" and not _v3_flag(fm, "kind_exempt"):
+            bound = _v3_parse_list(fm, "bound_processes")
+            active_pr = [b for b in bound if pr_states.get(b) == "active"]
+            if not bound or (pr_states and not active_pr):
+                _v3_findings(cfg, out, "OB008", p, rid,
+                             "active objective has no active bound process",
+                             "bind at least one `active` PR-* process, or mark `kind_exempt: true`")
+        # OB009: board approval on committed states.
+        if strict and not str(fm.get("board_approval_ref", "")).strip():
+            _v3_findings(cfg, out, "OB009", p, rid,
+                         f"state `{state}` without `board_approval_ref`",
+                         "record the board/Chair approval reference before committing the objective")
+    return out
+
+
+def lint_process(cfg: Cfg) -> list[str]:
+    """PR001-PR007 over `PR-*` process records. Silent unless schema_version >= 3
+    and the `dept` module is enabled."""
+    if not _v3_on(cfg, "dept"):
+        return []
+    recs, ids = _v3_recs(cfg, "dept", "processes", "PR-")
+    out: list[str] = []
+    obj_states = {}
+    if "objective" in cfg.modules:
+        _, obj_recs = _v3_id_universe(cfg, _v3_scan_dirs(cfg, "objective", _v3_dirs(cfg, "objective", "objectives")))
+        obj_states = {rid: str(r["fm"].get("state", "")).lower() for rid, r in obj_recs.items()
+                      if rid.startswith("OB-")}
+
+    for r in recs:
+        fm, rid, p = r["fm"], r["id"], r["path"]
+        state = str(fm.get("state", "")).strip().lower()
+        live = state in ("active", "crystallizing")
+
+        # PR001: an active process must serve an active objective.
+        objs = _v3_parse_list(fm, "objective_ids")
+        if state == "active":
+            active_objs = [o for o in objs if obj_states.get(o) in _V3_ACTIVE_OBJ] \
+                if obj_states else objs
+            if not objs or not active_objs:
+                _v3_findings(cfg, out, "PR001", p, rid,
+                             "active process has no active `objective_ids` — an orphan process",
+                             "bind the process to an approved/active OB-* objective")
+        # PR002: telemetry + report path on live processes.
+        if live:
+            for key in ("report_path", "telemetry_schema"):
+                if not str(fm.get(key, "")).strip():
+                    _v3_findings(cfg, out, "PR002", p, rid,
+                                 f"missing `{key}` on a `{state}` process",
+                                 f"declare `{key}` so the process's output is observable")
+        # PR003: external actions need a contract clause.
+        if _v3_flag(fm, "external_action") and not str(fm.get("contract_clause_id", "")).strip():
+            _v3_findings(cfg, out, "PR003", p, rid,
+                         "`external_action: true` without `contract_clause_id`",
+                         "name the external-actions contract clause that authorizes this process")
+        # PR004: every process needs an entrypoint.
+        if not str(fm.get("entrypoint", "")).strip():
+            _v3_findings(cfg, out, "PR004", p, rid,
+                         "missing `entrypoint`",
+                         "declare the command/path that runs the process")
+        # PR005/006/007: dangling refs (checked against the visible id universe).
+        for o in objs:
+            if o not in ids:
+                _v3_findings(cfg, out, "PR005", p, rid,
+                             f"objective_ids names `{o}`, which no scanned record declares",
+                             "fix the id or remove the binding")
+        for a in _v3_parse_list(fm, "adr_ids"):
+            if a not in ids:
+                _v3_findings(cfg, out, "PR006", p, rid,
+                             f"adr_ids names `{a}`, which no scanned record declares",
+                             "fix the id or remove the binding")
+        for g in _v3_parse_list(fm, "guard_ids"):
+            if g not in ids:
+                _v3_findings(cfg, out, "PR007", p, rid,
+                             f"guard_ids names `{g}`, which no scanned record declares",
+                             "fix the id or remove the binding")
+    return out
 # ---------------------------------------------------------------- embedded blueprints
 
 # Generated by scripts/build.py from blueprints/*.toml; edit those files, not this block.
@@ -14100,6 +14443,9 @@ def main() -> None:
     s.add_argument("--fast", action="store_true", dest="fast",
                    help="skip the [app] toolchain phases (build/test of the app itself) — "
                         "`wake` reads their cached verdict, so this is the check that does not pay for them")
+    s.add_argument("--format", choices=("text", "json"), default=None,
+                   help="output form; `json` is exactly `--json` (added for consumers that "
+                        "read a format flag rather than a boolean)")
     # The remediation plan. Read-only: it joins live findings to the class table in
     # 09c_remediation.py and prints what each finding asks for and who may do it.
     # `add` RETURNS the new subparser, so it must be bound to `s` before any
@@ -14382,6 +14728,8 @@ def main() -> None:
     # Every command that can take `--json` now also FAILS as JSON, so a pipeline never
     # sees prose on a channel it does not read. Set before dispatch: a command that dies
     # during argument checks needs the mode already in effect.
+    if getattr(args, "format", None) == "json":
+        args.json = True
     json_mode(getattr(args, "json", False))
     if args.cmd == "hyp" and args.hyp_cmd == "verdict":
         args.status = args.status or (args.text[0] if args.text else None)
