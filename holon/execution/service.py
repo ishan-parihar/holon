@@ -205,6 +205,14 @@ class Kernel(
         if _layout_mode(self.home.root) == "multi_repo" or bool(_gcfg.get("validate_objective_links", False)):
             self.work.validate_objective_links = True
             self.work.strict_objective_binding = bool(_gcfg.get("strict_objective_binding", False))
+            # Per-department overrides: `[graph.dept.<slug>] strict_objective_binding = true|false`.
+            _dept_cfg = _gcfg.get("dept") or {}
+            if isinstance(_dept_cfg, dict):
+                self.work.dept_strict_objective_binding = {
+                    str(slug): bool((sub or {}).get("strict_objective_binding", False))
+                    for slug, sub in _dept_cfg.items()
+                    if isinstance(sub, dict)
+                }
             self.work.objective_graph_loader = lambda: __import__(
                 "holon.graph.loader", fromlist=["load_workspace_graph"]
             ).load_workspace_graph(self.home.root)

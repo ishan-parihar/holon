@@ -56,7 +56,7 @@ _REPORT_OK = {
     "backup.same_device", "backup.stale", "backup.uncovered", "backup.unreadable",
     "bylaws.orphan", "card.unreadable", "coldstart.backup", "coldstart.departments",
     "coldstart.dispatches", "coldstart.employees", "coldstart.isolation",
-    "coldstart.runtime", "dept.headless", "dispatch.crashed", "dispatch.dead",
+    "coldstart.runtime", "dept.headless", "dept.lint", "dispatch.crashed", "dispatch.dead",
     "dream.stale", "entropy.structural", "extstore.version", "failure.evidence_lost",
     "failure.undiagnosable", "guards.empty", "incident.guard", "incident.structural",
     "isolation.half", "isolation.off", "isolation.reach_check", "memory.context_oversize",

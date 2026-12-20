@@ -322,3 +322,175 @@ def render_qa_markdown(graph: WorkspaceGraph, report: GapReport) -> str:
     for prompt in data["review_prompts"]:
         lines.append(f"- {prompt}")
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# DeptQAReport — unified per-department QA view (Sprint 3 spine, Task 3.1.4)
+# ---------------------------------------------------------------------------
+
+def _tooling_hints(graph: WorkspaceGraph) -> list[dict]:
+    """Duplicate script stems and identical normalized process/script names per repo."""
+    hints: list[dict] = []
+    by_stem: dict[tuple[str, str], list[str]] = {}
+    for art in graph.disk_artifacts:
+        stem = art.rel_path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
+        by_stem.setdefault((art.ns, stem), []).append(art.rel_path)
+    for (ns, stem), paths in sorted(by_stem.items()):
+        if len(paths) > 1:
+            hints.append({
+                "kind": "duplicate_script_stem",
+                "repo": ns,
+                "stem": stem,
+                "paths": sorted(paths),
+                "message": f"{len(paths)} artifacts share stem `{stem}` in `{ns}`",
+                "fix_hint": "Consolidate or rename so each automation has one canonical entrypoint.",
+            })
+    by_title: dict[tuple[str, str], list[str]] = {}
+    for n in graph.entities.values():
+        if n.kind in ("process", "script") and n.state not in ("retired", "deprecated"):
+            norm = " ".join((n.title or "").lower().split())
+            if norm:
+                by_title.setdefault((n.ns, norm), []).append(n.qid)
+    for (ns, title), qids in sorted(by_title.items()):
+        if len(qids) > 1:
+            hints.append({
+                "kind": "duplicate_process_name",
+                "repo": ns,
+                "title": title,
+                "entities": sorted(qids),
+                "message": f"{len(qids)} active processes share the name `{title}` in `{ns}`",
+                "fix_hint": "Disambiguate titles or merge duplicate process records.",
+            })
+    return hints
+
+
+def build_dept_qa(graph: WorkspaceGraph, report: GapReport) -> dict:
+    """Unified DeptQAReport: ambiguity + missing-process proposals + mode drift +
+    tooling hints + unguarded ADRs, ordered by severity (errors first)."""
+    from holon.graph import dag as dag_engine
+
+    idx = dag_engine.build(graph)
+    proposals = dag_engine.missing_process_proposals(idx)
+
+    ambiguity = [
+        {"repo": f.repo, "entity": f.entity_id, "category": f.category,
+         "message": f.message, "owner_altitude": f.owner_altitude}
+        for f in report.findings if f.code == "GAP_AMBIGUITY"
+    ]
+    coverage = [
+        {"repo": f.repo, "entity": f.entity_id, "category": f.category,
+         "message": f.message, "remediation": f.remediation,
+         "severity": f.severity, "owner_altitude": f.owner_altitude}
+        for f in report.findings if f.code == "GAP_COVERAGE"
+    ]
+    mode_drift = [c for c in coverage if c["category"] == "mode_drift"]
+    missing_automation = [
+        c for c in coverage
+        if c["category"] in ("missing_process", "missing_live_automation", "missing_entry")
+    ]
+    guard = [
+        {"repo": f.repo, "entity": f.entity_id, "category": f.category,
+         "message": f.message, "remediation": f.remediation,
+         "severity": f.severity}
+        for f in report.findings
+        if f.code == "GAP_GUARD" and f.category in ("unguarded_adr", "expired_waiver",
+                                                  "missing_contract_clause")
+    ]
+    report_gaps = [
+        {"repo": f.repo, "entity": f.entity_id, "category": f.category,
+         "message": f.message, "remediation": f.remediation}
+        for f in report.findings if f.code == "GAP_REPORT"
+    ]
+    orphans = [
+        {"repo": f.repo, "entity": f.entity_id, "category": f.category,
+         "message": f.message, "remediation": f.remediation}
+        for f in report.findings if f.code == "GAP_ORPHAN"
+    ]
+
+    def _sev_key(item: dict) -> int:
+        return 0 if item.get("severity") == "error" else (1 if item.get("severity") == "warning" else 2)
+
+    coverage.sort(key=_sev_key)
+    guard.sort(key=_sev_key)
+
+    return {
+        "home": report.home,
+        "repos": report.repos,
+        "generated_from": "graph.validate_workspace",
+        "summary": {
+            "errors": report.error_count,
+            "warnings": report.warning_count,
+            "info": report.info_count,
+            "objectives": sum(
+                1 for n in graph.entities.values()
+                if n.kind in ("objective", "initiative")
+            ),
+            "processes": sum(1 for n in graph.entities.values() if n.kind == "process"),
+        },
+        "ambiguity_findings": ambiguity,
+        "missing_process_proposals": proposals,
+        "missing_automation": missing_automation,
+        "mode_drift": mode_drift,
+        "coverage_findings": coverage,
+        "tooling_hints": _tooling_hints(graph),
+        "unguarded_adrs": guard,
+        "report_gaps": report_gaps,
+        "orphan_findings": orphans,
+    }
+
+
+def render_dept_qa_markdown(graph: WorkspaceGraph, report: GapReport) -> str:
+    """Markdown rendering of the unified DeptQAReport."""
+    data = build_dept_qa(graph, report)
+    s = data["summary"]
+    lines = [
+        "# Holon Dept QA Report",
+        "",
+        f"**Findings:** {s['errors']} error(s), {s['warnings']} warning(s), {s['info']} info — "
+        f"{s['objectives']} objectives, {s['processes']} processes across {len(data['repos'])} repo(s)",
+        "",
+        "## Ambiguity Findings",
+        "",
+    ]
+    if data["ambiguity_findings"]:
+        for a in data["ambiguity_findings"]:
+            lines.append(f"- `{a['entity']}` ({a['category']}, {a['owner_altitude']}): {a['message']}")
+    else:
+        lines.append("- None.")
+    lines += ["", "## Missing Process Proposals", ""]
+    if data["missing_process_proposals"]:
+        for p in data["missing_process_proposals"]:
+            lines.append(f"- `{p['objective_id']}` ({p['repo']}, lane `{p['suggested_lane']}`): {p['rationale']}")
+    else:
+        lines.append("- None.")
+    lines += ["", "## Mode Drift (declared vs observed lane)", ""]
+    if data["mode_drift"]:
+        for m in data["mode_drift"]:
+            lines.append(f"- `{m['entity']}`: {m['message']}")
+    else:
+        lines.append("- None.")
+    lines += ["", "## Missing / Broken Automation", ""]
+    if data["missing_automation"]:
+        for m in data["missing_automation"]:
+            lines.append(f"- `{m['entity']}` ({m['category']}): {m['message']}")
+    else:
+        lines.append("- None.")
+    lines += ["", "## Tooling Hints (duplicates / broken)", ""]
+    if data["tooling_hints"]:
+        for t in data["tooling_hints"]:
+            lines.append(f"- {t['message']} — {t['fix_hint']}")
+    else:
+        lines.append("- None.")
+    lines += ["", "## Unguarded ADRs & External-Action Gaps", ""]
+    if data["unguarded_adrs"]:
+        for g in data["unguarded_adrs"]:
+            lines.append(f"- `{g['entity']}` ({g['category']}): {g['message']}")
+    else:
+        lines.append("- None.")
+    lines += ["", "## Report Contract Gaps", ""]
+    if data["report_gaps"]:
+        for r in data["report_gaps"]:
+            lines.append(f"- `{r['entity']}` ({r['category']}): {r['message']}")
+    else:
+        lines.append("- None.")
+    return "\n".join(lines) + "\n"

@@ -106,7 +106,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Execution & Work", (
         "task", "plan", "approval", "claim", "submit", "run", "run-script", "verify",
         "dispatch", "dispatches", "tick", "schedule", "operation",
-        "post-execute", "classify", "window", "objective", "smoke")),
+        "post-execute", "classify", "window", "objective", "smoke", "process")),
     ("Org & People", (
         "org", "dept", "venture", "hr", "emp", "intake")),
     ("Comms & the Chair", (

@@ -642,3 +642,70 @@ def cmd_emp_card(args, k):
     card = k.identity(args.employee)
     _out(args, {"employee": args.employee, "markdown": card}, card)
 
+
+
+@command("dept report", "any",
+         "department rollup report: every process report + DeptQA findings for a dept/venture/service "
+         "(read-only; --write persists under var/reports/processes/<scope>/)",
+         arg("slug", help="department/venture/service slug (resolved via the topology registry)"),
+         arg("--format", dest="fmt", choices=("json", "md"), default="md"),
+         arg("--write", action="store_true", help="persist process reports under var/reports/processes/"),
+         mutates=False, readonly=True)
+def cmd_dept_report(args, k):
+    import json as _json
+    from pathlib import Path as _P
+    from holon.cli.graph import _scope_graph_and_report
+    from holon.execution import process_report as pr
+    from holon.integrity import dept_lint
+    home = _P(k.home.root)
+    # Resolve `slug` to a scope via the topology registry (venture or service repo).
+    try:
+        repo, slug = dept_lint.scope_root(home, f"dept:{args.slug}")
+        scope = ("venture:" if repo.parent.name == "ventures" else "service:") + slug
+    except ValueError:
+        scope = args.slug if ":" in args.slug else f"venture:{args.slug}"
+    graph, gap_report = _scope_graph_and_report(home, scope)
+    data = pr.build_dept_report(graph, scope, ns=scope, report=gap_report)
+    md_lines = [
+        f"# Dept Report — `{scope}`",
+        "",
+        f"- **Processes:** {data['process_count']} ({data['with_runs']} with observed runs)",
+        f"- **Mode drift:** {', '.join(data['mode_drift']) or 'none'}",
+        f"- **Generated:** {data['generated_at']}",
+        "",
+        "## Processes",
+        "",
+        "| Process | Mode (declared/observed) | Runs | Success | Guard | Crystallization |",
+        "|---|---|---:|---:|---|---:|",
+    ]
+    for p in data["processes"]:
+        md_lines.append(
+            f"| `{p['process_id']}` | `{p['mode_declared'] or 'N/A'}`/`{p['mode_observed'] or 'N/A'}` | "
+            f"{p['run_count']} | {p['success_rate'] if p['success_rate'] is not None else 'N/A'} | "
+            f"{p['guard_status']} | {p['crystallization_score'] if p['crystallization_score'] is not None else 'N/A'} |"
+        )
+    qa = data.get("qa") or {}
+    if qa.get("ambiguity_findings"):
+        md_lines += ["", "## Ambiguity Findings", ""]
+        for a in qa["ambiguity_findings"][:20]:
+            md_lines.append(f"- `{a['entity']}` ({a['category']}): {a['message']}")
+    if qa.get("unguarded_adrs"):
+        md_lines += ["", "## Unguarded ADRs", ""]
+        for g in qa["unguarded_adrs"][:20]:
+            md_lines.append(f"- `{g['entity']}` ({g['category']}): {g['message']}")
+    md_text = "\n".join(md_lines) + "\n"
+    text = _json.dumps(data, indent=2, ensure_ascii=False, default=str) if args.fmt == "json" else md_text
+    written = None
+    if args.write:
+        from holon.execution.process_report import report_dir
+        d = report_dir(home, scope)
+        d.mkdir(parents=True, exist_ok=True)
+        safe = scope.replace(":", "-")
+        jp, mp = d / f"dept-{safe}.json", d / f"dept-{safe}.md"
+        jp.write_text(_json.dumps(data, indent=2, default=str), encoding="utf-8")
+        mp.write_text(md_text, encoding="utf-8")
+        # Also persist each process report.
+        for p in pr.scope_process_reports(graph, scope, ns=scope, findings=gap_report.findings):
+            pr.write_report(home, p)
+        written = {"json": str(jp), "md": str(mp)}
+    _out(args, data, text)
