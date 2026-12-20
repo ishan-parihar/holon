@@ -61,6 +61,8 @@ _KNOWN_RELATIONS: frozenset[str] = frozenset({
     "serves", "served-by", "motivated-by", "motivates",
     "operated-through", "operates", "channels-into", "channels",
     "proposes", "proposed-by", "drives", "enacted-by",
+    "depends_on", "requires", "blocked_by", "blocks", "enables",
+    "feeds", "unblocks", "derives_from", "parent",
 })
 
 _RESERVED_FM: frozenset[str] = frozenset({"id", "kind", "state", "status", "title", "relations", "links"})
@@ -126,11 +128,21 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], dict[str, list[str]],
                 continue
             parsed = _parse_scalar_or_list(val)
             if canon_key in _KNOWN_RELATIONS:
+                # Genome lint reads relations as flat comma-separated scalars
+                # (`rel: "A,B"`); bracket lists `[A, B]` also parse. Split both
+                # forms on commas — entity ids never contain commas.
                 if isinstance(parsed, list):
-                    relations.setdefault(canon_key, []).extend(str(x) for x in parsed if str(x).strip())
+                    items = [str(x) for x in parsed]
                 elif parsed not in ("", None):
-                    relations.setdefault(canon_key, []).append(str(parsed))
+                    items = [str(parsed)]
                 else:
+                    items = []
+                for item in items:
+                    for part in str(item).split(","):
+                        part = part.strip()
+                        if part:
+                            relations.setdefault(canon_key, []).append(part)
+                if not items:
                     active_list_key = canon_key
             else:
                 data[canon_key] = parsed

@@ -9,7 +9,49 @@ autonomy leverage + Constitutional Gate reminder).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+
+def dag_context(home: Path | str, scope_id: str | None = None, *, limit: int = 10) -> dict[str, Any]:
+    """Read-only DAG enrichment for evolution briefs: missing-process proposals.
+
+    Loads the federated workspace graph (L1, read-only) and returns the structured
+    `missing_process_proposals` for leaf objectives with zero enacting processes,
+    optionally scoped to one repo slug. Best-effort: any load failure yields `{}`
+    so brief compilation never breaks on graph state.
+    """
+    try:
+        from holon.graph import dag as dag_engine
+        from holon.graph import loader as graph_loader
+
+        graph = graph_loader.load_workspace_graph(Path(home))
+        idx = dag_engine.build(graph)
+        props = dag_engine.missing_process_proposals(idx)
+        if scope_id:
+            props = [p for p in props if scope_id in str(p.get("repo", ""))]
+        frontier = dag_engine.execution_frontier(idx)
+        bottlenecks = dag_engine.top_bottlenecks(idx, limit=3)
+        cp = dag_engine.critical_path(idx)
+        return {
+            "missing_process_proposals": props[:limit],
+            "dag_metrics": {
+                "critical_path_length": int(cp.get("length", 0) or 0),
+                "frontier": dict((frontier or {}).get("counts") or {}),
+                "top_bottlenecks": [
+                    {
+                        "qid": str(b.get("qid", "")),
+                        "kind": str(b.get("kind", "")),
+                        "downstream_count": int(b.get("downstream_count", 0) or 0),
+                        "objectives_unlocked": int(b.get("objectives_unlocked", 0) or 0),
+                    }
+                    for b in (bottlenecks or [])[:3]
+                    if isinstance(b, dict)
+                ],
+            },
+        }
+    except Exception:
+        return {}
 
 
 def _clip(text: str, max_chars: int) -> str:
@@ -138,6 +180,30 @@ def _hod_brief(scope_id: str, ctx: dict[str, Any]) -> str:
     scoreboard = ctx.get("process_scoreboard") or []
     staffing = [str(s) for s in (ctx.get("staffing_notes") or [])]
     board_esc = [str(b) for b in (ctx.get("board_escalations") or [])]
+    props = ctx.get("missing_process_proposals") or []
+    dag_metrics = ctx.get("dag_metrics") or {}
+    dag_line = ""
+    if dag_metrics:
+        fr = dag_metrics.get("frontier") or {}
+        bn = (dag_metrics.get("top_bottlenecks") or [{}])[0]
+        dag_line = (
+            f"DAG: critical_path={dag_metrics.get('critical_path_length', 0)} "
+            f"frontier ready={fr.get('ready', 0)} missing_infra={fr.get('missing_infra', 0)} "
+            f"waiting={fr.get('waiting', 0)}"
+            + (f" | top bottleneck `{bn.get('qid')}` unblocks {bn.get('downstream_count', 0)}"
+               if bn.get("qid") else "")
+        )
+    prop_lines = []
+    for p in props:
+        if isinstance(p, dict):
+            prop_lines.append(
+                f"{p.get('objective_id', '?')} [{p.get('repo', '?')}] {p.get('title', '')} "
+                f"→ {p.get('suggested_lane', '?')} lane "
+                f"(mental_model={p.get('mental_model', '?')}, "
+                f"blocks {p.get('blocking_downstream_count', 0)} downstream)"
+            )
+        else:
+            prop_lines.append(str(p))
 
     sb_lines = [
         "| process_id | lane | runs | pass_rate | cost_usd |",
@@ -159,8 +225,12 @@ def _hod_brief(scope_id: str, ctx: dict[str, Any]) -> str:
         f"Alignment Score: **{align_str}** | Open Gaps: **{len(gaps)}** "
         f"| Top Immune Clusters: **{len(incidents)}**",
         "",
+        *([dag_line, ""] if dag_line else []),
         "## Gap Report (Missing Processes / Orphans / Unguarded ADRs)",
         _fmt_bullets(gaps, "- (no gaps reported)"),
+        "",
+        "## Missing-Process Proposals (DAG leaf objectives with 0 enacting P-*)",
+        _fmt_bullets(prop_lines, "- (no missing-process proposals)"),
         "",
         "## Recent Employee Evolution Digests",
         _fmt_bullets(emp_digests, "- (no employee evolutions in window)"),

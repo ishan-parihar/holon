@@ -220,6 +220,10 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon playbook list` `--dept` | any | playbooks: each operation's and task class's protocol and rubric, with its version |
 | `holon playbook show` `--dept` <name> | any | a playbook: its protocol, rubric, and the evidence its next refinement will read |
 | `holon graph check-adr` `--path` `--fix` | any | check ADR frontmatter casing drift and waiver hygiene (read-only unless --fix) |
+| `holon graph critical-path` `--venture` `--all` `--format` | any | longest dependency chain across the federated objective DAG (read-only) |
+| `holon graph dag` `--venture` `--all` `--format` | any | cross-repo DAG view: cycles, depth, critical path, bottlenecks, frontier, attainment (read-only) |
+| `holon graph decompose` `--id` `--title` `--model` `--priority` `--weight` `--dry-run` <repo> | hod | scaffold a draft child objective under a parent OB (always state=draft) |
+| `holon graph impact` `--venture` `--all` `--format` <id> | any | reverse-BFS blast radius of a node change across the federated DAG (read-only) |
 | `holon graph qa` `--venture` `--all` `--format` | any | generate deterministic QA Audit & Process-Level Report (read-only) |
 | `holon graph scaffold-objective` `--venture` `--title` `--level` `--horizon` `--dry-run` | hod | scaffold a new draft SMART objective markdown file (never auto-approved) |
 | `holon graph tree` `--venture` `--all` | any | render the holding/venture objective hierarchy (IN/OB -> P -> {AD, G, KPI, RK}) read-only |

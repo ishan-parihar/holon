@@ -28,7 +28,7 @@ an `objective` to `approved` or `retired` is human-only (`--human <name>`).
 [kinds.objective]
 path = "objectives"
 id = "OB-{n:03}"
-fields = { level = "enum:north_star|strategic|unit", specific = "text", measurable = "text", achievable_basis = "text", relevant_to = "text", time_bound = "text", horizon = "enum:daily|weekly|monthly|quarterly|annual", first_principles = "text", inverse_failure = "text", decomposition_mode = "enum:first_principles|inverse_risk|leverage_chain|direct" }
+fields = { level = "enum:north_star|strategic|unit", specific = "text", measurable = "text", achievable_basis = "text", relevant_to = "text", time_bound = "text", horizon = "enum:daily|weekly|monthly|quarterly|annual", first_principles = "text", inverse_failure = "text", decomposition_mode = "enum:first_principles|inverse_risk|leverage_chain|direct", mental_model = "enum:first_principles|inverse|constraint", weight = "text", required = "bool", priority = "enum:P0|P1|P2|P3" }
 states = ["draft", "proposed", "approved", "active", "blocked", "achieved", "retired"]
 transitions = { draft = ["proposed", "retired"], proposed = ["approved", "draft", "retired"], approved = ["active", "blocked", "retired"], active = ["achieved", "blocked", "retired"], blocked = ["active", "retired"], achieved = ["retired"], retired = [] }
 human_only = ["approved", "retired"]
@@ -37,6 +37,10 @@ evidence_on = ["achieved"]
 [kinds.objective.relations]
 decomposes_from = { to = "objective", inverse = "decomposed_into" }
 aligns_to = { to = "initiative", external = true, external_ns = ["holding"] }
+depends_on = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+feeds = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+blocks = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+enables = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
 
 [[kinds.objective.rules]]
 code = "E520"
@@ -75,6 +79,10 @@ enacts = { to = "objective", inverse = "enacted_by" }
 constrained_by = { to = "adr", inverse = "constrains" }
 guarded_by = { to = "guard", inverse = "guards" }
 consumes_feed = { to = "feed", external = true, external_ns = ["*"] }
+depends_on = { to = "process|objective|initiative", external = true, external_ns = ["*"] }
+feeds = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+enables = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+blocks = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
 
 [kinds.adr]
 path = "adrs"
@@ -95,12 +103,12 @@ states = ["active", "disabled", "retired"]
 transitions = { active = ["disabled", "retired"], disabled = ["active", "retired"], retired = [] }
 
 [kinds.guard.relations]
-guards = { to = "process|adr|objective", inverse = "guarded_by" }
+guards = { to = "process|adr|objective|risk", inverse = "guarded_by" }
 
 [kinds.probe]
 path = "objectives/probes"
 id = "KPI-{n:03}"
-fields = { query_or_cmd = "text", target_value = "text", window = "enum:hourly|daily|weekly|monthly" }
+fields = { query_or_cmd = "text", target_value = "text", window = "enum:hourly|daily|weekly|monthly", kpi_direction = "enum:higher_is_better|lower_is_better", kpi_target = "text", kpi_actual = "text" }
 states = ["active", "paused", "retired"]
 transitions = { active = ["paused", "retired"], paused = ["active", "retired"], retired = [] }
 

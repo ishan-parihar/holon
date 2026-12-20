@@ -18,6 +18,7 @@ from datetime import date
 from pathlib import Path
 from typing import Iterable
 
+from holon.graph import dag as dag_engine
 from holon.graph.adr_normalize import parse_waiver_status
 from holon.graph.models import (
     AlignmentScore,
@@ -598,6 +599,10 @@ def validate_workspace(
             remediation=f"Register `{norm_rel}` as `entry:` of a `processes/P-xxx.md` linked to an OB-*, mark `# shared_util: true`, or retire it.",
             owner_altitude="hod",
         ))
+
+    # 4b. Cross-repo DAG integrity & mental-model checks (Phase 13B, read-only)
+    dag_idx = dag_engine.build(graph)
+    findings.extend(dag_engine.dag_findings(dag_idx))
 
     # 5. Scores per repo & overall (honestly exclude 0 OB-* repos from aggregate total)
     scores: dict[str, AlignmentScore] = {}
