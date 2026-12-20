@@ -140,65 +140,64 @@
 
   <Drawer bind:open={drawerOpen} title={selected ? `${selected.qid} — ${selected.title}` : ''}>
     {#if selected}
-      {@const n = selected}
       <div class="space-y-5 text-sm">
         <div class="flex items-center gap-2">
-          <StatusBadge severity={n.state} />
-          <span class="tnum text-xs text-slate-400">{n.ns} · {n.kind}</span>
+          <StatusBadge severity={selected.state} />
+          <span class="tnum text-xs text-slate-400">{selected.ns} · {selected.kind}</span>
         </div>
 
         <section>
           <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">SMART</h4>
           <dl class="grid grid-cols-2 gap-x-4 gap-y-1 tnum text-xs">
             {#each ['metric', 'baseline', 'target', 'unit', 'deadline'] as k}
-              {#if f(n, k) != null}
-                <dt class="text-slate-400">{k}</dt><dd class="text-slate-700 dark:text-slate-300">{String(f(n, k))}</dd>
+              {#if f(selected, k) != null}
+                <dt class="text-slate-400">{k}</dt><dd class="text-slate-700 dark:text-slate-300">{String(f(selected, k))}</dd>
               {/if}
             {/each}
           </dl>
         </section>
 
-        {#if arr(n, 'assumptions').length}
+        {#if arr(selected, 'assumptions').length}
           <section>
             <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Assumptions</h4>
             <ul class="list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
-              {#each arr(n, 'assumptions') as a}<li>{String(a)}</li>{/each}
+              {#each arr(selected, 'assumptions') as a}<li>{String(a)}</li>{/each}
             </ul>
           </section>
         {/if}
 
-        {#if arr(n, 'failure_modes').length}
+        {#if arr(selected, 'failure_modes').length}
           <section>
             <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Failure modes</h4>
             <ul class="list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
-              {#each arr(n, 'failure_modes') as a}<li>{String(a)}</li>{/each}
+              {#each arr(selected, 'failure_modes') as a}<li>{String(a)}</li>{/each}
             </ul>
           </section>
         {/if}
 
-        {#if arr(n, 'anti_goals').length}
+        {#if arr(selected, 'anti_goals').length}
           <section>
             <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Anti-goals</h4>
             <ul class="list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
-              {#each arr(n, 'anti_goals') as a}<li>{String(a)}</li>{/each}
+              {#each arr(selected, 'anti_goals') as a}<li>{String(a)}</li>{/each}
             </ul>
           </section>
         {/if}
 
-        {#if arr(n, 'kill_criteria').length}
+        {#if arr(selected, 'kill_criteria').length}
           <section>
             <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Kill criteria</h4>
             <ul class="list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
-              {#each arr(n, 'kill_criteria') as a}<li>{String(a)}</li>{/each}
+              {#each arr(selected, 'kill_criteria') as a}<li>{String(a)}</li>{/each}
             </ul>
           </section>
         {/if}
 
-        {#if n.gaps.length}
+        {#if selected.gaps.length}
           <section>
-            <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Gaps ({n.gaps.length})</h4>
+            <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Gaps ({selected.gaps.length})</h4>
             <ul class="space-y-1">
-              {#each n.gaps as g}
+              {#each selected.gaps as g}
                 <li class="rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
                   <span class="tnum font-medium">{g.code}</span> — {g.message}
                   {#if g.remediation}<div class="mt-0.5 text-[11px] opacity-80">fix: {g.remediation}</div>{/if}
@@ -208,19 +207,19 @@
           </section>
         {/if}
 
-        {#if n.attachments.length}
+        {#if selected.attachments.length}
           <section>
             <h4 class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Bound</h4>
             <ul class="space-y-0.5 tnum text-xs text-slate-600 dark:text-slate-300">
-              {#each n.attachments as a}<li>{a.qid} — {a.title}</li>{/each}
+              {#each selected.attachments as a}<li>{a.qid} — {a.title}</li>{/each}
             </ul>
           </section>
         {/if}
 
-        {#if ['draft', 'proposed'].includes(n.state)}
+        {#if ['draft', 'proposed'].includes(selected.state)}
           <button
             class="w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300"
-            onclick={() => { promoteFor = n; promoteOpen = true; }}
+            onclick={() => { promoteFor = selected; promoteOpen = true; }}
           >Promote objective…</button>
         {/if}
       </div>

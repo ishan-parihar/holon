@@ -6,7 +6,8 @@
 id = "web-console"
 # Sprint 7: the modular stdlib server (`adapters/web/server.py` + `api/`) serves
 # the Svelte 5 SPA from `adapters/web/dist/` plus `/api/v1/*` in-process
-# projections and the SSE bus. Rollback = repoint argv to `adapters.web.holon_web`.
+# projections and the SSE bus. Rollback = `git checkout pre-v2-legacy-web -- adapters/web/`
+# (the retired holon_web.py console is preserved at that tag).
 argv = ["python3", "-m", "adapters.web.server", "--host", "127.0.0.1", "--port", "8733"]
 cwd = "$KERNEL_ROOT"
 # HOLON_WEB_HOSTS is the allowlist of Host headers the console answers (loopback
