@@ -1,0 +1,20 @@
+# tg-dashboard — the read-mostly Telegram dashboard surface, as a supervised child
+# (Phase 16A). Separate bot credential AND separate offset/heartbeat under
+# `var/telegram/` (the stem carries the bot id), so the two pollers never share a
+# cursor and a second consumer can never 409 the first.
+id = "tg-dashboard"
+argv = ["python3", "$KERNEL_ROOT/adapters/telegram/holon_telegram.py",
+        "--surface", "dashboard",
+        "--state-dir", "$HOLON_HOME/var/telegram/dashboard", "serve"]
+cwd = "$KERNEL_ROOT"
+env_passthrough = ["TELEGRAM_BOT_TOKEN", "PYTHONPATH"]
+restart_policy = "always"
+backoff_base_s = 2
+backoff_max_s = 60
+breaker_threshold = 5
+# Same per-surface state dir + glob as conversational: the heartbeat embeds the bot
+# id, so newest-match inside THIS surface's own directory is the honest probe.
+readiness = "file_mtime:$HOLON_HOME/var/telegram/dashboard/telegram-*-heartbeat:120"
+drain_timeout_s = 15
+order = 21
+enabled = true

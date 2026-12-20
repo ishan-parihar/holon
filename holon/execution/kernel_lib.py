@@ -910,10 +910,19 @@ DEFAULT_CONFIG = {
     # under an armed systemd watchdog -- `WATCHDOG_USEC` exported -- where the daemon
     # pings at a quarter of the armed window; the out-of-tick `holon-watchdog` timer
     # is the N-1 backstop either way).
-    "supervisor": {"max_workers": 24, "per_dept_fairness": 0, "tick_every_s": 120,
+    "supervisor": {"max_workers": 24, "per_dept_fairness": 1, "tick_every_s": 120,
                    "drain_timeout_s": 30, "drift_check_s": 10, "restart_backoff_s": 1,
                    "restart_backoff_max_s": 60, "restart_breaker": 5, "watchdog_every_s": 0,
-                   "shutdown_hard_s": 75},
+                   "shutdown_hard_s": 75,
+                   # Phase 16A: the tick-coupled watchdog bound, the detached-spawn
+                   # semaphore for non-supervised ticks, the unhealthy-child incident
+                   # delay, and the inline integrity probe cadence (0 = off).
+                   "max_tick_stale_s": 300, "detached_spawn_cap": 4,
+                   "unhealthy_escalate_s": 300, "watch_probe_interval_s": 300},
+    # Phase 16A inline integrity probe (`planes/platform/watch_probe`): which
+    # EXTERNAL host units it observes passively (`is-active` only — it reports,
+    # never manages; `BRIDGE_EXTERNAL_SYSTEM`).
+    "watch_probe": {"external_units": ["holon-runner.service"]},
     # Phase 7/8B opt-in multi-repo control-plane cycle (disabled by default for legacy compat).
     "control_plane": {"enabled": False, "enqueue_evolution": False},
     # Phase 8B opt-in objective-graph task binding checks (auto-active in multi_repo mode).

@@ -939,6 +939,9 @@ class DispatchMixin:
         # clock.
         phases: dict[str, float] = {}
         self._tick_phases = phases
+        # The detached-spawn semaphore is per-tick: `_spawn` refuses past
+        # `[supervisor] detached_spawn_cap` and the count resets with each locked tick.
+        self._detached_spawned = 0
         _seg = [time.monotonic()]
 
         def _mark(name: str) -> None:
@@ -1176,6 +1179,15 @@ class DispatchMixin:
                 try:
                     out = self._fire_recurring(s)
                     spawned += 1
+                    # MISSED_POLICY (migration 0049): `take_due` counted the windows this
+                    # firing slept through; 'coalesce_one' makes THIS firing the single
+                    # catch-up for all of them, so the report says so rather than reading
+                    # as an ordinary on-time fire.
+                    if s.get("missed_windows"):
+                        out["missed_windows"] = s["missed_windows"]
+                        if (s.get("missed_policy") or "skip") == "coalesce_one" \
+                                and out.get("recurring_work"):
+                            out["coalesced_catch_up"] = s["missed_windows"]
                     fired.append(out)
                 except Exception as e:  # one bad row must not end the organization's heartbeat
                     self.schedules.record_outcome(s["id"], False)
@@ -1246,6 +1258,8 @@ class DispatchMixin:
                     # `dispatched: False` explicitly, and a dispatch returns the run's own
                     # dict, which has no such field. So the default is True.
                     out = {"schedule": s["id"], "dispatched": bool((res or {}).get("dispatched", True))}
+                    if s.get("missed_windows"):
+                        out["missed_windows"] = s["missed_windows"]
                     if not out["dispatched"]:
                         out["why"] = (res or {}).get("why")
                         # Same reason as the inactive-employee branch: a refusal the doctor cannot
@@ -1267,15 +1281,19 @@ class DispatchMixin:
                     self.schedules.record_outcome(s["id"], False)
                     fired.append({"schedule": s["id"], "error": str(e)})
             else:
-                self._spawn_dispatch(s["employee_id"], s["stage"], s["id"])
-                fired.append({"schedule": s["id"], "spawned": True})
+                if self._spawn_dispatch(s["employee_id"], s["stage"], s["id"]):
+                    fired.append({"schedule": s["id"], "spawned": True})
+                else:
+                    fired.append({"schedule": s["id"], "deferred": "detached spawn cap"})
         _submark("dispatch_spawn_ms")
         for wid in self.held_checks():  # results an agent handed in itself, whose dispatcher did not finish them
             if foreground:
                 fired.append({"post_execute": wid, **{k: v for k, v in self.post_execute(wid).items() if k != "work"}})
             else:
-                self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "post-execute", wid])
-                fired.append({"post_execute": wid, "spawned": True})
+                if self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "post-execute", wid]):
+                    fired.append({"post_execute": wid, "spawned": True})
+                else:
+                    fired.append({"post_execute": wid, "deferred": "detached spawn cap"})
         _submark("dispatch_classify_ms")
         # THE SCRIPT SWEEP HONOURS THE SPAWN BOUND, and the bound counts SCRIPT STAGES. This is
         # the sweep that spends them -- the recurring branch above can only reach a script stage
@@ -1311,9 +1329,12 @@ class DispatchMixin:
                 spawned += 1
                 fired.append({"script": sid, "work": (res or {}).get("work", {}).get("status")})
             else:
-                self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "run-script", sid])
-                spawned += 1
-                fired.append({"script": sid, "spawned": True})
+                if self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "run-script", sid]):
+                    spawned += 1
+                    fired.append({"script": sid, "spawned": True})
+                else:
+                    deferred_scripts.append(sid)
+                    fired.append({"script": sid, "deferred": "detached spawn cap"})
         _submark("dispatch_spawn_ms")
         # The heartbeat's liveness stamp: the last successful tick's unix seconds, at
         # .clock/last_tick — the file the gateway's clock organ and the kernel's own
@@ -1458,9 +1479,15 @@ class DispatchMixin:
                                      actor="kernel")
                 return {"schedule": s["id"],
                         "disabled": f"its command does not resolve: {cmd.split(' ')[0]}"}
+        # OVERLAP_POLICY (migration 0049): 'skip' is the guard that has always been here —
+        # a slow run never stacks onto its next fire. 'allow' is the Chair's explicit
+        # opt-out, recorded on the row by `set_policies`; it skips ONLY the open-instance
+        # refusal, never the abandoned-instance cleanup (a jammed instance is still closed).
+        overlap_skip = (s.get("overlap_policy") or "skip") != "allow"
         prev = self.wconn.execute(
             "SELECT id FROM tasks WHERE stage IS NULL AND requested_by=? AND status NOT IN "
-            f"({','.join('?' * len(vocab.TERMINAL))})", (f"recurring:{plan['id']}", *vocab.TERMINAL)).fetchone()
+            f"({','.join('?' * len(vocab.TERMINAL))})", (f"recurring:{plan['id']}", *vocab.TERMINAL)).fetchone() \
+            if overlap_skip else None
         if prev:
             # AN OPEN INSTANCE THAT WILL NEVER FINISH IS NOT OVERLAP, IT IS A JAM. The guard below
             # exists so two firings do not run at once, and it had no escape: measured live
@@ -1785,7 +1812,7 @@ class DispatchMixin:
         from holon.execution import runtime_log
         runtime_log.append(self.home, "dispatch.log", f"{now()} {line}\n")
 
-    def _spawn_dispatch(self, employee_id: str, stage: str | None, schedule_id: str) -> None:
+    def _spawn_dispatch(self, employee_id: str, stage: str | None, schedule_id: str) -> bool:
         did = self.begin_dispatch(schedule_id, employee_id, stage)
         # Phase 3: the supervisor sets `_spawn_override` to run the dispatch through its
         # bounded worker pool (prepare + submit + finish) instead of a cold detached
@@ -1793,11 +1820,36 @@ class DispatchMixin:
         override = getattr(self, "_spawn_override", None)
         if override is not None:
             override(employee_id, stage, schedule_id, did)
-            return
-        self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "dispatch", "--as", employee_id,
-                     "--schedule", schedule_id, "--dispatch-id", did] + (["--stage", stage] if stage else []))
+            return True
+        return self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "dispatch", "--as", employee_id,
+                            "--schedule", schedule_id, "--dispatch-id", did] + (["--stage", stage] if stage else []))
 
-    def _spawn(self, cmd: list[str]) -> None:
+    def _detached_spawn_cap(self) -> int:
+        """`[supervisor] detached_spawn_cap` (default 4, 0 = unbounded): the hard local
+        semaphore on DETACHED children — the `python -m holon ...` spawns a tick forks when no
+        supervisor pool is wired (`holon tick` on the command line, a tick before the daemon
+        attaches). The bounded pool caps supervised ticks; this caps the fallback so a manual
+        tick can never fork-bomb the host (P1-6)."""
+        try:
+            return max(0, int(((self.config.get("supervisor") or {}).get("detached_spawn_cap", 4)) or 0))
+        except (TypeError, ValueError):
+            return 4
+
+    def _spawn(self, cmd: list[str]) -> bool:
+        """Fork one detached child. Returns False when the per-tick detached cap is reached —
+        the caller reports the deferral rather than silently dropping the firing."""
+        cap = self._detached_spawn_cap()
+        spawned = getattr(self, "_detached_spawned", 0)
+        if cap and spawned >= cap:
+            return False
+        self._detached_spawned = spawned + 1
+        # Detached children are still OUR children: an unreaped exit is a zombie, and
+        # a dropped Popen is a "still running" ResourceWarning. Reap the dead on every
+        # spawn — the list stays bounded by the cap.
+        procs = getattr(self, "_detached_procs", None)
+        if procs is None:
+            procs = self._detached_procs = []
+        procs[:] = [p for p in procs if p.poll() is None]
         from holon.execution import runtime_log
         log = self.home.runtime_dir / "dispatch.log"
         # The child's stdout/stderr land in dispatch.log too — rotate BEFORE the spawn
@@ -1805,6 +1857,9 @@ class DispatchMixin:
         runtime_log.rotate(log, self.home)
         self.home.runtime_dir.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as fh:
-            subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
-                             env={**os.environ, **kernel_env(self.home)})
+            procs.append(subprocess.Popen(
+                cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                env={**os.environ, **kernel_env(self.home)}))
+        return True
 

@@ -420,6 +420,8 @@ def reconcile(k) -> dict:
     rows = list(k.wconn.execute("SELECT id, backend, unit, cadence FROM adopted_automations"))
     cron_up = _cron_daemon_running()
     seen, changed, unknown = 0, 0, 0
+    failed_units: list[tuple[str, str]] = []
+    states: dict[str, str] = {}
     for rid, backend, unit, cadence in rows:
         if backend == "systemd-user":
             state = _systemctl_show(unit, "ActiveState") or "unknown"
@@ -430,13 +432,136 @@ def reconcile(k) -> dict:
             # it does not. That binary answer is the whole finding, and it is why this host's three
             # crontab jobs sat dead for three weeks without a word.
             state = "active" if cron_up else "DEAD (no cron daemon)"
+        states[rid] = state
         if state == "unknown":
             unknown += 1
+        if state == "failed":
+            failed_units.append((backend, unit))
         with write_txn(k.wconn):
             k.wconn.execute("UPDATE adopted_automations SET last_seen=?, last_seen_at=? WHERE id=?",
                             (state, now(), rid))
         seen += 1
-    return {"observed": seen, "unobservable": unknown, "cron_daemon": cron_up}
+    # SILENT FAILED-UNIT ESCALATION (P2-4): an adopted unit that enters `failed` used to sit
+    # in `last_seen` forever with no reader. The registry OBSERVES — the unit's own
+    # Restart=/OnFailure owns the repair — but the failure is now an incident, deduplicated
+    # by `_incident`'s cause key so a permanently-dead unit alerts once, not every pass.
+    incidents = 0
+    for backend, unit in failed_units:
+        try:
+            if k._incident(
+                    f"adopted automation failed: {unit}",
+                    f"the {backend} unit `{unit}` reports ActiveState=failed. Its own unit "
+                    "owns restart policy; the registry observes and escalates, it does not "
+                    "repair. Check `journalctl --user -u " + unit + "` (or --system)."):
+                incidents += 1
+        except Exception:
+            pass
+    out = {"observed": seen, "unobservable": unknown, "cron_daemon": cron_up,
+           "failed_units": len(failed_units), "incidents": incidents}
+    # GC rides the same pass when it is cheap: file existence + crontab text are local
+    # reads, and the states this loop already paid for answer the failed half for free.
+    try:
+        gc = gc_stale_adoptions(k, dry_run=True, states=states)
+        if gc["phantom"] or gc["dead_crons"]:
+            out["stale_adoptions"] = {"phantom": len(gc["phantom"]),
+                                      "dead_crons": len(gc["dead_crons"])}
+    except Exception:
+        pass
+    return out
+
+
+def _unit_file_exists(backend: str, unit: str, unit_dir: Path | None = None) -> bool:
+    """Does the host still HAVE this unit? systemd-user: `$HOLON_SYSTEMD_USER_DIR` or
+    `~/.config/systemd/user`; systemd-system: the standard unit dirs. A `.timer` row's
+    unit may be the `.service` it activates — either file counts as present."""
+    if backend == "systemd-user":
+        d = unit_dir or _systemd_user_dir()
+        return (d / unit).is_file() or \
+            (d / unit.replace(".timer", ".service")).is_file() or \
+            (d / unit.replace(".service", ".timer")).is_file()
+    if backend == "systemd-system":
+        for base in ("/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"):
+            p = Path(base) / unit
+            if p.is_file() or Path(base, unit.replace(".timer", ".service")).is_file() \
+                    or Path(base, unit.replace(".service", ".timer")).is_file():
+                return True
+        return False
+    return True   # crontab/plugin rows are judged by their own checks
+
+
+def _crontab_raw() -> list[str]:
+    """`crontab -l` WITH comments — `_crontab_lines` strips them, and a commented-out
+    line is exactly the phantom this GC exists to name."""
+    out = _run(["crontab", "-l"]) or ""
+    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+
+
+def gc_stale_adoptions(k, *, dry_run: bool = True,
+                       states: dict[str, str] | None = None,
+                       unit_dir: Path | None = None) -> dict:
+    """Flag adopted rows whose host object no longer exists or is dead — P1-4.
+
+    Three findings, all READ-ONLY by default (`dry_run=True` writes nothing):
+
+      phantom_unit   a systemd row whose unit file is gone (the `holon-tick.timer`,
+                     `holon-watchdog.timer` husks the audit found);
+      dead_cron      a crontab row that survives only as a COMMENTED line or not at
+                     all (`skills-sync` — adopted, then commented out, still 'live');
+      failed_unit    an ACTIVE adopted unit in `failed` state — escalated to a
+                     deduplicated incident when `dry_run=False` (or when the caller
+                     passes the states `reconcile` already observed).
+
+    Nothing is deleted: a phantom row is evidence, and `unadopt` stays the deliberate
+    door. Returns {"rows", "phantom", "dead_crons", "failed", "incidents"}.
+    """
+    rows = list(k.wconn.execute(
+        "SELECT id, backend, unit, last_seen FROM adopted_automations"))
+    phantom: list[dict] = []
+    dead_crons: list[dict] = []
+    failed: list[dict] = []
+    live_cron_lines: list[str] | None = None
+    for rid, backend, unit, last_seen in rows:
+        if backend in ("systemd-user", "systemd-system"):
+            if not _unit_file_exists(backend, unit, unit_dir):
+                phantom.append({"id": rid, "backend": backend, "unit": unit,
+                                "last_seen": last_seen})
+        elif backend == "crontab":
+            if live_cron_lines is None:
+                live_cron_lines = _crontab_raw()
+            # Live = an UNCOMMENTED line that still contains the adopted text.
+            live = any(not ln.startswith("#") and unit in ln for ln in live_cron_lines)
+            commented = any(ln.startswith("#") and unit in ln for ln in live_cron_lines)
+            if not live:
+                dead_crons.append({"id": rid, "backend": backend, "unit": unit,
+                                   "commented_out": commented,
+                                   "last_seen": last_seen})
+    if states is not None:
+        state_map = dict(states)
+    else:
+        state_map = {}
+        for rid, backend, unit, _ in rows:
+            if backend == "systemd-user":
+                state_map[rid] = _systemctl_show(unit, "ActiveState") or "unknown"
+            elif backend == "systemd-system":
+                state_map[rid] = _systemctl_show(unit, "ActiveState", system=True) or "unknown"
+    for rid, backend, unit, last_seen in rows:
+        if state_map.get(rid) == "failed":
+            failed.append({"id": rid, "backend": backend, "unit": unit,
+                           "last_seen": last_seen})
+    incidents = 0
+    if not dry_run:
+        for f in failed:
+            try:
+                if k._incident(
+                        f"adopted automation failed: {f['unit']}",
+                        f"the {f['backend']} unit `{f['unit']}` reports ActiveState=failed; "
+                        "its own unit owns restart policy — the registry observes and "
+                        "escalates, it does not repair."):
+                    incidents += 1
+            except Exception:
+                pass
+    return {"rows": len(rows), "phantom": phantom, "dead_crons": dead_crons,
+            "failed": failed, "incidents": incidents, "dry_run": dry_run}
 
 
 def reconcile_if_due(k) -> dict | None:

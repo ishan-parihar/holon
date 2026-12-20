@@ -285,6 +285,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon lifecycle retire` `--kind` `--why` <ref> | chair | take an automation out of service, with a reason |
 | `holon lifecycle show` <ref> | any | one automation's lifecycle row, including its dossier and its note |
 | `holon lifecycle testing` `--kind` <ref> | chair | declare an automation, or move it back to testing (which withdraws autonomy) |
+| `holon service disable` <service_id> | chair | disable a discovered service (writes enabled=false; the daemon stops supervising it on its next discovery — the child is NOT killed, drain it via restart of holon.service) |
+| `holon service enable` <service_id> | chair | enable a discovered service (writes enabled=true into config/services.toml) |
+| `holon service gc-stale` `--apply` `--format` | chair | flag adopted_automations rows whose host unit/crontab line no longer exists (dry-run unless --apply; never deletes rows — `unadopt` stays the door) |
+| `holon service list` | any | list every discovered service.toml child + its live supervised state (read-only) |
+| `holon service restart` <service_id> | chair | ask the running supervisor to restart a child now (request file; next poll honours it) |
+| `holon service status` `--json-full` <service_id> | any | one service's full state, or all when no id is given (read-only) |
 
 ## the two drives' ledger
 
@@ -419,7 +425,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon init` `--rotate-chair-key` | chair | create the instance, the executive department and the Chair key |
 | `holon status` | any | what needs you, and how the organization is doing |
-| `holon tick` `--foreground` | kernel | self-healing sweep, feedback-loop triggers, due schedules (call from any timer) |
+| `holon tick` `--foreground` `--shard` | kernel | self-healing sweep, feedback-loop triggers, due schedules (call from any timer) |
 | `holon events` `--id` `--limit` | any | the audit trail |
 | `holon charter authority` `--set-for` `--task-class` `--max-grade` `--reason` | any | who may approve which grade (--set-for: Chair only) |
 | `holon charter autonomy` | any | effective autonomy policy per department (holon.toml [autonomy]) |

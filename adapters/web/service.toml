@@ -1,0 +1,19 @@
+# web-console — the Chair's loopback command center, as a supervised child (Phase 16A).
+# Replaces any hand-run `holon_web.py` / stray web unit: `holon.service` owns the
+# process, its lock (`var/locks/service-web-console.lock`), its rotated log, and its
+# readiness. Disabling or re-porting is a `$HOLON_HOME/config/services.toml` override,
+# never a repo edit.
+id = "web-console"
+argv = ["python3", "-m", "adapters.web.holon_web", "--host", "127.0.0.1", "--port", "8733"]
+cwd = "$KERNEL_ROOT"
+# HOLON_WEB_HOSTS is the allowlist of Host headers the console answers (loopback
+# names); a NAME, never a value — the environment supplies it.
+env_passthrough = ["HOLON_WEB_HOSTS"]
+restart_policy = "always"
+backoff_base_s = 1
+backoff_max_s = 30
+breaker_threshold = 5
+readiness = "tcp:127.0.0.1:8733"
+drain_timeout_s = 10
+order = 10
+enabled = true

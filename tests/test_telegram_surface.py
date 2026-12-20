@@ -715,10 +715,9 @@ class TheLoopbackConsoleServesTheChair(unittest.TestCase):
         web.READS.clear()
         web.READS.update(web._default_reads())
 
-    def tearDown(self):
-        self._env_patch.stop()
-        self._tmp_home.cleanup()
-
+    # NOTE: this class must have exactly ONE tearDown — a second definition shadows the first,
+    # and the env patch then leaks HOLON_HOME into every later test in the process (measured:
+    # `graph validate` in test_mcp resolved the deleted temp home and crashed on a None score).
     def _server(self, rows=(), argv=None, stub_health=True):
         import adapters.web.holon_web as web
         def approvals():
@@ -769,6 +768,8 @@ class TheLoopbackConsoleServesTheChair(unittest.TestCase):
             self._srv.stop()
         except Exception:
             pass
+        self._env_patch.stop()
+        self._tmp_home.cleanup()
 
     def test_the_page_is_served_from_the_loopback(self):
         self._srv = self._server()
