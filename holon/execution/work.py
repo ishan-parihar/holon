@@ -156,6 +156,9 @@ class Work:
         # when [graph] validate_objective_links = true).
         self.validate_objective_links: bool = False
         self.strict_objective_binding: bool = False
+        # Per-department override from `[graph.dept.<slug>] strict_objective_binding`
+        # (populated by Kernel). A slug absent from the map falls back to the global flag.
+        self.dept_strict_objective_binding: dict[str, bool] = {}
         self.objective_graph_loader: Callable[[], Any] | None = None
 
     # ── primitives ────────────────────────────────────────────────────────
@@ -403,6 +406,15 @@ class Work:
             objective_id = parent["objective_id"] or (parent["id"] if parent["task_class"] == "objective" else None)
         _exempt_classes = {"incident", "repair", "evolution", "board", "skill-refinement", "improvement"}
         _obj_warn: str | None = None
+        # Per-department override: `[graph.dept.<slug>] strict_objective_binding` beats the
+        # global `[graph] strict_objective_binding` for work bound to that department.
+        _strict = self.strict_objective_binding
+        if dept_id and self.dept_strict_objective_binding:
+            _drow = self.conn.execute("SELECT slug FROM departments WHERE id=?", (dept_id,)).fetchone()
+            if _drow is not None:
+                _ov = self.dept_strict_objective_binding.get(_drow["slug"])
+                if _ov is not None:
+                    _strict = _ov
         if self.validate_objective_links and (str(task_class or "").strip().lower() not in _exempt_classes):
             _vfn = runtime_hooks.get("graph.validate_task_binding")
             if _vfn is not None:
@@ -413,7 +425,7 @@ class Work:
                     except Exception:
                         _graph = None
                 if not objective_id:
-                    if self.strict_objective_binding:
+                    if _strict:
                         raise ValueError(
                             "strict task binding requires objective_id "
                             "(bind to `<venture>:OB-xxx` or `holding:IN-xxx` via `holon graph tree`)"
@@ -427,7 +439,7 @@ class Work:
                     if not _res.ok:
                         _msg = "; ".join(_res.errors)
                         _rem = "; ".join(_res.remediation)
-                        if self.strict_objective_binding:
+                        if _strict:
                             raise ValueError(f"{_msg}" + (f" — {_rem}" if _rem else ""))
                         _obj_warn = f"objective_unlinked: {_msg}"
         if assignee:

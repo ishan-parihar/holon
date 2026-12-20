@@ -33,6 +33,7 @@ _ID_PREFIX_KIND: tuple[tuple[str, str], ...] = (
     ("VC-", "vector"),
     ("IN-", "initiative"),
     ("P-", "process"),
+    ("PR-", "process"),
     ("G-", "guard"),
 )
 
@@ -63,6 +64,9 @@ _KNOWN_RELATIONS: frozenset[str] = frozenset({
     "proposes", "proposed-by", "drives", "enacted-by",
     "depends_on", "requires", "blocked_by", "blocks", "enables",
     "feeds", "unblocks", "derives_from", "parent",
+    # genome v3 objective/process bindings (Sprint 3 spine).
+    "bound_processes", "bound_guards", "bound_adrs", "bound_objectives",
+    "objective_ids", "adr_ids", "guard_ids", "child_ids",
 })
 
 _RESERVED_FM: frozenset[str] = frozenset({"id", "kind", "state", "status", "title", "relations", "links"})

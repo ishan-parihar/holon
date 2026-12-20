@@ -394,3 +394,43 @@ def cmd_graph_check_adr(args, k):
     for r in bad:
         lines.append(f"  {r.path.name}: {'; '.join(r.issues)}")
     _out(args, payload, "\n".join(lines))
+
+
+def _scope_graph_and_report(home, scope: str | None):
+    """Load the federated graph for `scope` (None = whole workspace) + validate."""
+    from holon.graph import loader, validator
+    from holon.integrity import dept_lint
+    snap = dept_lint.build_runtime_snapshot(home, scope)
+    graph = loader.load_workspace_graph(home, scope=scope)
+    report = validator.validate_workspace(graph, runtime_snapshot=snap)
+    return graph, report
+
+
+@command("process report", "any",
+         "standardized process-level report for one PR-*/P-* process (read-only; --write persists "
+         "JSON+Markdown under var/reports/processes/<scope>/)",
+         arg("process_id", help="process id, e.g. PR-001 or P-042"),
+         arg("--scope", default=None,
+             help="holding|venture:<slug>|service:<slug>; default: autodetect across the workspace"),
+         arg("--format", dest="fmt", choices=("json", "md"), default="json"),
+         arg("--write", action="store_true", help="persist the report under var/reports/processes/"),
+         mutates=False, readonly=True)
+def cmd_process_report(args, k):
+    from holon.execution import process_report as pr
+    home = Path(k.home.root)
+    graph, gap_report = _scope_graph_and_report(home, args.scope)
+    rep = pr.collect_process_report(
+        graph, args.process_id,
+        scope=args.scope or "workspace",
+        findings=gap_report.findings,
+    )
+    if args.scope is None and rep.process_id != args.process_id:
+        # Resolved to a qualified qid — report under the node's own namespace.
+        node_ns = rep.process_id.split(":", 1)[0] if ":" in rep.process_id else rep.scope
+        rep.scope = node_ns
+    text = pr.render_json(rep) if args.fmt == "json" else pr.render_markdown(rep)
+    written = None
+    if args.write:
+        jp, mp = pr.write_report(home, rep)
+        written = {"json": str(jp), "md": str(mp)}
+    _out(args, {**rep.to_dict(), "written": written}, text)

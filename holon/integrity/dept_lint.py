@@ -1,0 +1,597 @@
+"""Department-derived lint compiler (Sprint 3 spine, Task 3.2).
+
+Layer: L1 (`holon.integrity.dept_lint`, stdlib-only). May import `core`, `graph`,
+`capabilities.kb` — NEVER `execution`. Live DB/automation state arrives as a
+read-only `runtime_snapshot` dict assembled by an L2 caller (the CLI), so this
+module stays a pure function of (repo files, genome lint, snapshot).
+
+Rule sources compiled per repo scope (`holding`, `venture:<slug>`,
+`service:<slug>`):
+
+  1. `genome lint --json` (vendored CLI) — OB*/PR*/W00A/W00B/W006/... findings
+     wrapped into Holon finding envelopes.
+  2. `<repo>/guards/checks.toml` (fallback `<repo>/checks.toml`) — strictly
+     declarative check kinds, zero `eval`/`exec`:
+       file_exists, glob_nonempty, entrypoint_exists, required_frontmatter,
+       forbidden_pattern, test_ref_exists, linked_objective.
+  3. Active ADR guard binding — every active `adrs/*.md` must name an existing
+     guard/test ref or carry an unexpired waiver.
+  4. Optional `runtime_snapshot` — orphan adopted_automations/schedules and
+     unlinked active tasks passed through from the L2 caller.
+
+Finding envelope (contract):
+    {severity, rule_id, scope, path, objective_id, process_id, adr_id,
+     message, why, fix_hint, context_refs}
+with `rule_id` namespaced `dept.<slug>.<rule>`.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from holon.core.topology import TopologyPaths, validate_slug
+
+GENOME_CLI = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
+
+_CHECK_KINDS = frozenset({
+    "file_exists", "glob_nonempty", "entrypoint_exists", "required_frontmatter",
+    "forbidden_pattern", "test_ref_exists", "linked_objective",
+})
+
+_FM_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
+_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$")
+
+
+def _slug_for(scope: str) -> str:
+    tail = scope.split(":", 1)[1] if ":" in scope else scope
+    return validate_slug(tail)
+
+
+def scope_root(home: Path, scope: str) -> tuple[Path, str]:
+    """Resolve `holding|venture:<slug>|service:<slug>` (or a bare registry slug)
+    to (repo_root, slug). Raises ValueError on unknown scopes."""
+    tp = TopologyPaths(home)
+    if scope == "holding":
+        return tp.holding, "holding"
+    if scope.startswith("venture:"):
+        slug = validate_slug(scope.split(":", 1)[1])
+        return tp.venture(slug), slug
+    if scope.startswith("service:"):
+        slug = validate_slug(scope.split(":", 1)[1])
+        return tp.service(slug), slug
+    if scope.startswith("dept:"):
+        slug = validate_slug(scope.split(":", 1)[1])
+        # A dept slug may name a venture or service; prefer venture, fall back.
+        v = tp.venture(slug)
+        if v.is_dir():
+            return v, slug
+        s = tp.service(slug)
+        if s.is_dir():
+            return s, slug
+        raise ValueError(f"no venture or service repo for dept `{slug}`")
+    raise ValueError(f"unknown scope `{scope}` (expected holding|venture:<slug>|service:<slug>)")
+
+
+def _finding(sev: str, rule_id: str, scope: str, *, path: str = "", message: str,
+             why: str = "", fix_hint: str = "", objective_id: str = "",
+             process_id: str = "", adr_id: str = "",
+             context_refs: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "severity": sev,
+        "rule_id": rule_id,
+        "scope": scope,
+        "path": path,
+        "objective_id": objective_id,
+        "process_id": process_id,
+        "adr_id": adr_id,
+        "message": message,
+        "why": why,
+        "fix_hint": fix_hint,
+        "context_refs": context_refs or [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 1. genome lint --json wrapper
+# ---------------------------------------------------------------------------
+
+def _genome_sub(code: str) -> str:
+    if code.startswith("OB"):
+        return "ob"
+    if code.startswith("PR"):
+        return "pr"
+    if code.startswith("AD"):
+        return "adr"
+    return "genome"
+
+
+def _extract_record_id(text: str) -> str:
+    m = re.search(r"\b(?:OB|PR|AD|P|G|TL|IN|VC|AX|DV|ER|KPI|RK)-\d+\b", text or "")
+    return m.group(0) if m else ""
+
+
+def genome_findings(repo: Path, slug: str, scope: str) -> list[dict]:
+    """Run the vendored genome CLI `lint --json` read-only and wrap findings."""
+    if not (repo / "genome.toml").is_file() and not (repo / "kb.toml").is_file():
+        return [_finding(
+            "warning", f"dept.{slug}.genome.absent", scope,
+            message=f"`{repo}` has no genome.toml/kb.toml — department lint cannot compile",
+            why="Without a genome config the repo is invisible to record-level lint.",
+            fix_hint="Run `genome init` or scaffold the repo config.",
+        )]
+    try:
+        r = subprocess.run(
+            [sys.executable, str(GENOME_CLI), "lint", "--json"],
+            cwd=str(repo), capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [_finding(
+            "warning", f"dept.{slug}.genome.unavailable", scope,
+            message=f"genome lint could not run in `{repo}`: {exc}",
+            why="Record-level lint is a required input to dept lint.",
+            fix_hint="Check `holon/vendor/genome.py` is present and python3 runs it.",
+        )]
+    try:
+        doc = json.loads(r.stdout or "{}")
+    except json.JSONDecodeError:
+        return [_finding(
+            "warning", f"dept.{slug}.genome.unparseable", scope,
+            message=f"genome lint emitted non-JSON output (exit {r.returncode})",
+            why="dept_lint consumes `lint --json`; a broken contract hides all record findings.",
+            fix_hint="Run `python3 holon/vendor/genome.py lint` in the repo to see the raw error.",
+        )]
+    out: list[dict] = []
+    structured = {s.get("code"): s for s in doc.get("structured") or [] if isinstance(s, dict)}
+    for f in doc.get("findings") or []:
+        if not isinstance(f, dict):
+            continue
+        code = str(f.get("code") or "")
+        sev = str(f.get("severity") or "warning")
+        text = str(f.get("text") or "")
+        st = structured.get(code) or {}
+        path = str(st.get("path") or "")
+        rec_id = str(st.get("record_id") or "") or _extract_record_id(text)
+        out.append(_finding(
+            sev if sev in ("error", "warning", "info") else "warning",
+            f"dept.{slug}.{_genome_sub(code)}.{code}", scope,
+            path=path,
+            message=text or code,
+            why=str(st.get("why") or ""),
+            fix_hint=str(st.get("fix_hint") or ""),
+            objective_id=rec_id if rec_id.startswith(("OB-", "TL-", "IN-")) else "",
+            process_id=rec_id if rec_id.startswith(("PR-", "P-")) else "",
+            adr_id=rec_id if rec_id.startswith("AD-") else "",
+            context_refs=[rec_id] if rec_id else [],
+        ))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 2. Declarative checks.toml (zero eval/exec)
+# ---------------------------------------------------------------------------
+
+def _load_checks(repo: Path) -> list[dict]:
+    for rel in ("guards/checks.toml", "checks.toml"):
+        p = repo / rel
+        if p.is_file():
+            try:
+                data = tomllib.loads(p.read_text(encoding="utf-8"))
+            except (tomllib.TOMLDecodeError, OSError):
+                return []
+            checks = data.get("checks")
+            if isinstance(checks, list):
+                return [c for c in checks if isinstance(c, dict)]
+            if isinstance(checks, dict):
+                out = []
+                for cid, spec in checks.items():
+                    if isinstance(spec, dict):
+                        out.append({"id": cid, **spec})
+                return out
+            return []
+    return []
+
+
+def _frontmatter_fields(path: Path) -> dict[str, str]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    m = _FM_RE.match(text)
+    if not m:
+        return {}
+    fields: dict[str, str] = {}
+    for line in m.group(1).splitlines():
+        kv = _KV_RE.match(line.strip())
+        if kv:
+            fields[kv.group(1)] = kv.group(2).strip().strip('"').strip("'")
+    return fields
+
+
+def _symbol_exists(py_path: Path, symbol: str) -> bool:
+    try:
+        tree = ast.parse(py_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == symbol:
+            return True
+    return False
+
+
+def _iter_glob(repo: Path, pattern: str):
+    try:
+        return sorted(repo.glob(pattern))
+    except (OSError, ValueError):
+        return []
+
+
+def _run_check(repo: Path, spec: dict, slug: str, scope: str) -> list[dict]:
+    """Execute ONE declarative check spec. Returns findings (empty = pass)."""
+    kind = str(spec.get("kind") or "")
+    if kind not in _CHECK_KINDS:
+        return [_finding(
+            "warning", f"dept.{slug}.check.unknown-kind", scope,
+            message=f"checks.toml entry `{spec.get('id', '?')}` has unknown kind `{kind}`",
+            why="An unrecognized check kind silently enforces nothing.",
+            fix_hint=f"Use one of: {', '.join(sorted(_CHECK_KINDS))}.",
+        )]
+    cid = str(spec.get("id") or kind)
+    rid = f"dept.{slug}.check.{cid}"
+    out: list[dict] = []
+
+    def miss(msg: str, why: str, fix: str, path: str = "") -> None:
+        out.append(_finding("error", rid, scope, path=path, message=msg, why=why, fix_hint=fix))
+
+    if kind == "file_exists":
+        for rel in spec.get("paths") or []:
+            if not (repo / str(rel)).exists():
+                miss(f"required file missing: `{rel}`",
+                     "A declared invariant path does not exist; whatever it guarded is gone.",
+                     f"Restore `{rel}` or update the check.", str(rel))
+    elif kind == "glob_nonempty":
+        pat = str(spec.get("pattern") or "")
+        min_count = int(spec.get("min_count") or 1)
+        hits = [p for p in _iter_glob(repo, pat) if p.is_file()]
+        if len(hits) < min_count:
+            miss(f"glob `{pat}` matched {len(hits)} file(s), need >= {min_count}",
+                 "An empty required set means the guarded content was never produced.",
+                 f"Produce at least {min_count} file(s) matching `{pat}` or relax the check.", pat)
+    elif kind == "entrypoint_exists":
+        rel = str(spec.get("path") or "")
+        p = repo / rel
+        if not p.is_file():
+            miss(f"entrypoint missing: `{rel}`",
+                 "A declared process entrypoint does not exist on disk.",
+                 f"Restore `{rel}` or update the process record.", rel)
+        elif spec.get("executable") and not (p.stat().st_mode & 0o111):
+            miss(f"entrypoint not executable: `{rel}`",
+                 "The check requires the executable bit; schedulers will fail to spawn it.",
+                 f"chmod +x `{rel}`.", rel)
+    elif kind == "required_frontmatter":
+        pat = str(spec.get("glob") or "*.md")
+        fields = [str(f) for f in spec.get("fields") or []]
+        for p in _iter_glob(repo, pat):
+            if not p.is_file():
+                continue
+            fm = _frontmatter_fields(p)
+            missing = [f for f in fields if f not in fm or not fm[f]]
+            if missing:
+                rel = str(p.relative_to(repo))
+                miss(f"`{rel}` missing frontmatter fields: {', '.join(missing)}",
+                     "Records without required frontmatter are invisible to graph/genome consumers.",
+                     f"Add {', '.join(missing)} to the frontmatter of `{rel}`.", rel)
+    elif kind == "forbidden_pattern":
+        pat = str(spec.get("glob") or "*")
+        rx = re.compile(str(spec.get("regex") or ""))
+        excludes = [str(g) for g in spec.get("exclude_globs") or []]
+        for p in _iter_glob(repo, pat):
+            if not p.is_file():
+                continue
+            rel_s = str(p.relative_to(repo))
+            if any(p.match(g) or rel_s.startswith(g.rstrip("*")) for g in excludes):
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if rx.search(text):
+                miss(f"forbidden pattern `{spec.get('regex')}` found in `{rel_s}`",
+                     "The pattern is banned estate-wide (secrets, harness names, dead references).",
+                     f"Remove the match from `{rel_s}` or add a narrow exclude_glob with justification.", rel_s)
+    elif kind == "test_ref_exists":
+        ref = str(spec.get("ref") or "")
+        if "::" not in ref:
+            miss(f"test_ref `{ref}` must be `rel/path.py::symbol`",
+                 "A guard ref without a symbol cannot be verified.",
+                 "Write the ref as `tests/test_x.py::test_y`.", ref)
+        else:
+            rel, sym = ref.split("::", 1)
+            tp = repo / rel
+            if not tp.is_file():
+                miss(f"guard test file missing: `{rel}`",
+                     "The check points at a test that no longer exists.",
+                     f"Restore `{rel}` or update the ref.", rel)
+            elif not _symbol_exists(tp, sym):
+                miss(f"guard symbol `{sym}` not found in `{rel}`",
+                     "A broken guard gives false assurance while enforcing nothing.",
+                     f"Restore `{sym}` in `{rel}` or update the ref.", rel)
+    elif kind == "linked_objective":
+        # `objective_id`/`objective` name the OB-*/IN-*/TL-* record; the check's
+        # own `id` is the rule name, so it is NOT used as the objective ref.
+        oid = str(spec.get("objective_id") or spec.get("objective") or "")
+        want_state = str(spec.get("require_state") or "").strip()
+        found = False
+        ok_state = not want_state
+        for obj_dir in (repo / "objectives", repo / "goal-pipeline"):
+            if not obj_dir.is_dir():
+                continue
+            for p in obj_dir.rglob("*.md"):
+                fm = _frontmatter_fields(p)
+                if fm.get("id") == oid:
+                    found = True
+                    if want_state and fm.get("state") == want_state:
+                        ok_state = True
+        if not found:
+            miss(f"linked objective `{oid}` not found under objectives/ or goal-pipeline/",
+                 "A check bound to a nonexistent objective enforces nothing.",
+                 f"Create `{oid}` or fix the check's `id`.", oid)
+        elif not ok_state:
+            miss(f"linked objective `{oid}` is not in state `{want_state or '<any>'}`",
+                 "The check requires a lifecycle state the record has not reached.",
+                 f"Advance `{oid}` or relax `require_state`.", oid)
+    return out
+
+
+def checks_toml_findings(repo: Path, slug: str, scope: str) -> list[dict]:
+    out: list[dict] = []
+    for spec in _load_checks(repo):
+        out.extend(_run_check(repo, spec, slug, scope))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 3. ADR guard binding
+# ---------------------------------------------------------------------------
+
+def adr_guard_findings(repo: Path, slug: str, scope: str) -> list[dict]:
+    """Active ADRs must bind a guard/test ref or carry an unexpired waiver."""
+    from holon.graph.adr_normalize import parse_waiver_status
+
+    adrs_dir = repo / "adrs"
+    if not adrs_dir.is_dir():
+        return []
+    out: list[dict] = []
+    for p in sorted(adrs_dir.glob("*.md")):
+        fm = _frontmatter_fields(p)
+        state = str(fm.get("state") or fm.get("status") or "").strip().lower()
+        if state and state not in ("active", "accepted", "approved"):
+            continue
+        rel = str(p.relative_to(repo))
+        rid = f"dept.{slug}.adr.{fm.get('id') or p.stem}"
+        bound = any(
+            str(fm.get(k) or "").strip()
+            for k in ("guards", "guard", "enforced_by", "test", "tests", "guard_ref")
+        )
+        waiver_ok, waiver_issues = parse_waiver_status(fm)
+        if bound:
+            continue
+        if any("expired" in x for x in waiver_issues):
+            out.append(_finding(
+                "error", rid, scope, path=rel, adr_id=str(fm.get("id") or p.stem),
+                message=f"ADR `{fm.get('id') or p.stem}` has an expired waiver ({'; '.join(waiver_issues)})",
+                why="An expired waiver leaves the decision silently unenforced.",
+                fix_hint=f"Attach a guard/test ref in `{rel}` or renew the waiver with approval.",
+                context_refs=[rel],
+            ))
+        elif not waiver_ok:
+            out.append(_finding(
+                "error", rid, scope, path=rel, adr_id=str(fm.get("id") or p.stem),
+                message=f"active ADR `{fm.get('id') or p.stem}` binds no guard/test ref and has no valid waiver",
+                why="Decisions without executable checks decay silently on future edits.",
+                fix_hint=f"Add a `guards:`/`test:` ref or a dated `waiver` + `waiver_expires` to `{rel}`.",
+                context_refs=[rel],
+            ))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 4. runtime_snapshot passthrough checks
+# ---------------------------------------------------------------------------
+
+def _norm(s: str) -> str:
+    base = s.replace("\\", "/").rsplit("/", 1)[-1]
+    for suf in (".py", ".sh", ".toml", ".md"):
+        if base.endswith(suf):
+            base = base[: -len(suf)]
+    return base.strip().lower()
+
+
+def _process_names(repo: Path) -> set[str]:
+    names: set[str] = set()
+    for d in (repo / "processes", repo / "scripts"):
+        if not d.is_dir():
+            continue
+        for p in d.rglob("*"):
+            if p.is_file():
+                names.add(_norm(p.name))
+    for p in (repo / "processes").glob("*.md") if (repo / "processes").is_dir() else ():
+        fm = _frontmatter_fields(p)
+        for k in ("entrypoint", "entry", "id", "name"):
+            if fm.get(k):
+                names.add(_norm(str(fm[k])))
+    return {n for n in names if n}
+
+
+def runtime_findings(repo: Path, slug: str, scope: str,
+                     runtime_snapshot: dict | None) -> list[dict]:
+    """Orphan live automations + unlinked tasks from the caller-supplied snapshot."""
+    if not runtime_snapshot:
+        return []
+    out: list[dict] = []
+    live: set[str] = set()
+    for coll in ("adopted_automations", "schedules"):
+        for item in runtime_snapshot.get(coll) or ():
+            if isinstance(item, str):
+                live.add(_norm(item))
+            elif isinstance(item, dict):
+                for k in ("name", "unit", "entrypoint", "script", "command", "id", "slug"):
+                    if item.get(k):
+                        live.add(_norm(str(item[k])))
+    known = _process_names(repo)
+    for name in sorted(live):
+        if name and name not in known:
+            out.append(_finding(
+                "warning", f"dept.{slug}.runtime.orphan-automation", scope,
+                message=f"live automation `{name}` matches no process/script in `{slug}`",
+                why="Unlinked live automation spends quota on work nobody can trace to a goal.",
+                fix_hint=f"Register `{name}` in `processes/` or retire the automation.",
+                context_refs=[name],
+            ))
+    for t in runtime_snapshot.get("unlinked_tasks") or ():
+        tid = str(t.get("id") if isinstance(t, dict) else t)
+        out.append(_finding(
+            "warning", f"dept.{slug}.runtime.unlinked-task", scope,
+            message=f"active task `{tid}` has no objective binding",
+            why="Work without an objective cannot be prioritized against the goal stack.",
+            fix_hint=f"Bind task `{tid}` to an OB-*/IN-* via `holon work`.",
+            context_refs=[tid],
+        ))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Live snapshot assembly (read-only via core.shards — still Layer 1 clean)
+# ---------------------------------------------------------------------------
+
+def build_runtime_snapshot(home: Path | str, scope: str | None = None) -> dict[str, Any]:
+    """Read-only snapshot of live automations + unlinked tasks for dept lint.
+
+    Opens the scope's shard (or the holding shard for `holding`/workspace-wide)
+    via `core.shards` in `mode=ro`. Missing shards/tables degrade to empty
+    lists — a fresh instance has no automations, not an error.
+    """
+    snap: dict[str, Any] = {
+        "adopted_automations": [], "schedules": [], "run_stats": {},
+        "unlinked_tasks": [],
+    }
+    try:
+        from holon.core.shards import ShardRouter
+        router = ShardRouter(Path(home))
+        role, slug = "holding", None
+        if scope and scope.startswith("venture:"):
+            role, slug = "venture", scope.split(":", 1)[1]
+        elif scope and scope.startswith("service:"):
+            role, slug = "service", scope.split(":", 1)[1]
+        conn = (router.venture_db(slug, readonly=True) if role == "venture"
+                else router.service_db(slug, readonly=True) if role == "service"
+                else router.holding_db(readonly=True))
+    except Exception:
+        return snap
+    try:
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "adopted_automations" in tables:
+            snap["adopted_automations"] = [
+                {"unit": row[0], "purpose": row[1]}
+                for row in conn.execute("SELECT unit, purpose FROM adopted_automations")
+            ]
+        if "schedules" in tables:
+            try:
+                snap["schedules"] = [
+                    dict(zip((c[1] for c in conn.execute("PRAGMA table_info(schedules)")), row))
+                    for row in conn.execute("SELECT * FROM schedules")
+                ]
+            except Exception:
+                snap["schedules"] = []
+        if "tasks" in tables:
+            tcols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "objective_id" in tcols:
+                snap["unlinked_tasks"] = [
+                    {"id": row[0]}
+                    for row in conn.execute(
+                        "SELECT id FROM tasks WHERE objective_id IS NULL "
+                        "AND status NOT IN ('done','failed','cancelled') LIMIT 200")
+                ]
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return snap
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+def lint_scope(home: Path | str, scope: str, *,
+               runtime_snapshot: dict | None = None,
+               run_genome: bool = True) -> dict[str, Any]:
+    """Compile and run all department lint rules for one scope. Read-only."""
+    home_p = Path(home)
+    repo, slug = scope_root(home_p, scope)
+    findings: list[dict] = []
+    if run_genome:
+        findings.extend(genome_findings(repo, slug, scope))
+    findings.extend(checks_toml_findings(repo, slug, scope))
+    findings.extend(adr_guard_findings(repo, slug, scope))
+    findings.extend(runtime_findings(repo, slug, scope, runtime_snapshot))
+    sev_rank = {"error": 0, "warning": 1, "info": 2}
+    findings.sort(key=lambda f: (sev_rank.get(f["severity"], 3), f["rule_id"]))
+    return {
+        "scope": scope,
+        "slug": slug,
+        "repo": str(repo),
+        "schema_version": _schema_version(repo),
+        "counts": {
+            "errors": sum(1 for f in findings if f["severity"] == "error"),
+            "warnings": sum(1 for f in findings if f["severity"] == "warning"),
+            "info": sum(1 for f in findings if f["severity"] == "info"),
+        },
+        "findings": findings,
+    }
+
+
+def _schema_version(repo: Path) -> int:
+    cfg = repo / "genome.toml"
+    if not cfg.is_file():
+        return 0
+    try:
+        data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+        return int((data.get("genome") or {}).get("schema_version") or 0)
+    except (tomllib.TOMLDecodeError, OSError, ValueError):
+        return 0
+
+
+def lint_all(home: Path | str, *, runtime_snapshot: dict | None = None,
+             run_genome: bool = True) -> dict[str, Any]:
+    """Lint every registered scope: holding + all ventures + all services."""
+    home_p = Path(home)
+    tp = TopologyPaths(home_p)
+    scopes = ["holding"]
+    try:
+        from holon.core.topology import load_registry
+        reg = load_registry(home_p)
+        scopes += [f"venture:{s}" for s in reg.members("ventures")]
+        scopes += [f"service:{s}" for s in reg.members("services")]
+    except Exception:
+        scopes += [f"venture:{p.name}" for p in sorted(tp.ventures.glob("*")) if p.is_dir()]
+        scopes += [f"service:{p.name}" for p in sorted(tp.services.glob("*")) if p.is_dir()]
+    results = []
+    for scope in scopes:
+        try:
+            results.append(lint_scope(home_p, scope, runtime_snapshot=runtime_snapshot,
+                                      run_genome=run_genome))
+        except (ValueError, OSError) as exc:
+            results.append({"scope": scope, "error": str(exc), "findings": [],
+                            "counts": {"errors": 0, "warnings": 0, "info": 0}})
+    return {"home": str(home_p), "scopes": results}
