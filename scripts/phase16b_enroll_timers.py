@@ -73,7 +73,7 @@ DISPOSITIONS = {
 # unrelated user timer on the host into a Holon enrollment candidate.
 _DOMAIN_RE = re.compile(
     r"holon|loo|trading|resume|inbox|daily-apply|career|freelance|oss|design|"
-    r"lifeos|opportunity|watch-probe|autocommit|skills-sync", re.I)
+    r"lifeos|opportunity|watch-probe|autocommit|skills-sync|memory-wire", re.I)
 
 # Cron-ish cadence guesses for the missed_policy default: high-frequency probes skip
 # missed windows; daily/weekly scans coalesce them into exactly one catch-up.
