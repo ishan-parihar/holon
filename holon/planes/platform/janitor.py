@@ -48,14 +48,31 @@ PROTECTED_FILENAMES: frozenset[str] = frozenset({
 })
 
 
+_PROTECTED_FILENAMES_CACHE: frozenset[str] | None = None
+
+
 def _protected_filenames() -> frozenset[str]:
-    """Protect core manifests plus every adapter-declared instruction file (Law 2 agnostic)."""
-    try:
-        from holon.planes.platform.harnesses import secondary_instruction_files
-        extra = secondary_instruction_files()
-        return PROTECTED_FILENAMES | frozenset(extra) if extra else PROTECTED_FILENAMES
-    except Exception:
-        return PROTECTED_FILENAMES
+    """Protect core manifests plus every adapter-declared instruction file (Law 2 agnostic).
+
+    Memoized: `secondary_instruction_files` re-parses every `adapters/*/driver.toml`
+    on each call, and `_is_protected` runs once per walked path — measured live
+    (Phase 14 red-team) at ~48s of a 66s `janitor scan` because the same ~9 TOML
+    files were parsed 20,187 times. The adapter set is part of the installed
+    distribution and cannot change inside a process, so one computation per
+    process is exact, not approximate. `scan_workspace` resets the memo so a
+    fresh scan always re-reads the tree once.
+    """
+    global _PROTECTED_FILENAMES_CACHE
+    if _PROTECTED_FILENAMES_CACHE is None:
+        try:
+            from holon.planes.platform.harnesses import secondary_instruction_files
+            extra = secondary_instruction_files()
+            _PROTECTED_FILENAMES_CACHE = (
+                PROTECTED_FILENAMES | frozenset(extra) if extra else PROTECTED_FILENAMES
+            )
+        except Exception:
+            _PROTECTED_FILENAMES_CACHE = PROTECTED_FILENAMES
+    return _PROTECTED_FILENAMES_CACHE
 
 PROTECTED_TOP_DIRS: frozenset[str] = frozenset({
     ".git",
@@ -496,6 +513,8 @@ def scan_workspace(
     repo_filter: str | None = None,
 ) -> JanitorPlan:
     """Scan `holding/`, `ventures/*`, `services/*`, and `plugins/*` strictly read-only."""
+    global _PROTECTED_FILENAMES_CACHE
+    _PROTECTED_FILENAMES_CACHE = None  # fresh read of adapter instruction files per scan
     root = Path(home)
     tp = TopologyPaths(root)
     repos = tp.all_repos()

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -145,12 +146,26 @@ def apply_pragmas(conn: sqlite3.Connection, *, readonly: bool = False,
     `PRAGMA synchronous=FULL` protects WAL commits from corruption on full/compressed
     filesystems (e.g., btrfs under space pressure); `busy_timeout=30000` reduces transient
     lock failures across concurrent CLI/tick/broker processes.
+
+    `busy_timeout` is armed FIRST: `PRAGMA journal_mode=WAL` on a database another
+    connection is still migrating can return `database is locked` without waiting
+    (journal-mode switches don't always ride the busy handler), which is exactly
+    the first-boot race the Phase-14 multi-shard stress surfaced — so the mode
+    switch itself gets a bounded retry on top of the armed timeout.
     """
+    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
     if not readonly:
-        conn.execute("PRAGMA journal_mode=WAL")
+        deadline = time.monotonic() + busy_timeout_ms / 1000.0
+        while True:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
 
 
 def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
@@ -374,21 +389,95 @@ def init_or_check(conn: sqlite3.Connection, db_name: str) -> list[str]:
                 f"read-only open of a stale schema answers from tables the code no longer "
                 f"expects")
         return []
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not tables:
-        return migrate(conn, db_name)          # a new database: nothing to protect
-    behind = pending(conn, db_name)
-    if behind:
-        raise SchemaBehind(
-            f"the {db_name} database holds data and is behind this checkout "
-            f"({len(behind)} migration(s) pending: {', '.join(behind[:4])}"
-            f"{'...' if len(behind) > 4 else ''}). Run `holon migrate` -- it snapshots first. "
-            f"A schema change applied by merely opening the database is how the 2026-11-18 "
-            f"outage happened, and there was no snapshot to go back to")
-    return []
+    # The probe AND the migrate decision must sit inside the migration lock:
+    # without it a second opener sees the peer's half-applied schema (tables
+    # exist, migrations pending) and raises SchemaBehind on a database that is
+    # merely being built by the first opener right now (Phase-14 S1 finding).
+    with _migration_lock(conn):
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not tables:
+            return _migrate_locked(conn, db_name)  # a new database: nothing to protect
+        behind = pending(conn, db_name)
+        if behind:
+            raise SchemaBehind(
+                f"the {db_name} database holds data and is behind this checkout "
+                f"({len(behind)} migration(s) pending: {', '.join(behind[:4])}"
+                f"{'...' if len(behind) > 4 else ''}). Run `holon migrate` -- it snapshots first. "
+                f"A schema change applied by merely opening the database is how the 2026-11-18 "
+                f"outage happened, and there was no snapshot to go back to")
+        return []
+
+
+_MIGRATE_LOCK_STALE_S = 300.0
+
+
+@contextmanager
+def _migration_lock(conn: sqlite3.Connection) -> Iterator[None]:
+    """Cross-connection mutex for `migrate`.
+
+    Two processes (or threads) opening the SAME fresh database concurrently both
+    see zero tables, both enter `migrate`, and both replay the migration set:
+    each file's `done` check is a snapshot taken before that file's own
+    `BEGIN IMMEDIATE`, so a peer can apply a file between our check and our
+    write lock and the second migrator dies on `table ... already exists`
+    (measured by the Phase-14 multi-shard WAL stress test: 4 threads x 8 shards
+    racing first-open of every shard db). A `<db>.migrate.lock` file beside the
+    database serializes the whole call; locks older than `_MIGRATE_LOCK_STALE_S`
+    are treated as crashed-migrator debris and broken. In-memory databases skip
+    the lock (single process by definition).
+    """
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2]) if row and row[2] else ""
+    except sqlite3.Error:
+        db_file = ""
+    if not db_file or db_file == ":memory:":
+        yield
+        return
+    lock_path = Path(db_file + ".migrate.lock")
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000.0
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            try:
+                os.write(fd, f"{os.getpid()} {now()}".encode())
+            finally:
+                os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                stale = (time.time() - lock_path.stat().st_mtime) > _MIGRATE_LOCK_STALE_S
+            except OSError:
+                stale = False
+            if stale:
+                try:
+                    lock_path.unlink()
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() > deadline:
+                raise sqlite3.OperationalError(
+                    f"migration lock held too long, giving up: {lock_path}"
+                )
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
 
 
 def migrate(conn: sqlite3.Connection, db_name: str) -> list[str]:
+    """Apply pending migrations in order under the cross-connection migration lock."""
+    if is_read_only(conn):
+        return []
+    with _migration_lock(conn):
+        return _migrate_locked(conn, db_name)
+
+
+def _migrate_locked(conn: sqlite3.Connection, db_name: str) -> list[str]:
     """Apply pending migrations in order, each in its own transaction. `.sql` files are scripts;
     `.py` files define `up(conn)` for conversions SQL cannot express. Checksums are recorded so
     `holon lint` can prove no applied migration was edited.

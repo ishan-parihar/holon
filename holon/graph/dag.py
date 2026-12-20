@@ -350,11 +350,24 @@ def compute_attainment(
     a leaf with zero live KPI probe readings is NEVER reported as 100.0 or 0.0."""
     readings = readings or {}
     probes_of: dict[str, list[str]] = {}
+    aligned_of: dict[str, set[str]] = {}
     for e in idx.graph.edges:
         if e.rel == "measures" and e.src in idx.graph.entities and idx.graph.entities[e.src].kind == "probe":
             probes_of.setdefault(e.dst, []).append(e.src)
         elif e.rel == "measured_by" and e.dst in idx.graph.entities and idx.graph.entities[e.dst].kind == "probe":
             probes_of.setdefault(e.src, []).append(e.dst)
+        elif e.rel == "aligns_to" and e.src in idx.graph.entities and e.dst in idx.graph.entities:
+            # An initiative (holding IN-*) aggregates attainment from the goal-kind
+            # nodes aligned to it — the link may be declared on either endpoint
+            # (venture OBs declare `aligns_to: holding:IN-*`).  Objectives never
+            # aggregate aligns_to peers: the OB is the measured unit, the IN is
+            # the rollup.  Mutual initiative<->initiative alignment is cycle-safe
+            # via the `active` guard in the post-order pass below.
+            for holder, other in ((e.src, e.dst), (e.dst, e.src)):
+                hn = idx.graph.entities[holder]
+                on = idx.graph.entities[other]
+                if hn.kind == "initiative" and on.kind in GOAL_KINDS and holder != other:
+                    aligned_of.setdefault(holder, set()).add(other)
 
     def _probe_score(p: GraphNode) -> float | None:
         actual = readings.get(p.qid, readings.get(p.id, None))
@@ -376,17 +389,27 @@ def compute_attainment(
         for q in idx.graph.entities
         if idx.graph.entities[q].kind in GOAL_KINDS
     }
+    aligned_children: dict[str, list[str]] = {
+        q: sorted(c for c in aligned_of.get(q, ())
+                  if c not in set(goal_children.get(q, ()))
+                  and idx.graph.entities.get(c))
+        for q in idx.graph.entities
+        if idx.graph.entities[q].kind in GOAL_KINDS
+    }
 
     def _eval(qid: str) -> dict[str, Any]:
         node = idx.graph.entities[qid]
         kids = goal_children.get(qid, [])
+        aligned = aligned_children.get(qid, [])
+        aligned_set = set(aligned)
+        pool = kids + aligned
         probes = [idx.graph.entities[p] for p in probes_of.get(qid, ()) if p in idx.graph.entities]
         probe_scores = [s for s in (_probe_score(p) for p in probes) if s is not None]
 
         req_blocked = req_dead = False
         weighted_num = weighted_den = 0.0
-        measured = 0
-        for c in kids:
+        measured = aligned_measured = 0
+        for c in pool:
             cres = out.get(c) or {"attainment": None, "status": "unmeasured"}
             cnode = idx.graph.entities[c]
             required = cnode.fields.get("required", True)
@@ -399,12 +422,14 @@ def compute_attainment(
             w = 1.0 if w is None or w <= 0 else w
             if cres["attainment"] is not None:
                 measured += 1
+                if c in aligned_set:
+                    aligned_measured += 1
                 weighted_num += w * float(cres["attainment"])
                 weighted_den += w
 
-        if kids:
+        if pool:
             attainment = _clamp100(weighted_num / weighted_den) if measured else None
-            measured_ratio = round(measured / len(kids), 3)
+            measured_ratio = round(measured / len(pool), 3)
         elif probe_scores:
             attainment = round(sum(probe_scores) / len(probe_scores), 1)
             measured_ratio = 1.0 if probes else None
@@ -427,15 +452,22 @@ def compute_attainment(
             "status": status,
             "measured_ratio": measured_ratio,
             "children_total": len(kids),
-            "children_measured": measured,
+            "children_measured": sum(1 for c in kids if (out.get(c) or {}).get("attainment") is not None),
+            "aligned_total": len(aligned),
+            "aligned_measured": aligned_measured,
             "probes_linked": len(probes),
             "probes_measured": len(probe_scores),
             "label": "N/A (no KPI data)" if attainment is None else f"{attainment:.1f}/100",
         }
 
-    # Iterative post-order over the decomposition forest (cycle-safe via `active`).
+    # Iterative post-order over the rollup forest (decomp children + aligns_to
+    # aligned goals for initiatives); cycle-safe via `active`.
+    rollup_children = {
+        q: sorted(set(goal_children.get(q, ())) | set(aligned_children.get(q, ())))
+        for q in goal_children
+    }
     active: set[str] = set()
-    for root in sorted(goal_children):
+    for root in sorted(rollup_children):
         if root in out:
             continue
         stack: list[tuple[str, bool]] = [(root, False)]
@@ -450,10 +482,10 @@ def compute_attainment(
                 continue
             active.add(qid)
             stack.append((qid, True))
-            for c in goal_children.get(qid, []):
+            for c in rollup_children.get(qid, []):
                 if c not in out and c not in active:
                     stack.append((c, False))
-    for qid in sorted(goal_children):
+    for qid in sorted(rollup_children):
         if qid not in out:
             out[qid] = _eval(qid)
     return out
