@@ -52,8 +52,9 @@ class TestPhase12ATooling(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 data = json.loads("".join(chunks))
                 self.assertEqual(data["altitude"], "hod")
-                self.assertEqual(data["scope"], "trading-ops")
-                self.assertEqual(data["home"], str(home))
+                self.assertEqual(data["scope"], "venture:trading-ops")
+                self.assertEqual(data["version"], 2)
+                self.assertEqual(data["payload"]["altitude"], "hod")
 
                 # Explicit override wins even inside venture subdir.
                 with mock.patch("sys.stdout") as fake_out:
