@@ -29,8 +29,8 @@
 
   function nopsFor(scope: string, key: string): number {
     const s = doc?.nops?.scopes?.find((x) => x.scope === scope);
-    const v = s?.counters?.[key];
-    return typeof v === 'number' ? v : 0;
+    const v = (s?.counters as Record<string, { ops_since_review?: number }> | undefined)?.[key];
+    return typeof v?.ops_since_review === 'number' ? v.ops_since_review : 0;
   }
   function threshold(key: string): number {
     return doc?.nops?.thresholds?.[key] ?? 0;

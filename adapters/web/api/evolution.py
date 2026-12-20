@@ -31,12 +31,21 @@ def _latest_triage_manifest(home: Path) -> dict | None:
     except (OSError, ValueError):
         return {"path": str(files[-1]), "error": "unreadable"}
     summary = doc.get("summary") or doc.get("totals") or {}
+    # Real manifest shape: {evaluated_at, total_starved, totals:{class:n},
+    # scopes:[{scope,total,counts,categories,db}]} — tolerate the older flat
+    # summary/by_class shape too.
+    by_class = doc.get("by_class") or doc.get("classes")
+    if not by_class and isinstance(doc.get("scopes"), list):
+        by_class = {str(s.get("scope")): s.get("counts") or {}
+                    for s in doc["scopes"] if isinstance(s, dict)}
     return {
         "path": str(files[-1]),
-        "generated_at": doc.get("generated_at") or doc.get("at"),
+        "generated_at": (doc.get("generated_at") or doc.get("evaluated_at")
+                         or doc.get("at")),
         "summary": summary,
-        "by_class": doc.get("by_class") or doc.get("classes") or {},
-        "total_items": doc.get("total") or summary.get("total"),
+        "by_class": by_class or {},
+        "total_items": (doc.get("total") or doc.get("total_starved")
+                        or doc.get("total_items") or summary.get("total")),
     }
 
 
@@ -53,6 +62,8 @@ def _evo_counters(home: Path) -> dict:
         "hod": int(evo.get("hod_every_ops") or evo.get("hod_ops_n") or 25),
         "ceo": int(evo.get("ceo_every_ops") or evo.get("ceo_ops_n") or 50),
     }
+    # N-ops counters live in `evolution_ledger` — written by the evolution
+    # scheduler into the holding shard (venture shards don't carry the table).
     scopes_out = []
     for scope, db_path in shard_dbs(home):
         conn = _connect_ro(db_path)
@@ -60,16 +71,26 @@ def _evo_counters(home: Path) -> dict:
             continue
         try:
             rows = _rows(conn,
-                "SELECT key, value FROM settings WHERE key LIKE 'evo_ops:%'")
+                "SELECT altitude, scope_id, total_ops, ops_since_review,"
+                " reviews_completed, consecutive_failures, last_op_at"
+                " FROM evolution_ledger")
+        except Exception:
+            rows = []
         finally:
             conn.close()
+        if not rows:
+            continue
         counters = {}
         for r in rows:
-            try:
-                val = json.loads(r["value"] or "{}")
-            except ValueError:
-                val = {}
-            counters[str(r["key"])] = val
+            alt = str(r["altitude"])
+            counters[alt] = {
+                "scope_id": r["scope_id"],
+                "total_ops": r["total_ops"],
+                "ops_since_review": r["ops_since_review"],
+                "reviews_completed": r["reviews_completed"],
+                "consecutive_failures": r["consecutive_failures"],
+                "last_op_at": r["last_op_at"],
+            }
         scopes_out.append({"scope": scope, "counters": counters})
     return {
         "thresholds": thresholds,
