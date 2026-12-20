@@ -261,6 +261,116 @@ def write_report(home: Path | str, report: ProcessReport) -> tuple[Path, Path]:
     return jp, mp
 
 
+# Observed-mode vocabulary: the work lane maps onto the process `mode:` vocabulary the
+# reports compare against. `script` is the kernel running a command with no body —
+# deterministic execution; `fast`/`full` wake an agent — agentic. This is the same split
+# the validator's `_AGENTIC_LANES` applies, so a declared-deterministic process observed
+# running agentic bodies surfaces as drift rather than silence.
+_LANE_TO_MODE = {"script": "deterministic", "fast": "agentic", "full": "agentic"}
+
+
+def load_run_stats(conn) -> dict[str, dict]:
+    """Observed per-process run stats from one shard's `runs` table (read-only).
+
+    Keys are the plan body's `process_id`, falling back to the work's `project_ref` —
+    the same identifiers `collect_process_report` looks up by `node.id`/`node.qid`.
+    Until Sprint 5's first live runs this function had no caller: `dept report` and
+    `process report` accepted `run_stats`/`telemetry` parameters that nothing populated,
+    so every process reported `run_count = 0` / `N/A` forever regardless of the ledger.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT r.status, r.duration_s, r.tokens_in, r.tokens_out, r.ended_at, r.failure_class,"
+            " t.root_id, w.lane, w.project_ref"
+            " FROM runs r JOIN tasks t ON t.id = r.task_id JOIN tasks w ON w.id = t.root_id"
+        ).fetchall()
+    except Exception:
+        return {}
+    plan_stmt = ("SELECT o.body FROM outputs o JOIN tasks p ON p.id = o.task_id "
+                 "WHERE p.root_id = ? AND p.stage = 'plan' AND o.kind = 'plan' "
+                 "AND coalesce(o.superseded, 0) = 0 ORDER BY o.created_at DESC LIMIT 1")
+    pid_for_root: dict[str, str] = {}
+
+    def _pid(root_id: str, project_ref) -> str:
+        if root_id not in pid_for_root:
+            pid = ""
+            try:
+                r = conn.execute(plan_stmt, (root_id,)).fetchone()
+                if r:
+                    pid = str((json.loads(r[0] or "{}") or {}).get("process_id") or "").strip()
+            except Exception:
+                pid = ""
+            pid_for_root[root_id] = pid
+        return pid_for_root[root_id] or str(project_ref or "").strip()
+
+    agg: dict[str, dict] = {}
+    for status, dur, tin, tout, ended, fclass, root_id, lane, pref in rows:
+        pid = _pid(str(root_id or ""), pref)
+        if not pid:
+            continue
+        a = agg.setdefault(pid, {"runs": 0, "succeeded": 0, "lanes": {}, "det": 0,
+                                 "failures": set(), "dur": [], "tok": [], "last": ""})
+        a["runs"] += 1
+        if status == "succeeded":
+            a["succeeded"] += 1
+        mode = _LANE_TO_MODE.get(str(lane or ""), str(lane or "unknown"))
+        a["lanes"][mode] = a["lanes"].get(mode, 0) + 1
+        if mode == "deterministic":
+            a["det"] += 1
+        if fclass:
+            a["failures"].add(str(fclass))
+        if dur is not None:
+            a["dur"].append(float(dur))
+        toks = (tin or 0) + (tout or 0)
+        if toks:
+            a["tok"].append(float(toks))
+        if ended and str(ended) > a["last"]:
+            a["last"] = str(ended)
+
+    out: dict[str, dict] = {}
+    for pid, a in agg.items():
+        lane_dist = a["lanes"]
+        dominant = max(lane_dist.items(), key=lambda kv: kv[1])[0] if lane_dist else ""
+        out[pid] = {
+            "runs": a["runs"],
+            "success_rate": round(a["succeeded"] / a["runs"], 4) if a["runs"] else None,
+            "lane": dominant,
+            "lane_distribution": lane_dist,
+            "deterministic_runs": a["det"],
+            "failure_classes": sorted(a["failures"]),
+            "avg_duration_s": round(sum(a["dur"]) / len(a["dur"]), 3) if a["dur"] else None,
+            "avg_tokens": round(sum(a["tok"]) / len(a["tok"]), 1) if a["tok"] else None,
+            "last_run_at": a["last"],
+        }
+    return out
+
+
+def run_stats_for_scope(home, scope: str | None) -> dict[str, dict]:
+    """`load_run_stats` over the shard `scope` names (`venture:`/`service:`/holding).
+
+    Read-only connections only — a report must never mint a shard. A missing or
+    unreadable shard degrades to `{}` (the report then says N/A, honestly).
+    """
+    try:
+        from holon.core.shards import ShardRouter
+        scope = scope or "holding"
+        role, slug = "holding", None
+        if scope.startswith("venture:"):
+            role, slug = "venture", scope.split(":", 1)[1]
+        elif scope.startswith("service:"):
+            role, slug = "service", scope.split(":", 1)[1]
+        router = ShardRouter(Path(home))
+        conn = (router.venture_db(slug, readonly=True) if role == "venture"
+                else router.service_db(slug, readonly=True) if role == "service"
+                else router.holding_db(readonly=True))
+        try:
+            return load_run_stats(conn)
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+
+
 def build_dept_report(
     graph: WorkspaceGraph,
     scope: str,

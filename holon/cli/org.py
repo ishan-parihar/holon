@@ -667,7 +667,8 @@ def cmd_dept_report(args, k):
     except ValueError:
         scope = args.slug if ":" in args.slug else f"venture:{args.slug}"
     graph, gap_report = _scope_graph_and_report(home, scope)
-    data = pr.build_dept_report(graph, scope, ns=scope, report=gap_report)
+    data = pr.build_dept_report(graph, scope, ns=scope, report=gap_report,
+                                run_stats=pr.run_stats_for_scope(home, scope))
     md_lines = [
         f"# Dept Report — `{scope}`",
         "",

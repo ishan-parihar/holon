@@ -400,7 +400,12 @@ def _scope_graph_and_report(home, scope: str | None):
     """Load the federated graph for `scope` (None = whole workspace) + validate."""
     from holon.graph import loader, validator
     from holon.integrity import dept_lint
+    from holon.execution import process_report as pr
     snap = dept_lint.build_runtime_snapshot(home, scope)
+    # GAP_COVERAGE checks (declared-vs-observed process mode) are only honest when the
+    # validator can see the runs ledger — populate `run_stats` from the scope's shard.
+    if scope:
+        snap["run_stats"] = pr.run_stats_for_scope(home, scope)
     graph = loader.load_workspace_graph(home, scope=scope)
     report = validator.validate_workspace(graph, runtime_snapshot=snap)
     return graph, report
@@ -423,6 +428,7 @@ def cmd_process_report(args, k):
         graph, args.process_id,
         scope=args.scope or "workspace",
         findings=gap_report.findings,
+        run_stats=pr.run_stats_for_scope(home, args.scope),
     )
     if args.scope is None and rep.process_id != args.process_id:
         # Resolved to a qualified qid — report under the node's own namespace.

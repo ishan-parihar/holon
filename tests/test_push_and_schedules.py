@@ -483,7 +483,14 @@ class Schedules(KernelCase):
         def fire():
             self.k.wconn.execute("UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (s["id"],))
             return self.k.tick()["fired"][0]
-        self.assertEqual(fire(), {"schedule": s["id"], "skipped": new_id}, "slow work does not pile up")
+        out = fire()
+        # `missed_windows` rides the firing by design (migration 0049): the schedule was
+        # armed at 2000-01-01, so the catch-up count is large but informational — the
+        # contract under test is that slow work does not pile up, i.e. `skipped` names
+        # the already-open work and no second recurring work is minted.
+        self.assertEqual(out["schedule"], s["id"], "slow work does not pile up")
+        self.assertEqual(out["skipped"], new_id, "slow work does not pile up")
+        self.assertIsInstance(out.get("missed_windows"), int)
         self.k.work.cancel(w["id"], "no longer wanted")
         self.assertIn("disabled", fire())
         self.assertFalse(self.k.schedules.get(s["id"])["enabled"], "a cancelled template stops firing")
@@ -1522,6 +1529,18 @@ class DriverTelemetry(LaneCase):
         self.assertGreater(row["duration_s"], 0)
         self.assertEqual((row["tokens_in"], row["tokens_out"], row["tool_calls"]), (0, 0, 0),
                          "a deterministic command consumed no tokens and called no tools")
+
+    def test_a_role_refused_dispatch_is_refused_not_crashed(self):
+        """Sprint-5 first-live-run defect: `dispatch()` recorded ANY exception as `crashed`,
+        so a dispatch refused by the role gate (employee has no role for the stage) read as a
+        death in the ledger — `dispatch.crashed` counting refusals as crashes."""
+        self.add(dept="eng")
+        with self.assertRaises(TransitionError):
+            self.k.dispatch(self.dev1, "approve")   # executor has no approve role
+        row = self.k.wconn.execute(
+            "SELECT outcome, why FROM dispatches ORDER BY spawned_at DESC LIMIT 1").fetchone()
+        self.assertEqual(row["outcome"], "refused")
+        self.assertIn("no role", row["why"])
 
 
 if __name__ == "__main__":
