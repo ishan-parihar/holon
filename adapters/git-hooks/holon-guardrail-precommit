@@ -1,0 +1,9 @@
+#!/bin/sh
+# holon guardrail pre-commit — opt-in per repo.
+# Install:  holon policy install-hook <repo>
+# (or copy this file to <repo>/.git/hooks/pre-commit and chmod +x)
+#
+# Refuses a commit whose staged paths this altitude may not write. The
+# altitude comes from HOLON_ACTOR_ALTITUDE at commit time; unset means the
+# interactive human, who is never denied.
+exec holon policy check-staged "$@"

@@ -160,6 +160,12 @@ class Work:
         # (populated by Kernel). A slug absent from the map falls back to the global flag.
         self.dept_strict_objective_binding: dict[str, bool] = {}
         self.objective_graph_loader: Callable[[], Any] | None = None
+        # Sprint 4: the 4-tier approval router, installed by the Kernel. Called as
+        # `fn(work, plan_body, grading) -> dict|None` inside `submit_plan`; a dict with
+        # `route`/`approver`/`reason`/`policy_rule` overrides the caller's approver, and
+        # `route == "policy_auto"` approves the plan on the spot (decided_by names the
+        # policy, never a person). None keeps the pre-router behavior exactly.
+        self.approval_router: Callable[[dict, dict, dict], dict | None] | None = None
 
     # ── primitives ────────────────────────────────────────────────────────
     def _event(self, entity: str, entity_id: str, frm: str | None, to: str | None, note: str | None = None,
@@ -1115,6 +1121,39 @@ class Work:
             # surface worked only by a workaround that a second reader would not know to repeat.
             # BYLAWS §10 says "the approver reads the command and the reasons" -- the approver's own
             # row is where they belong.
+            #
+            # SPRINT 4: the 4-tier router decides WHERE this approval goes before the stage is
+            # minted. `policy_auto` never parks in `awaiting_approval`: the approve stage is
+            # written already-decided with `decided_by="policy:process_autonomy"` (Law 4 — the
+            # record names the policy, never a person who did not decide) and the work advances
+            # straight to execute. hod/ceo/chair routes retarget `approver` to that altitude's
+            # queue. A router failure or a `supervised` preset returns None and the caller's
+            # approver stands — backwards compatible by construction.
+            route = None
+            if env["kind"] == "plan" and self.approval_router is not None:
+                try:
+                    route = self.approval_router(work, body, g)
+                except Exception:
+                    route = None
+            if route and route.get("route") == "policy_auto" \
+                    and env["kind"] == "plan" and not body.get("apply"):
+                approval = self._add_stage(work, "approve", [node["id"]],
+                                           approver="policy:process_autonomy",
+                                           grade=g["grade"], grade_floor=g["floor"],
+                                           grade_proposed=g["proposed"],
+                                           grade_reasons=_dumps(g["reasons"]))
+                note = (f"{route.get('policy_rule') or 'policy_auto'}: "
+                        f"{route.get('reason') or 'routine owned-process work'}"
+                        f"; writes_fingerprint={body.get('writes_fingerprint')}")[:500]
+                self._set(approval["id"], "done", note, "kernel", outcome="approve",
+                          decided_by="policy:process_autonomy", decided_at=now(),
+                          decision_note=note)
+                self._add_stage(work, "execute", [approval["id"]],
+                                assignee=body.get("assignee") or work["assignee"])
+                return {"node": self.get(node["id"]), "work": self.get(work["id"]),
+                        "approval": self.get(approval["id"]), "route": route}
+            if route and route.get("approver"):
+                approver = route["approver"]
             approval = self._add_stage(work, "approve", [node["id"]], approver=approver,
                                        assignee=approver[4:] if approver.startswith("emp:") else None,
                                        grade=g["grade"], grade_floor=g["floor"],

@@ -1090,6 +1090,40 @@ class OperationsMixin:
                 return self.work.heartbeat(claimed.run["id"])["status"] == "running"
             except TransitionError:  # the agent already submitted, or the run was swept: stop the harness
                 return False
+        # THE GUARDRAIL WALL (Sprint 4). For a non-chair altitude the run's
+        # reachable surface is snapshotted and every file the altitude may not
+        # write is stashed BEFORE the body runs; after it exits, any denied
+        # create/modify/delete is reverted byte-for-byte, quarantined, and the
+        # run is failed `guardrail_violation` — submit is never accepted.
+        guard_alt, guard_roots, guard_pre, guard_pre_dir = None, [], None, None
+        workdir_g = claimed.node.get("workdir")
+        if workdir_g and Path(workdir_g).is_dir():
+            try:
+                from holon.execution import plane_bridge as _pb_guard
+                guard_alt = _pb_guard.actor_altitude_for(
+                    self, f"emp:{claimed.employee['id']}" if claimed.employee else self.actor,
+                    claimed.node.get("dept_id"))
+            except Exception:
+                guard_alt = "emp"
+            if run_policy.canon_altitude(guard_alt) != "chair":
+                try:
+                    _slug = self._dept_slug(claimed.node.get("dept_id"))
+                    _scope = self.scope(_slug) or {}
+                except Exception:
+                    _scope = {}
+                guard_roots = [Path(workdir_g)] + [
+                    Path(r) for r in (_scope.get("roots") or [])
+                    if r and Path(r).is_dir()]
+                guard_roots = list(dict.fromkeys(guard_roots))
+                run_dir_g = self.home.run_dir(claimed.run["id"])
+                run_dir_g.mkdir(parents=True, exist_ok=True)
+                guard_pre_dir = run_dir_g / "guardrail-preimage"
+                try:
+                    run_policy.guardrail_preimage(guard_roots, guard_alt, guard_pre_dir)
+                except Exception:
+                    pass
+                guard_pre, _ = _snapshot(guard_roots)
+
         out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation)
         if out.get("usage"):
             u = dict(out["usage"])
@@ -1100,6 +1134,62 @@ class OperationsMixin:
             self.work.set_run_usage(claimed.run["id"], u.get("tokens_in"), u.get("tokens_out"),
                                     u.get("cost"), tool_calls=u.get("tool_calls"),
                                     duration_s=u.get("duration_s"))
+        # POST-RUN WALL: diff the surface, revert + quarantine every denied write,
+        # then fail the run closed. Runs BEFORE the read-only/self-submit checks so
+        # a body that submitted its own envelope cannot launder a breach through
+        # the early return below.
+        guard_breach = None
+        if guard_pre is not None and guard_roots:
+            try:
+                guard_post, _ = _snapshot(guard_roots)
+                qroot = Path(self.home.root) / "var" / "quarantine" / "guardrail-breaches"
+                guard_breach = run_policy.enforce_guardrail_snapshot(
+                    claimed.run["id"], guard_alt, guard_pre, guard_post,
+                    workdir_g, qroot, roots=guard_roots,
+                    preimage_dir=guard_pre_dir)
+            except Exception as exc:  # the wall itself must fail closed, loudly
+                guard_breach = {"run_id": claimed.run["id"], "altitude": guard_alt,
+                                "violations": [{"path": "<enforcement-error>",
+                                                "rel": "<enforcement-error>",
+                                                "change": "unknown",
+                                                "rule": "deny:enforcement",
+                                                "reason": f"guardrail enforcement failed: {exc}"}],
+                                "restored": [], "quarantined": []}
+            if guard_breach:
+                note = ("guardrail violation: " + "; ".join(
+                    f"{v['change']} {v['rel']} ({v['rule']})"
+                    for v in guard_breach["violations"][:5]))
+                self._persist_run_telemetry(claimed.run["id"])
+                run_row = self.work.get_run(claimed.run["id"])
+                if run_row["status"] == "running":
+                    self.work.block_for_gate(claimed.run["id"], note,
+                                             blocked_reason="guardrail_violation")
+                    with write_txn(self.work.conn):
+                        self.work.conn.execute(
+                            "UPDATE runs SET failure_class='guardrail_violation',"
+                            " failure_evidence=? WHERE id=?",
+                            (json.dumps(guard_breach["violations"])[:2000],
+                             claimed.run["id"]))
+                else:
+                    with write_txn(self.work.conn):
+                        self.work.conn.execute(
+                            "UPDATE runs SET failure_class='guardrail_violation',"
+                            " failure_evidence=? WHERE id=?",
+                            (json.dumps(guard_breach["violations"])[:2000],
+                             claimed.run["id"]))
+                        self.work._event(
+                            "run", claimed.run["id"], None, None,
+                            f"guardrail violation on a closed run: {note}", actor="kernel")
+                try:
+                    self._incident(
+                        f"Incident: guardrail violation run {claimed.run['id']}",
+                        f"{note}\nEvidence: {self.home.root}/var/quarantine/"
+                        f"guardrail-breaches/{claimed.run['id']}/breach.json")
+                except Exception:
+                    pass
+                return {"stage": claimed.run["kind"], "breach": guard_breach["violations"],
+                        "guardrail": guard_breach,
+                        "work": self.work.work_of(claimed.node["id"])}
         changed = staleness.changes(before, staleness.snapshot(Path(workdir), ignore)) if guard else []
         breach = (f"{claimed.run['kind']} run modified the working directory (must be read-only): "
                   + ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else ""))

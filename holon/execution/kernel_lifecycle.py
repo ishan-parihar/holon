@@ -234,9 +234,16 @@ class LifecycleMixin:
             pol, allowance = self._cumulative_budget(slug)
             if pol is not None and allowance is not None:
                 self.budget_ledger.reserve(f"dept:{slug}", run["id"], allowance)
+        # The run's altitude decides which guardrail globs policy.json carries —
+        # the same list `check_write_access` enforces at plan time and post-run.
+        from holon.execution import plane_bridge as _pb
+        run_altitude = _pb.actor_altitude_for(
+            self, f"emp:{emp['id']}" if emp else self.actor,
+            brief_node.get("dept_id") or work.get("dept_id"))
         policy_doc = run_policy.compile_policy(
             brief_node, work, scope, plan_out,
-            run_policy.per_run_budget(self.config, slug, emp["id"] if emp else None))
+            run_policy.per_run_budget(self.config, slug, emp["id"] if emp else None),
+            altitude=run_altitude)
         bdir = briefs.build(self.home, run, brief_node, md, self.skills, slug, emp,
                             self.identity(emp["id"]) if emp else None, token, scope=scope,
                             policy=policy_doc, secrets=secrets_env,

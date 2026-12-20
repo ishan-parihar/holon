@@ -1461,3 +1461,117 @@ def cmd_guide(args, k):
         lines.append(f"  {g['title']}: " + ", ".join(g["families"]))
     lines += ["", "Next: " + " · ".join(payload["next"])]
     _out(args, payload, "\n".join(lines))
+
+
+# ── the guardrail wall's git-facing half (Sprint 4, Task 4.2) ────────────────
+_GIT_HOOK_TEMPLATE = """#!/bin/sh
+# holon guardrail pre-commit — installed by `holon policy install-hook`.
+# Refuses a commit whose staged paths this altitude may not write. Opt-in per
+# repo; the altitude comes from HOLON_ACTOR_ALTITUDE (unset = the interactive
+# human = never denied).
+exec holon policy check-staged "$@"
+"""
+
+
+def _staged_changes(repo: Path) -> tuple[str, list[tuple[str, str]]]:
+    """(repo_root, [(change_kind, repo_rel_path)]) from `git diff --cached`."""
+    import subprocess
+    top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if top.returncode != 0:
+        raise UsageError(f"{repo} is not inside a git work tree")
+    root = Path(top.stdout.strip())
+    diff = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-status", "-z"],
+                          capture_output=True, text=True)
+    if diff.returncode != 0:
+        raise UsageError(f"git diff --cached failed in {root}: {diff.stderr.strip()}")
+    # `-z` NUL-terminates EVERY field — status and path are separate tokens
+    # (`D\0path\0`), not one `D\tpath` record. Parsing it as tab-separated read
+    # the status letter as the path and the path as a second bogus record;
+    # measured 2026-12-21 while red-teaming the hook: a staged guard deletion
+    # answered allowed because `guards/checks.toml` arrived as kind=modify on a
+    # phantom path. Renames/copies carry two path tokens (src then dst).
+    fields = [f for f in diff.stdout.split("\0") if f]
+    out = []
+    i = 0
+    while i < len(fields):
+        code = fields[i]
+        i += 1
+        status = code[0]
+        n_paths = 2 if status in ("R", "C") else 1
+        paths = fields[i:i + n_paths]
+        i += n_paths
+        if len(paths) < n_paths:
+            break
+        if status == "R":
+            out.append(("delete", paths[0]))
+            out.append(("create", paths[1]))
+        elif status == "C":
+            out.append(("create", paths[1]))
+        else:
+            kind = {"A": "create", "D": "delete"}.get(status, "modify")
+            out.append((kind, paths[0]))
+    return str(root), out
+
+
+@command("policy check-staged", "any",
+         "guardrail wall for git: check the staged diff against the altitude's "
+         "denied-write globs (HOLON_ACTOR_ALTITUDE or --altitude; unset/chair = allow). "
+         "Exit 4 with the violated rule on a breach — the pre-commit hook calls this",
+         arg("--repo", default="."), arg("--altitude"), mutates=False, readonly=True)
+def cmd_policy_check_staged(args, k):
+    from holon.execution import policy as run_policy
+    altitude = (args.altitude or os.environ.get("HOLON_ACTOR_ALTITUDE") or "").strip()
+    if not altitude or run_policy.canon_altitude(altitude) == "chair":
+        _out(args, {"allowed": True, "altitude": altitude or "chair"},
+             "guardrail: no altitude set (interactive human) — allowed")
+        return 0
+    try:
+        root, changes = _staged_changes(Path(args.repo).expanduser())
+    except UsageError as e:
+        raise
+    violations = []
+    for kind, rel in changes:
+        ok, rule, reason = run_policy.check_write_access(
+            altitude, rel, repo_root=root, change_kind=kind)
+        if not ok:
+            violations.append({"path": rel, "change": kind, "rule": rule, "reason": reason})
+    data = {"allowed": not violations, "altitude": run_policy.canon_altitude(altitude),
+            "repo": root, "checked": len(changes), "violations": violations}
+    if violations:
+        text = "guardrail violation(s) — this altitude may not write:\n" + "\n".join(
+            f"  {v['change']:<7} {v['path']}\n           {v['reason']}" for v in violations)
+        _out(args, data, text)
+        return FORBIDDEN
+    _out(args, data, f"guardrail: {len(changes)} staged path(s) allowed for "
+                     f"{data['altitude']}")
+    return 0
+
+
+@command("policy install-hook", "any",
+         "install the holon guardrail pre-commit hook into a repo (opt-in; "
+         "writes <repo>/.git/hooks/pre-commit)", arg("repo"), mutates=True)
+def cmd_policy_install_hook(args, k):
+    repo = Path(args.repo).expanduser()
+    try:
+        root, _ = _staged_changes(repo)
+    except UsageError:
+        # not a git repo / nothing staged is fine — install needs only the toplevel
+        import subprocess
+        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True)
+        if top.returncode != 0:
+            raise UsageError(f"{repo} is not a git work tree")
+        root = top.stdout.strip()
+    hooks = Path(root) / ".git" / "hooks"
+    if not hooks.is_dir():
+        raise UsageError(f"{hooks} does not exist (not a git work tree?)")
+    target = hooks / "pre-commit"
+    if target.exists():
+        raise UsageError(f"{target} already exists — the hook is opt-in and is never "
+                         "overwritten; merge it by hand if you want both")
+    target.write_text(_GIT_HOOK_TEMPLATE)
+    target.chmod(0o755)
+    _out(args, {"installed": str(target)}, f"installed {target}\n"
+         "altitude comes from HOLON_ACTOR_ALTITUDE at commit time "
+         "(unset = the interactive human = allowed)")

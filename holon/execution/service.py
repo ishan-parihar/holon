@@ -198,6 +198,10 @@ class Kernel(
         # through this binding rather than naming a harness (law 2).
         failure.bind_home(home)
         self.work = Work(self.wconn, actor, KernelRules(self))
+        # Sprint 4: the 4-tier approval router. `supervised` (the default) returns None
+        # inside the router, so pre-router approval behavior is bit-identical until the
+        # Chair arms delegated/autonomous/contract_scoped.
+        self.work.approval_router = self._route_plan_approval
         # Phase 8B: enable Work._add_work objective binding validation automatically on
         # multi_repo workspaces (or when explicitly opted in via [graph] validate_objective_links).
         from holon.core.topology import layout_mode as _layout_mode
