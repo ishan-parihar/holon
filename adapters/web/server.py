@@ -93,7 +93,12 @@ class Handler(AuthMixin, BaseHTTPRequestHandler):
     def _body(self) -> dict:
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            if size <= 0 or size > 1_000_000:
+            if size <= 0:
+                return {}
+            if size > 1_000_000:
+                # Refuse without draining: the unread body would corrupt the
+                # next request on a keep-alive connection, so close it.
+                self.close_connection = True
                 return {}
             return json.loads(self.rfile.read(size) or b"{}")
         except (ValueError, TypeError):
@@ -180,7 +185,8 @@ class Handler(AuthMixin, BaseHTTPRequestHandler):
         self.end_headers()
         _STATE.sse_clients += 1
         try:
-            events.stream(home, self.wfile, last_event_id=last_id)
+            events.stream(home, self.wfile, last_event_id=last_id,
+                          sock=self.connection)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:

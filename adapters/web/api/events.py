@@ -15,6 +15,7 @@ a stale cursor gets a `resync` event rather than a silent gap.
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
 import threading
 import time
@@ -120,28 +121,51 @@ def _alert_event_name(item) -> str:
     }.get(cat, "alert")
 
 
+def _client_gone(sock) -> bool:
+    """True when the peer closed: a readable socket whose peek is empty.
+
+    SSE clients send nothing after connect, so readability means FIN/RST —
+    the only write that would notice is the next heartbeat, up to
+    `heartbeat_s` away. Peeking keeps any stray client bytes unread.
+    """
+    if sock is None:
+        return False
+    try:
+        import select
+        r, _, _ = select.select([sock], [], [], 0)
+        if not r:
+            return False
+        return sock.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)) == b""
+    except (OSError, ValueError):
+        return True
+    except Exception:
+        return False
+
+
 def stream(home: Path, wfile, *, last_event_id: str | None = None,
            poll_s: float = POLL_S, heartbeat_s: float = HEARTBEAT_S,
-           max_s: float = 300.0) -> None:
+           max_s: float = 300.0, sock=None) -> None:
     """Write SSE frames to `wfile` until the client disconnects or `max_s`.
 
     Blocking loop owned by the request handler thread; exits cleanly on
     BrokenPipe/ConnectionReset so worker threads never leak. `Last-Event-ID`
     replays alerts after the cursor; a cursor that matches nothing gets a
-    `resync` pulse (the client refetches REST state).
+    `resync` pulse (the client refetches REST state). `sock` (the accepted
+    connection) lets a silent peer's close free its slot within `poll_s`
+    instead of waiting for the next heartbeat write to fail.
     """
     deadline = time.time() + max_s
     next_ping = time.time() + heartbeat_s
     try:
         _stream_body(home, wfile, last_event_id=last_event_id,
                      poll_s=poll_s, heartbeat_s=heartbeat_s,
-                     deadline=deadline, next_ping=next_ping)
+                     deadline=deadline, next_ping=next_ping, sock=sock)
     except (BrokenPipeError, ConnectionResetError, OSError):
         return
 
 
 def _stream_body(home: Path, wfile, *, last_event_id, poll_s, heartbeat_s,
-                 deadline: float, next_ping: float) -> None:
+                 deadline: float, next_ping: float, sock=None) -> None:
 
     # Initial state snapshot — emitted as `hello` so the client knows the bus
     # is live and learns the current cursors.
@@ -172,6 +196,8 @@ def _stream_body(home: Path, wfile, *, last_event_id, poll_s, heartbeat_s,
 
     while time.time() < deadline:
         time.sleep(poll_s)
+        if _client_gone(sock):
+            return
         try:
             # Alerts: emit new ids only (deterministic ids = natural dedup).
             current = _alerts_now(home, limit=100)
