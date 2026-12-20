@@ -202,3 +202,84 @@ class TheRecoveryCommandCanOpenItsOwnVictimCase(unittest.TestCase):
         src = inspect.getsource(dispatch)
         self.assertIn('getattr(cmd, "path", None) == ("migrate",)', src,
                       "the flag must be derived from the command path, so no other verb can reach it")
+
+
+class MigrateCoversEveryShardCase(unittest.TestCase):
+    """`holon migrate` must reach every `work`-schema shard, not just holding.
+
+    MEASURED LIVE 2026-12-20: migration 0049 applied to `var/db/holding.db` only;
+    the seven venture/service shards stayed at 0048, `KernelPool` opened the first
+    behind shard, `SchemaBehind` (a RuntimeError the pool did not catch) killed the
+    supervisor, and `holon.service` crash-looped until the shards were migrated by
+    hand. The fleet shares one `work` migration set, so the recovery command has to
+    cover the fleet.
+    """
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="holon-shard-migrate-"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _home(self):
+        from holon.core.paths import Home
+        from holon.execution.service import Kernel
+        from holon.planes.platform import topology_scaffold
+        root = self.tmp / "home"
+        topology_scaffold.init_workspace(root, init_git=False)
+        topology_scaffold.scaffold_venture(root, "acme-labs", init_git=False)
+        home = Home(root)
+        k = Kernel(home, actor="chair")
+        self.addCleanup(k.wconn.close)
+        self.addCleanup(k.mconn.close)
+        return home, k
+
+    def _behind_shard(self, home):
+        """A venture shard migrated only through the second-to-last file: genuinely behind."""
+        from holon.core import db as _db
+        from holon.core.topology import TopologyPaths
+        tp = TopologyPaths(home.root)
+        path = tp.venture_db("acme-labs")
+        conn = _db.connect(path)
+        files = _db.migration_files("work")
+        with mock.patch.object(_db, "migration_files", return_value=files[:-1]):
+            _db.init_or_check(conn, "work")
+        conn.close()
+        return path
+
+    def test_migrate_applies_pending_to_venture_shards(self):
+        import argparse
+        from io import StringIO
+        from contextlib import redirect_stdout
+        from holon.cli.knowledge import cmd_migrate
+        from holon.core import db as _db
+        home, k = self._home()
+        shard = self._behind_shard(home)
+        # sanity: the shard really is behind before the command runs
+        conn = _db.connect(shard, readonly=True)
+        self.assertTrue(_db.pending(conn, "work"), "fixture shard must start behind")
+        conn.close()
+        args = argparse.Namespace(to="both", yes=True)
+        buf = StringIO()
+        with redirect_stdout(buf):
+            cmd_migrate(args, k)
+        out = buf.getvalue()
+        self.assertIn(str(shard), out + "", "migrate must name the shard it applied")
+        conn = _db.connect(shard, readonly=True)
+        self.assertEqual([], _db.pending(conn, "work"),
+                         "the venture shard must be current after `holon migrate`")
+        conn.close()
+
+    def test_pool_survives_a_behind_shard_instead_of_crash_looping(self):
+        """SchemaBehind is a RuntimeError; the fault-isolated pool must alarm, not die."""
+        from holon.core import db as _db
+        from holon.execution.pool import KernelPool
+        home, k = self._home()
+        self._behind_shard(home)
+        pool = KernelPool.for_home(home, actor="chair")
+        self.assertIn("holding", pool.shards, "the healthy shard still opens")
+        self.assertNotIn("venture:acme-labs", pool.shards)
+        self.assertTrue(any("acme-labs" in e for e in pool.errors.values()),
+                        f"the behind shard is reported, got {pool.errors}")

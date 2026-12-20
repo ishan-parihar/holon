@@ -58,11 +58,42 @@ def cmd_migrate(args, k):
             pending = db.pending(conn, name)
             if pending:
                 todo.append((conn, name, path, pending))
+
+    # multi_repo: every venture/service shard carries the same `work` schema and
+    # `KernelPool` opens them all writable — a shard left behind is a SchemaBehind
+    # crash for the whole daemon (measured 2026-12-20: 0049 applied to holding.db
+    # only, supervisor crash-looped on the first venture shard). `migrate` covers
+    # the fleet, not just the holding shard.
+    shard_conns = []
+    if args.to in ("both", "work"):
+        from holon.core.topology import layout_mode
+        if layout_mode(home.root) == "multi_repo":
+            from holon.execution.pool import _discover_shards
+            holding = Path(home.work_db).resolve()
+            for shard_id, db_path in _discover_shards(home.root):
+                if not db_path.is_file() or db_path.resolve() == holding:
+                    continue
+                conn = db.connect(db_path, readonly=False)
+                shard_conns.append((conn, shard_id, db_path))
+                pending = db.pending(conn, "work")
+                if pending:
+                    todo.append((conn, "work", db_path, pending))
+    try:
+        _migrate_apply(args, k, home, backup_mod, db, todo)
+    finally:
+        for conn, _sid, _p in shard_conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _migrate_apply(args, k, home, backup_mod, db, todo) -> None:
     if not todo:
         print("nothing to migrate: every shipped migration is applied")
         return
     for conn, name, path, pending in todo:
-        print(f"{name}: {len(pending)} pending -- {', '.join(pending)}")
+        print(f"{name} {path}: {len(pending)} pending -- {', '.join(pending)}")
     snap = None
     if not args.yes:
         dest = home.root / "backups"
@@ -72,7 +103,7 @@ def cmd_migrate(args, k):
         print("WARNING: --yes skips the snapshot; a wrong migration is then unrecoverable")
     for conn, name, path, pending in todo:
         applied = db.migrate(conn, name)
-        print(f"{name}: applied {', '.join(applied) if applied else '(nothing)'}")
+        print(f"{name} {path}: applied {', '.join(applied) if applied else '(nothing)'}")
     if snap:
         print(f"rollback if needed: holon restore {snap.get('dest') or ''}")
 
