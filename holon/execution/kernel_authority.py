@@ -849,3 +849,86 @@ class AuthorityMixin:
             refs += [f"dept:{e['dept']}", "org"]
         return self.work.messages(to_refs=refs)
 
+    # ── the 4-tier approval router (Sprint 4) ────────────────────────────
+    def _route_plan_approval(self, work: dict, body: dict, grading: dict) -> dict | None:
+        """The Kernel's half of `autonomy.resolve_plan_approval`: gather the live context
+        (mode, altitude, grade cap, contract verdict, guardrail-denied writes) and map the
+        route to a concrete approver. Returns None under the `supervised` preset, so the
+        pre-router `resolve_approver` chain — and every test that pins it — is untouched.
+        """
+        from holon.execution import plane_bridge
+        dept_id = work.get("dept_id")
+        dept = self.org.dept(dept_id) if dept_id else None
+        dept_slug = dept["slug"] if dept else None
+        pol = autonomy.policy(self.config, dept_slug)
+        mode = pol.get("mode")
+        if mode == "supervised":
+            return None
+        author = body.get("author")
+        emp = self.org.employee(author) if author else None
+        altitude = plane_bridge.actor_altitude_for(
+            self, f"emp:{author}" if author else self.actor, dept_id)
+        task_class = work.get("task_class")
+        grade_cap = None
+        if emp is not None:
+            try:
+                grade_cap = self.org.authority_of(approver_ref(emp["id"]), task_class)
+            except Exception:
+                grade_cap = None
+        # The external-action verdict, when the plan declares one: fail-closed verification
+        # against the repo's contract (consume=False — routing must not spend the daily cap).
+        ea = None
+        spend = float(body.get("spend_usd") or 0.0)
+        external = bool(body.get("external_action") or body.get("external_effects"))
+        if external:
+            try:
+                from holon.planes.governance import contracts as _contracts
+                root = plane_bridge.resolve_repo_root(self.home.root, dept_slug)
+                d = _contracts.verify_external_action(
+                    root, process_id=str(body.get("process_id") or ""),
+                    channel=str(body.get("channel") or ""),
+                    clause_id=body.get("clause_id"), entry_rel_path=body.get("entrypoint"),
+                    spend_usd=spend, consume=False)
+                ea = {"allowed": d.allowed, "code": d.code, "reason": d.reason}
+            except Exception as exc:
+                ea = {"allowed": False, "code": "CONTRACT_MISSING_OR_INACTIVE",
+                      "reason": f"contract verdict unavailable: {exc}"}
+        # Guardrail wall: a plan whose declared writes touch the altitude's denied globs can
+        # never take policy_auto — the same check the snapshot guard enforces post-run.
+        denied = []
+        repo_root = work.get("workdir") or (dept or {}).get("root")
+        for w in body.get("writes") or []:
+            p = str(w)
+            if p.startswith(("skill:", "http://", "https://")):
+                continue
+            ok, rule, reason = run_policy.check_write_access(
+                altitude, p, repo_root=repo_root, change_kind="modify")
+            if not ok:
+                denied.append((p, rule, reason))
+        decision = autonomy.resolve_plan_approval({
+            "mode": mode, "dept_slug": dept_slug,
+            "task": {"task_class": task_class, "risk": work.get("risk"),
+                     "dept_id": dept_id, "objective_id": work.get("objective_id")},
+            "plan": {"kind": body.get("kind"), "writes": body.get("writes") or [],
+                     "external_effects": body.get("external_effects"),
+                     "external_action": body.get("external_action")},
+            "actor_altitude": altitude, "grade": (grading or {}).get("grade"),
+            "grade_cap": grade_cap if grade_cap is not None and grade_cap >= 0 else None,
+            "process_bound": bool(body.get("process_id") or work.get("process_id")),
+            "ea": ea, "spend_usd": spend,
+            "denied_writes": denied,
+            "dept_domain": True,
+        })
+        out = {"route": decision.route, "reason": decision.reason,
+               "policy_rule": decision.policy_rule, "decider_label": decision.decider_label,
+               "required_grade": decision.required_grade}
+        if decision.route == "hod":
+            head = self.org.head_of(dept_id)
+            out["approver"] = approver_ref(head["id"]) if head else CHAIR
+        elif decision.route == "ceo":
+            ceo_emp = self.org.ceo()
+            out["approver"] = approver_ref(ceo_emp["id"]) if ceo_emp else CHAIR
+        elif decision.route == "chair":
+            out["approver"] = CHAIR
+        return out
+

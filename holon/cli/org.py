@@ -573,14 +573,16 @@ def cmd_hr_authority(args, k):
              f"prose with no generator, so it drifts the moment authority moves -- update it "
              f"(`UPDATE employees SET job_description=...`) or doctor will report card.authority")
 
-@command("hr pause", "chair", "pause an employee", arg("employee"), arg("--reason", required=True))
+@command("hr pause", "hod", "pause an employee in your own department (heads pause their people; "
+         "the Chair pauses anyone, including heads)", arg("employee"), arg("--reason", required=True))
 def cmd_hr_pause(args, k):
-    e = k.org.set_status(args.employee, "paused", args.reason)
+    e = k.org.set_status(args.employee, "paused", args.reason, actor=args.principal.actor)
     _out(args, e, f"{e['id']} -> {e['status']}")
 
-@command("hr activate", "chair", "activate an employee", arg("employee"), arg("--reason", required=True))
+@command("hr activate", "hod", "activate an employee in your own department", arg("employee"),
+         arg("--reason", required=True))
 def cmd_hr_activate(args, k):
-    e = k.org.set_status(args.employee, "active", args.reason)
+    e = k.org.set_status(args.employee, "active", args.reason, actor=args.principal.actor)
     _out(args, e, f"{e['id']} -> {e['status']}")
 
 @command("hr review", "any", "an employee's record, computed from evidence", arg("employee"), mutates=False, readonly=True)
