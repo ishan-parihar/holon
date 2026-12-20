@@ -31,6 +31,15 @@ DEFAULT_CONTROL_CONFIG: dict[str, dict[str, Any]] = {
         "ceo_ops_n": 100,
         "ceo_cooldown_h": 24,
         "staleness_days": 7,
+        # Sprint 5: `*_every_ops` aliases (0 = inherit the legacy `*_ops_n`).
+        "emp_every_ops": 0,
+        "hod_every_ops": 0,
+        "ceo_every_ops": 0,
+        # Cost circuit breakers: deterministic intake is always $0; agentic
+        # evolution dispatch is OFF unless explicitly armed, and then capped.
+        "auto_dispatch_agentic_evo": False,
+        "max_agentic_evo_per_day_dept": 2,
+        "max_agentic_evo_per_day_ceo": 1,
     },
     "janitor": {
         "enabled": True,
@@ -94,6 +103,13 @@ def validate_control_config(raw: dict[str, Any] | None = None) -> tuple[dict[str
                 errors.append(f"[evolution] {key} must be >= 1")
         except (TypeError, ValueError):
             errors.append(f"[evolution] {key} must be an integer >= 1")
+    for key in ("emp_every_ops", "hod_every_ops", "ceo_every_ops",
+                "max_agentic_evo_per_day_dept", "max_agentic_evo_per_day_ceo"):
+        try:
+            if int(evo[key]) < 0:
+                errors.append(f"[evolution] {key} must be >= 0")
+        except (TypeError, ValueError):
+            errors.append(f"[evolution] {key} must be an integer >= 0")
 
     jan = cfg["janitor"]
     try:
@@ -118,6 +134,30 @@ def validate_control_config(raw: dict[str, Any] | None = None) -> tuple[dict[str
     return cfg, errors
 
 
+def evolution_policy_kwargs(evo_cfg: dict[str, Any]) -> dict[str, int]:
+    """Resolve `[evolution]` config into `EvolutionPolicy` constructor kwargs.
+
+    `*_every_ops` (Sprint 5 naming) overrides the legacy `*_ops_n` cadence when
+    set to a positive value; 0/absent inherits `*_ops_n`.
+    """
+    def _n(every_key: str, ops_key: str) -> int:
+        every = int(evo_cfg.get(every_key) or 0)
+        return every if every > 0 else int(evo_cfg.get(ops_key) or 0)
+
+    return {
+        "emp_ops_n": _n("emp_every_ops", "emp_ops_n"),
+        "emp_fail_streak": int(evo_cfg.get("emp_fail_streak") or 0),
+        "emp_cooldown_m": int(evo_cfg.get("emp_cooldown_m") or 0),
+        "hod_emp_evolutions_n": int(evo_cfg.get("hod_emp_evolutions_n") or 0),
+        "hod_ops_n": _n("hod_every_ops", "hod_ops_n"),
+        "hod_cooldown_h": int(evo_cfg.get("hod_cooldown_h") or 0),
+        "ceo_hod_audits_n": int(evo_cfg.get("ceo_hod_audits_n") or 0),
+        "ceo_ops_n": _n("ceo_every_ops", "ceo_ops_n"),
+        "ceo_cooldown_h": int(evo_cfg.get("ceo_cooldown_h") or 0),
+        "staleness_days": int(evo_cfg.get("staleness_days") or 0),
+    }
+
+
 def load_control_config(toml_path: Path | str | None) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Load optional `holon.toml` and return validated `(config, errors)` (missing file = defaults)."""
     if toml_path is None:
@@ -134,6 +174,7 @@ def load_control_config(toml_path: Path | str | None) -> tuple[dict[str, dict[st
 
 __all__ = [
     "DEFAULT_CONTROL_CONFIG",
+    "evolution_policy_kwargs",
     "load_control_config",
     "validate_control_config",
 ]

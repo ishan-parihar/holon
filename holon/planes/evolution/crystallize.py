@@ -32,11 +32,46 @@ TRIAL_STATUSES: tuple[str, ...] = (
     "replayed",
     "shadow",
     "graduated",
+    "ea_resign_pending",
     "rejected",
     "rolled_back",
 )
 GRADUATE_ALTITUDES: frozenset[str] = frozenset({"hod", "ceo", "chair", "board"})
 COMPARATORS: tuple[str, ...] = ("exact_json", "subset_json", "canonical_text")
+
+# Canonical Evidence-Gated Crystallization lifecycle (Sprint 5 unification).
+# The stored `status` column keeps its historical names so existing callers and
+# tests stay green; `lifecycle_stage()` maps them onto the canonical names the
+# re-architecture documents:
+#   candidate -> fixture_replay -> shadow_parity -> promoted_script_lane
+#     -> (ea_resign_pending when the entry script feeds a signed EA-* clause)
+#     -> rolled_back on parity/SLO regression.
+LIFECYCLE_STAGES: tuple[str, ...] = (
+    "candidate",
+    "fixture_replay",
+    "shadow_parity",
+    "promoted_script_lane",
+    "ea_resign_pending",
+    "rolled_back",
+)
+_STATUS_TO_STAGE: dict[str, str] = {
+    "detected": "candidate",
+    "drafted": "candidate",
+    "replayed": "fixture_replay",
+    "shadow": "shadow_parity",
+    "graduated": "promoted_script_lane",
+    "ea_resign_pending": "ea_resign_pending",
+    "rejected": "rolled_back",
+    "rolled_back": "rolled_back",
+}
+
+
+def lifecycle_stage(trial: dict[str, Any]) -> str:
+    """Map a trial row onto the canonical lifecycle stage name."""
+    status = str(trial.get("status", ""))
+    if status == "graduated" and trial.get("requires_permit_resign"):
+        return "ea_resign_pending"
+    return _STATUS_TO_STAGE.get(status, "candidate")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS crystallization_trials (
@@ -540,6 +575,92 @@ def _update_process_spec_lane(spec_path: Path, *, lane: str, fallback_lane: str 
     path.write_text(text, encoding="utf-8")
 
 
+def emit_permit_resign_request(
+    repo_root: Path | str,
+    *,
+    clause_id: str,
+    entry_path: str,
+    channel: str = "",
+    processes: list[str] | tuple[str, ...] = (),
+    max_per_day: int = 1,
+    name: str = "",
+) -> dict[str, Any]:
+    """Emit a DRAFT `EA-*` re-sign clause after a crystallized entry script changed.
+
+    This is the canonical `contract propose` draft path invoked by the
+    crystallization engine: the clause is appended to
+    `external_actions.contract.toml` with `status="draft"`,
+    `max_spend_usd=0.0`, and NO signature — activation still requires the
+    Chair's `holon permit sign`. It NEVER auto-signs and NEVER sets a nonzero
+    spend cap. If the clause id already exists the request is returned as a
+    no-op (`"created": False`) so replays are idempotent.
+    """
+    from holon.planes.governance.contracts import (
+        CONTRACT_FILENAME,
+        compute_entry_sha256,
+        dump_contract_toml,
+        find_clause,
+        load_contract,
+    )
+
+    root = Path(repo_root)
+    entry = str(entry_path or "").strip().lstrip("/")
+    if not entry:
+        raise ValueError("entry_path is required for a permit re-sign request")
+    if not (root / entry).is_file():
+        raise FileNotFoundError(f"entrypoint {entry!r} does not exist under {root}")
+    cid = str(clause_id or "").strip()
+    if not cid:
+        raise ValueError("clause_id is required for a permit re-sign request")
+
+    contract_path = root / CONTRACT_FILENAME
+    contract = (
+        load_contract(contract_path)
+        if contract_path.is_file()
+        else {"schema_version": 1, "repo": root.name, "max_spend_usd": 0.0,
+              "contract_status": "draft", "clauses": []}
+    )
+    existing = find_clause(contract, clause_id=cid)
+    if existing is not None:
+        return {
+            "created": False,
+            "repo": str(contract.get("repo") or root.name),
+            "clause_id": cid,
+            "status": str(existing.get("status", "draft")),
+            "signed": bool(str(existing.get("signature", "")).strip()),
+            "entry_sha256": str(existing.get("entry_sha256", "")),
+            "note": "clause already exists — re-sign request is a no-op",
+        }
+
+    clause = {
+        "id": cid,
+        "name": name or f"{root.name}:{cid}",
+        "channel": str(channel or ""),
+        "allowed_processes": [str(p) for p in processes if str(p).strip()],
+        "entry_sha256": compute_entry_sha256(root, entry),
+        "entry_path": entry,
+        "max_per_day": max(1, int(max_per_day)),
+        "max_spend_usd": 0.0,
+        "status": "draft",
+    }
+    contract.setdefault("clauses", []).append(clause)
+    contract["repo"] = str(contract.get("repo") or root.name)
+    tmp = contract_path.with_suffix(contract_path.suffix + ".tmp")
+    tmp.write_text(dump_contract_toml(contract), encoding="utf-8")
+    os.replace(tmp, contract_path)
+    return {
+        "created": True,
+        "repo": str(contract["repo"]),
+        "clause_id": cid,
+        "status": "draft",
+        "signed": False,
+        "max_spend_usd": 0.0,
+        "entry_sha256": clause["entry_sha256"],
+        "contract_path": str(contract_path),
+        "note": "draft only — activation requires `holon permit sign` by the Chair",
+    }
+
+
 def graduate_trial(
     db_path: Path | str,
     trial_id: str,
@@ -549,6 +670,7 @@ def graduate_trial(
     has_external_action_clause: bool = False,
     external_action_clause_id: str = "",
     policy: CrystallizationPolicy | None = None,
+    resign_request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Graduate a shadow-verified trial to `lane = "script"` with `fallback_lane = "agent"`."""
     if actor_altitude not in GRADUATE_ALTITUDES:
@@ -601,6 +723,7 @@ def graduate_trial(
             )
         else:
             out["remediation"] = ""
+        out["resign_request"] = resign_request
         return out
     except Exception:
         try:

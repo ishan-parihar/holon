@@ -32,6 +32,7 @@ from holon.planes.immune.incidents import (
 )
 from holon.planes.immune.lane_quota import LaneConfig, allocate_slots
 from holon.planes.platform.control_config import (
+    evolution_policy_kwargs,
     load_control_config,
     validate_control_config,
 )
@@ -166,18 +167,7 @@ def run_control_plane_cycle(
     )
 
     # 2. Evolution scheduler due triggers.
-    evo_policy = EvolutionPolicy(
-        emp_ops_n=int(evo_cfg["emp_ops_n"]),
-        emp_fail_streak=int(evo_cfg["emp_fail_streak"]),
-        emp_cooldown_m=int(evo_cfg["emp_cooldown_m"]),
-        hod_emp_evolutions_n=int(evo_cfg["hod_emp_evolutions_n"]),
-        hod_ops_n=int(evo_cfg["hod_ops_n"]),
-        hod_cooldown_h=int(evo_cfg["hod_cooldown_h"]),
-        ceo_hod_audits_n=int(evo_cfg["ceo_hod_audits_n"]),
-        ceo_ops_n=int(evo_cfg["ceo_ops_n"]),
-        ceo_cooldown_h=int(evo_cfg["ceo_cooldown_h"]),
-        staleness_days=int(evo_cfg["staleness_days"]),
-    )
+    evo_policy = EvolutionPolicy(**evolution_policy_kwargs(evo_cfg))
     evo_db = default_evolution_db_path(root)
     merged_signals = dict(signals or {})
     if clusters:

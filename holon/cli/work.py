@@ -240,6 +240,48 @@ def cmd_approval_expire_stale(args, k):
     _out(args, out, f"expired {len(exp)} stale delegated approval(s)"
                     + (f": {', '.join(e['approval'] for e in exp)}" if exp else ""))
 
+
+@command("approval triage", "any",
+         "read-only triage of the approval.starvation backlog: classifies every "
+         "needs_input approval wait across holding + venture/service shards into "
+         "archive_stale_candidate / policy_eligible / chair_decision / "
+         "unknown_needs_review. NEVER mutates task state; --write-manifest "
+         "persists the full classification under var/reports/triage/",
+         arg("--scope", default="all",
+             help="holding | venture:<slug> | service:<slug> | all (comma-sep allowed)"),
+         arg("--write-manifest", action="store_true",
+             help="write the full JSON manifest under var/reports/triage/"),
+         arg("--format", dest="fmt", choices=("text", "json"), default="text",
+             help="output format"),
+         mutates=True)
+def cmd_approval_triage(args, k):
+    from holon.integrity import approval_triage as at
+    # One kernel-lint probe serves every shard: `_lint_health` mints the same
+    # rule-named rubric incidents in each shard DB. Failure -> rules unknown,
+    # rubric incidents fall back to unknown_needs_review (never guessed stale).
+    lint_rules: set[str] | None = None
+    try:
+        from holon.integrity import lint as lint_mod
+        lint_rules = {
+            str(f.get("rule")) for f in lint_mod.run(k)
+            if f.get("severity") == "error" and f.get("rule")
+        }
+    except Exception:
+        lint_rules = None
+    scopes = [s.strip() for s in str(args.scope or "all").split(",") if s.strip()]
+    result = at.triage_all(k.home.root, scopes=scopes, lint_error_rules=lint_rules)
+    manifest = None
+    if args.write_manifest:
+        manifest = str(at.write_manifest(k.home.root, result))
+        result["manifest_path"] = manifest
+    if args.fmt == "json":
+        text = json.dumps(result, indent=2, sort_keys=True, default=str)
+    else:
+        text = at.render_text(result) + (f"\nmanifest: {manifest}" if manifest else "")
+    _out(args, result, text)
+    return 0
+
+
 @command("claim", "employee", "claim the next ready stage you may do (exit 3 if none)",
          AS, arg("--stage", choices=list(vocab.STAGES), help="only this stage (default: any of your roles' stages)"),
          arg("--driver", help="the harness driver to run the stage with; `holon drivers` lists them"),

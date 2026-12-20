@@ -1,5 +1,14 @@
 """`cap graduate`'s scan, kernel-side (2026-12-08, proactive efficiency wave).
 
+NOTE (Sprint 5, Task 5.1): despite the name this is NOT the agentic->script
+crystallization engine. It graduates department-tailored *capabilities*
+(skills, unit manifests, scripts, automations) into the universal kernel via
+the merge-audit queue. The canonical Evidence-Gated Crystallization Engine —
+fixture replay, shadow parity, lane flip, EA re-sign, rollback — lives in
+`holon.planes.evolution.crystallize` and there is zero duplicated trial logic
+here to unify. This module is kept as-is until the Sprint-8 surface cleanup;
+new crystallization work must go through `planes.evolution.crystallize`.
+
 The scan used to live only in `holon/cli/integrity.py`, which meant the ONLY way a capability
 candidate ever reached `merge-audit list` was a human typing `holon cap graduate`. The
 `[cadence] graduate_sweep_every_h` sweep calls `sweep()` on the heartbeat so clean candidates
