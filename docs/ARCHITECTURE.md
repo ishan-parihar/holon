@@ -1,5 +1,5 @@
 ---
-verified: "7b3447c"
+verified: "f70be8d"
 covers: "holon/**,tools/**,bin/**,goal-pipeline/**"
 ---
 
@@ -18,8 +18,8 @@ at a time writes any database; nothing else opens it for writing.
 ```mermaid
 graph TB
   subgraph instance["$HOLON_HOME — the instance (state lives here)"]
-    WDB[("work.db<br/>29 tables")]
-    MDB[("memory.db")]
+    WDB[("work DB<br/>holding.db · 47 tables")]
+    MDB[("memory DB")]
     KB[("kb/")]
     HOMES["adapters/*/home<br/>harness sandboxes"]
   end
@@ -40,17 +40,25 @@ graph TB
   EXEC --> WDB
   CAP --> MDB
   CAP --> KB
-  EXEC -->|"spawns, as the agent user"| ISO["isolation.py<br/>runner · broker<br/>(never writes work.db)"]
+  EXEC -->|"spawns, as the agent user"| ISO["isolation.py<br/>runner · broker<br/>(never writes the work DB)"]
   ISO -.->|"relays claim/submit"| EXEC
 ```
 
 ## The one rule that shapes everything
 
-**One writer per database.** `holon.execution.work.Work` is the *only* writer of `work.db`; `holon
-.capabilities.memory.Memory` is the only writer of `memory.db`; `holon.capabilities.kb` the only
-writer of `kb/`. Every other capability opens them read-only. Law 3 in `AGENTS.md`, enforced by
-`holon lint`. It is why the system can be audited at all: there is exactly one place a status
-change, a lesson or a knowledge entry can come from, and it logs a hash-chained event when it does.
+**One writer per database.** `holon.execution.work.Work` is the *only* writer of the work
+database; `holon.capabilities.memory.Memory` is the only writer of the memory database;
+`holon.capabilities.kb` the only writer of `kb/`. Every other capability opens them read-only.
+Law 3 in `AGENTS.md`, enforced by `holon lint`. It is why the system can be audited at all:
+there is exactly one place a status change, a lesson or a knowledge entry can come from, and it
+logs a hash-chained event when it does.
+
+**Where those files live is `holon/core/paths.py`'s call, not a literal.** In a `legacy_single`
+home the work DB is `execution/runtime/work.db` and memory is `capabilities/memory/memory.db`;
+in a `multi_repo` home (`holon.toml` + `holding/`/`ventures/`/`services/`/`plugins/`) the work
+DB is the holding shard `var/db/holding.db` and memory prefers `var/db/memory/memory.db`, with
+careful fallbacks while a legacy file is still the only populated store. Callers resolve
+`Home.work_db` / `Home.memory_db`; nothing else hardcodes the path.
 
 Corollary: a new capability that needs its own store opens its own file. It never reaches into
 another capability's.
@@ -114,7 +122,7 @@ should be injected is a design call, and the pack reports rather than decides it
 | `holon/execution/isolation.py` | the trust boundary: the runner, the broker, the setup plan | name a harness |
 | `holon/execution/drivers.py` | how one agent turn is run and its result read | know which department |
 | `holon/execution/ventures.py` | reading a venture's artifacts into the kernel | decide approval |
-| `holon/capabilities/memory.py` | institutional memory (scopes, kinds, promotion) | write `work.db` |
+| `holon/capabilities/memory.py` | institutional memory (scopes, kinds, promotion) | write the work DB |
 | `holon/capabilities/kb.py` | knowledge bases and their blueprints | — |
 | `holon/capabilities/context.py` | the stage's context bundle | — |
 | `holon/capabilities/skills.py` | the skills library (three layers) | — |
@@ -126,7 +134,7 @@ should be injected is a design call, and the pack reports rather than decides it
 | `holon/ux/` | the operator projections every surface reads (pulse, inbox, scorecard, evolution, trace) and the audited command router | write the graph directly — verbs go through `Work`/`Service` |
 | `holon/mcp.py` | the organization as MCP tools (stdio) | — |
 | `holon/cli/` | the command registry and its actor classes (a package since the W1-3 split: `_core` holds the registry, `_dispatch` the parser) | — |
-| `holon/vendor/genome.py` | the **vendored** project-genome CLI (8,645 lines) that `holon/capabilities/kb.py` drives; pinned, and `scripts/genome` is a symlink to it | be edited in-tree — it is a separate distribution with its own pin |
+| `holon/vendor/genome.py` | the **vendored** project-genome CLI (~14.7k lines, `2026.12.20-6`) that `holon/capabilities/kb.py` drives; built from the canonical `project-genome` repo (`dist/genome.py`, sha-pinned in `kb.py`), and `scripts/genome` is a symlink to it | be edited in-tree — it is a separate distribution with its own pin |
 
 ## The work graph
 
@@ -172,7 +180,7 @@ sequenceDiagram
   participant Body as a harness body
   participant I as CLI (holon claim/submit) or MCP (holon_*)
   participant W as Work / Service
-  participant DB as work.db
+  participant DB as the work DB
 
   Body->>I: run token or employee key
   I->>W: Claimant(token_hash)
@@ -198,7 +206,7 @@ only through a broker on an abstract socket.
 graph LR
   subgraph trusted["the kernel's user (the Chair's)"]
     K["holon"]
-    KDB[("work.db<br/>memory.db")]
+    KDB[("work DB<br/>memory DB")]
     CHAIR[("Chair key<br/>0600")]
     K --> KDB
     K --> CHAIR
