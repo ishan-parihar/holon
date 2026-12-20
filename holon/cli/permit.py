@@ -301,3 +301,159 @@ def cmd_permit_queue(args, k):
                          f"{r['process_id']} {r['reason_code']}: {r['summary']}")
         text = "\n".join(lines)
     _out(args, payload, text)
+
+
+# ── contract propose / status (Sprint 4, Task 4.4 — the Chair funnel) ────────
+def _resolve_contract_repo(home: Path, scope: str) -> tuple[str, Path]:
+    """`--scope` accepts `holding`, a venture/service slug, or `venture:<slug>`."""
+    s = str(scope or "").strip()
+    paths = TopologyPaths(home)
+    if s in ("", "holding"):
+        if paths.holding.is_dir():
+            return "holding", paths.holding
+        raise ValueError("no holding repo under this home")
+    slug = s.split(":", 1)[-1] if ":" in s else s
+    slug = validate_slug(slug)
+    for candidate in (paths.venture(slug), paths.service(slug)):
+        if candidate.is_dir():
+            return slug, candidate
+    raise ValueError(f"venture or service repo not found for scope {scope!r} under {home}")
+
+
+@command("contract propose", "hod",
+         "propose a DRAFT external-action clause (never self-signs; "
+         "max_spend_usd is always 0.0 — spend needs a Chair override at sign time)",
+         arg("--scope", required=True, help="repo scope: holding | <venture-or-service-slug>"),
+         arg("--id", dest="clause_id", required=True, help="clause id, e.g. EA-001"),
+         arg("--channel", required=True, help="external channel name"),
+         arg("--entrypoint", required=True, help="entry file path relative to repo root"),
+         arg("--processes", default="", help="comma-separated PR-* ids this clause covers"),
+         arg("--max-per-day", dest="max_per_day", type=int, default=1,
+             help="daily cap (default 1)"),
+         arg("--name", default="", help="optional human name for the clause"),
+         mutates=True)
+def cmd_contract_propose(args, k):
+    home = Path(k.home.root)
+    slug, repo_root = _resolve_contract_repo(home, args.scope)
+    entry = str(args.entrypoint).strip().lstrip("/")
+    if not (repo_root / entry).is_file():
+        raise ValueError(f"entrypoint {entry!r} does not exist under {repo_root}")
+    contract_path = repo_root / CONTRACT_FILENAME
+    contract = load_contract(contract_path) if contract_path.is_file() else {
+        "schema_version": 1, "repo": slug, "max_spend_usd": 0.0,
+        "contract_status": "draft", "clauses": [],
+    }
+    if find_clause(contract, clause_id=args.clause_id) is not None:
+        raise ValueError(f"clause {args.clause_id!r} already exists in {contract_path}")
+    procs = [p.strip() for p in str(args.processes).split(",") if p.strip()]
+    clause = {
+        "id": args.clause_id,
+        "name": args.name or f"{slug}:{args.clause_id}",
+        "channel": args.channel,
+        "allowed_processes": procs,
+        "entry_sha256": compute_entry_sha256(repo_root, entry),
+        "entry_path": entry,
+        "max_per_day": int(args.max_per_day),
+        "max_spend_usd": 0.0,
+        "status": "draft",
+    }
+    contract.setdefault("clauses", []).append(clause)
+    contract["repo"] = slug
+    _write_atomic(contract_path, dump_contract_toml(contract))
+    payload = {"repo": slug, "clause": clause, "contract_path": str(contract_path),
+               "signed": False, "note": "draft only — activation requires `permit sign` by the Chair"}
+    _out(args, payload, f"proposed {slug}:{args.clause_id} as DRAFT "
+                        f"(entry_sha256={clause['entry_sha256'][:12]}…, spend=$0.00, unsigned)\n"
+                        f"  next: Chair reviews, then `holon permit sign --venture {slug} "
+                        f"--clause {args.clause_id} --entry {entry}`")
+
+
+@command("contract status", "any",
+         "external-action contract dashboard: every clause's status, live "
+         "entry_sha256 drift check, daily usage vs cap, and spend cap",
+         arg("--scope", default=None, help="limit to one repo scope (holding | slug)"),
+         arg("--format", dest="fmt", choices=("text", "json"), default="text",
+             help="output format"),
+         mutates=False, readonly=True)
+def cmd_contract_status(args, k):
+    import sqlite3 as _sq
+    from datetime import datetime as _dt, timezone as _tz
+    home = Path(k.home.root)
+    paths = TopologyPaths(home)
+    repos: dict[str, Path] = {}
+    if args.scope:
+        slug, p = _resolve_contract_repo(home, args.scope)
+        repos[slug] = p
+    else:
+        repos["holding"] = paths.holding
+        for ns, p in sorted(paths.all_repos().items()):
+            if ns == "holding":
+                continue
+            repos[ns.split(":", 1)[-1]] = p
+    rate_db = paths.holding_db
+    day = _dt.now(_tz.utc).strftime("%Y-%m-%d")
+    usage: dict[tuple[str, str], int] = {}
+    if rate_db.is_file():
+        try:
+            conn = _sq.connect(f"file:{rate_db.resolve()}?mode=ro", uri=True)
+            for repo, cid, cnt in conn.execute(
+                    "SELECT repo, clause_id, count FROM external_action_usage WHERE day_utc=?",
+                    (day,)):
+                usage[(repo, cid)] = int(cnt)
+            conn.close()
+        except _sq.Error:
+            pass
+    rows = []
+    for slug, repo_root in sorted(repos.items()):
+        cp = repo_root / CONTRACT_FILENAME
+        if not cp.is_file():
+            continue
+        try:
+            contract = load_contract(cp)
+        except Exception as exc:
+            rows.append({"repo": slug, "error": str(exc)})
+            continue
+        for c in contract.get("clauses") or []:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id", ""))
+            status = str(c.get("status", "draft"))
+            pinned = str(c.get("entry_sha256", "")).strip().lower()
+            entry = str(c.get("entry_path") or c.get("entrypoint") or "").strip()
+            live = None
+            drift = None
+            if entry and (repo_root / entry).is_file():
+                try:
+                    live = compute_entry_sha256(repo_root, entry)
+                    drift = bool(pinned) and live != pinned
+                except Exception:
+                    drift = None
+            cap = int(c.get("max_per_day") or 0)
+            used = usage.get((slug, cid), 0)
+            rows.append({
+                "repo": slug, "clause_id": cid, "status": status,
+                "channel": c.get("channel", ""),
+                "signed": bool(str(c.get("signature", "")).strip()),
+                "entry_sha256_pinned": pinned[:12] or None,
+                "entry_sha256_live": (live or "")[:12] or None,
+                "hash_drift": drift,
+                "max_per_day": cap, "used_today": used,
+                "max_spend_usd": float(c.get("max_spend_usd", 0.0)),
+            })
+    payload = {"home": str(home), "day_utc": day, "clauses": rows}
+    if args.fmt == "json":
+        text = json.dumps(payload, indent=2)
+    else:
+        lines = [f"external-action contracts — {day} ({len(rows)} clause(s))"]
+        for r in rows:
+            if "error" in r:
+                lines.append(f"  {r['repo']}: ERROR {r['error']}")
+                continue
+            drift_tag = " DRIFT!" if r["hash_drift"] else ""
+            lines.append(
+                f"  {r['repo']}:{r['clause_id']:<10} {r['status']:<8} "
+                f"{'signed' if r['signed'] else 'UNSIGNED'} ch={r['channel']} "
+                f"use={r['used_today']}/{r['max_per_day']} "
+                f"spend≤${r['max_spend_usd']:.2f}{drift_tag}")
+        text = "\n".join(lines) or "no clauses"
+    _out(args, payload, text)

@@ -82,7 +82,11 @@ FAMILY_ORDER = [
     # debugger, reads over the same signals the checks above watch.
     ("intactness", "lint", "doctor", "watchdog", "supervisor", "gc", "backup", "restore", "keys",
      "guards", "incident", "observe", "trace", "evolve", "janitor"),
-    ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter", "permit", "harness"),
+    # `policy` is the guardrail wall's git-facing half (`check-staged`, `install-hook`):
+    # the same altitude-scoped path denies `check_write_access` enforces post-run,
+    # applied to a staged diff — trust-boundary business, so it sits with permit/harness.
+    ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter", "permit",
+     "harness", "policy"),
     ("the harness contract", "contract", "classify", "route"),
     # `queues` sits with `status`/`metrics` because it is the same question at a different
     # resolution: status says whether the instance is alive, queues says how deep the five

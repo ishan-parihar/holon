@@ -310,6 +310,8 @@ from .integrity import (
     cmd_merge_audit_list,
     cmd_merge_audit_reject,
     cmd_metrics,
+    cmd_policy_check_staged,
+    cmd_policy_install_hook,
     cmd_queues,
     cmd_restore,
     cmd_route,
@@ -360,6 +362,8 @@ from .graph import (
 )
 
 from .permit import (
+    cmd_contract_propose,
+    cmd_contract_status,
     cmd_permit_audit,
     cmd_permit_queue,
     cmd_permit_revoke,
@@ -382,6 +386,7 @@ from .board import (
     cmd_board_decide,
     cmd_board_list,
     cmd_board_pack,
+    cmd_board_promote_objective,
     cmd_board_prompt,
     cmd_board_show,
 )

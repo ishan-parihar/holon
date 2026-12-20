@@ -28,7 +28,7 @@ an `objective` to `approved` or `retired` is human-only (`--human <name>`).
 [kinds.objective]
 path = "objectives"
 id = "OB-{n:03}"
-fields = { level = "enum:north_star|strategic|unit", specific = "text", measurable = "text", achievable_basis = "text", relevant_to = "text", time_bound = "text", horizon = "enum:daily|weekly|monthly|quarterly|annual", first_principles = "text", inverse_failure = "text", decomposition_mode = "enum:first_principles|inverse_risk|leverage_chain|direct", mental_model = "enum:first_principles|inverse|constraint", weight = "text", required = "bool", priority = "enum:P0|P1|P2|P3" }
+fields = { level = "enum:north_star|strategic|unit", specific = "text", measurable = "text", achievable_basis = "text", relevant_to = "text", time_bound = "text", horizon = "enum:daily|weekly|monthly|quarterly|annual", first_principles = "text", inverse_failure = "text", decomposition_mode = "enum:first_principles|inverse_risk|leverage_chain|direct", mental_model = "enum:first_principles|inverse|constraint", weight = "text", required = "bool", priority = "enum:P0|P1|P2|P3", owner_repo = "text", owner_role = "text", metric = "text", baseline = "text", target = "text", unit = "text", deadline = "text", evidence_source = "text", assumptions = "text", child_ids = "text", failure_modes = "text", anti_goals = "text", kill_criteria = "text", bound_processes = "text", bound_guards = "text", bound_adrs = "text", board_approval_ref = "text" }
 states = ["draft", "proposed", "approved", "active", "blocked", "achieved", "retired"]
 transitions = { draft = ["proposed", "retired"], proposed = ["approved", "draft", "retired"], approved = ["active", "blocked", "retired"], active = ["achieved", "blocked", "retired"], blocked = ["active", "retired"], achieved = ["retired"], retired = [] }
 human_only = ["approved", "retired"]
@@ -69,8 +69,8 @@ message = "{id} must specify time_bound or horizon when approved or active"
 
 [kinds.process]
 path = "processes"
-id = "P-{n:03}"
-fields = { lane = "enum:script|agent|hybrid", entry = "text", owner_role = "text", external_action_clause = "text", shared_util = "bool" }
+id = "PR-{n:03}"
+fields = { lane = "enum:script|agent|hybrid", entry = "text", owner_role = "text", external_action_clause = "text", shared_util = "bool", objective_ids = "text", mode = "enum:deterministic|agentic|hybrid", entrypoint = "text", step_kinds = "text", schedule_or_trigger = "text", telemetry_schema = "text", report_path = "text", contract_clause_id = "text", external_action = "bool", adr_ids = "text", guard_ids = "text" }
 states = ["proposed", "active", "shadow", "crystallizing", "deprecated", "retired"]
 transitions = { proposed = ["active", "shadow", "retired"], active = ["shadow", "crystallizing", "deprecated", "retired"], shadow = ["active", "deprecated", "retired"], crystallizing = ["active", "deprecated", "retired"], deprecated = ["retired"], retired = [] }
 
@@ -87,7 +87,7 @@ blocks = { to = "objective|process|initiative", external = true, external_ns = [
 [kinds.adr]
 path = "adrs"
 id = "AD-{n:03}"
-fields = { decision = "text", rationale = "text", binding = "text", waiver = "text", waiver_expires = "date" }
+fields = { decision = "text", rationale = "text", binding = "text", waiver = "text", waiver_expires = "date", date = "date", test = "text" }
 states = ["proposed", "active", "superseded", "deprecated"]
 transitions = { proposed = ["active", "deprecated"], active = ["superseded", "deprecated"], superseded = [], deprecated = [] }
 

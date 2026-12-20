@@ -122,7 +122,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Integrity, Doctor & Merge Audit", (
         "doctor", "lint", "admit", "audit", "merge-audit", "queues", "events",
         "metrics", "incident", "guards", "scope", "route", "drivers",
-        "trace", "observe", "ux")),
+        "policy", "trace", "observe", "ux")),
     ("Setup & Reference", (
         "init", "config", "contract", "migrate", "mcp", "ad", "kb", "help",
         "guide", "backup", "restore", "gc", "keys", "web")),

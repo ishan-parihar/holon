@@ -33,12 +33,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon org` | any | the org chart |
-| `holon hr activate` `--reason` <employee> | chair | activate an employee |
+| `holon hr activate` `--reason` <employee> | hod | activate an employee in your own department |
 | `holon hr authority` `--reason` `--class` `--force` <employee> <grade> | chair | set an employee's approval ceiling: the grade of plan they may sign off. The authority table is the approval system's only policy store — a head with no row reads as no authority, so every approval escalates past them to the CEO and the Chair. THE TABLE IS PER-CLASS and this command was wildcard-only: `Org.authority_of` reads a `task_class` row FIRST and falls back to `*`, so a per-class grant is the only way to say 'you may sign THIS KIND of plan' — and the help text described a policy store the command could not write per key. Measured live 2026-11-26: 19 grants, `*` plus `repair`/`improvement`/`automation` rows, and no `incident`, so ops' own infrastructure repair kept naming the Chair while its head held `* G2`. |
 | `holon hr fire` `--reason` `--successor` <employee> | hod | retire an employee; memory passes to the successor |
 | `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` `--if-not-exists` | hod | hire an employee into a slot (or roles) of a department |
 | `holon hr key` `--revoke` <employee> | chair | issue an employee key for pull-mode sessions (replaces any previous key) |
-| `holon hr pause` `--reason` <employee> | chair | pause an employee |
+| `holon hr pause` `--reason` <employee> | hod | pause an employee in your own department (heads pause their people; the Chair pauses anyone, including heads) |
 | `holon hr reassign` `--slot` `--roles` `--reason` <employee> | hod | change an employee's roles: the slots it now fills, or explicit roles |
 | `holon hr reroute` | chair | re-derive the approver for every ready approval from the current authority table: after granting a grade, the plans already queued still name the old approver |
 | `holon hr review` <employee> | any | an employee's record, computed from evidence |
@@ -328,6 +328,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon board decide` `--format` <pack_id> <item_id> <decision> <note> | chair | record a Chair/Board decision on a pack decision item (approve, defer, reject, or amend) |
 | `holon board list` `--format` | any | list generated Boardroom Packs (newest first, read-only) |
 | `holon board pack` `--pack-id` `--budget` `--format` | any | compile an immutable Boardroom Pack snapshot under holding/board/packs/<BP-YYYY-WNN>/ |
+| `holon board promote-objective` `--to` `--format` <objective_ref> | chair | promote a draft OB-* objective to approved or active after the SMART/first-principles/inversion gate passes; writes board_approval_ref + a History ledger entry and emits a hash-chained event (Chair ONLY — employee/hod/ceo principals get exit 4) |
 | `holon board prompt` `--minutes-tail` <pack_id> | any | render the cold-start Boardroom session prompt for one pack (read-only) |
 | `holon board show` `--format` <pack_id> | any | show one immutable Boardroom Pack (read-only) |
 | `holon brief` `--auto-detect-cwd` `--altitude` `--scope` `--budget` `--task-hint` `--format` | any | compile a budgeted cold-start context brief for board, ceo, hod, or emp (read-only) |
@@ -379,7 +380,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon evolve due` `--altitude` `--format` | any | list due N-ops, staleness, and interrupt evolution reviews (read-only) |
 | `holon evolve incidents` `--status` `--repo` `--format` | any | list fingerprinted immune_incidents and cross-venture clusters (read-only) |
 | `holon evolve kernel-gate` `--format` <action> | any | show CEO Constitutional Kernel Mutation Gate history (read-only) |
-| `holon evolve kernel-mutate` `--id` `--repo` `--patch-file` `--apply-cmd` `--test-cmd` `--promote` `--format` | chair | run CEO Constitutional Kernel Gate in isolated git worktree |
+| `holon evolve kernel-mutate` `--id` `--repo` `--patch-file` `--apply-cmd` `--test-cmd` `--allow-self-amend` `--adr-ref` `--promote` `--format` | chair | run CEO Constitutional Kernel Gate in isolated git worktree |
 | `holon evolve status` `--format` | any | show Phase 5 immune, evolution ledger, crystallization & kernel-gate summary (read-only) |
 | `holon janitor apply` `--repo` `--max-blob-mb` `--batch-id` `--apply` `--format` | chair | quarantine movable janitor findings reversibly (dry-run unless --apply is passed) |
 | `holon janitor categorize` `--repo` `--dir` `--max-flat-files` `--batch-id` `--apply` `--format` | employee | group oversized flat markdown dir into YYYY-MM/ or topic buckets (dry-run unless --apply) |
@@ -408,6 +409,8 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon permit verify` `--venture` `--process` `--channel` `--clause` `--entry` `--spend` `--guards-json` `--key-file` `--consume` `--enqueue` | any | verify an external action against its signed repo contract (fail-closed dry-run by default) |
 | `holon harness install-shims` `--target` `--all` `--altitude` `--scope` `--dry-run` `--format` | chair | idempotently install marker-wrapped AGENTS.md and delegating adapter instruction shims |
 | `holon harness status` `--format` | any | probe configured adapters dynamically from adapters/*/driver.toml (read-only) |
+| `holon policy check-staged` `--repo` `--altitude` | any | guardrail wall for git: check the staged diff against the altitude's denied-write globs (HOLON_ACTOR_ALTITUDE or --altitude; unset/chair = allow). Exit 4 with the violated rule on a breach — the pre-commit hook calls this |
+| `holon policy install-hook` <repo> | any | install the holon guardrail pre-commit hook into a repo (opt-in; writes <repo>/.git/hooks/pre-commit) |
 
 ## the harness contract
 
@@ -415,7 +418,9 @@ is not in this file fails `holon lint` — so this file can never drift from the
 
 | Command | Actor | What it does |
 |---|---|---|
+| `holon contract propose` `--scope` `--id` `--channel` `--entrypoint` `--processes` `--max-per-day` `--name` | hod | propose a DRAFT external-action clause (never self-signs; max_spend_usd is always 0.0 — spend needs a Chair override at sign time) |
 | `holon contract schemas` `--write` `--stage` | any | the result contract as JSON Schemas (--write DIR to publish) |
+| `holon contract status` `--scope` `--format` | any | external-action contract dashboard: every clause's status, live entry_sha256 drift check, daily usage vs cap, and spend cap |
 | `holon classify` `--intent` `--command` <title> | employee | ask the decision model which lane a job needs (script, fast, full) |
 | `holon route` <path> | any | which department's reach owns a path ([scope] roots; the deepest root wins) |
 

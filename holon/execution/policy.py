@@ -16,7 +16,11 @@ machine policy).
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import json
+import os
+import shutil
 from pathlib import Path
 
 POLICY_VERSION = 1
@@ -55,7 +59,7 @@ def observe_commands() -> list[str]:
 
 
 def compile_policy(node: dict, work: dict | None, scope: dict | None, plan: dict | None,
-                    budget: dict | None) -> dict:
+                    budget: dict | None, altitude: str | None = None) -> dict:
     """Build the policy document for one run.
 
     `node` is the claimed stage (grade, stage, lane); `work` its work (workdir);
@@ -86,6 +90,8 @@ def compile_policy(node: dict, work: dict | None, scope: dict | None, plan: dict
         "writes": writes,
         "commands": sorted(set(commands)),
         "deny": [],
+        "altitude": altitude,
+        "denied_write_globs": denied_write_globs(altitude) if altitude else [],
         "budget": {"tokens": (budget or {}).get("tokens"), "cost": (budget or {}).get("cost")},
     }
 
@@ -177,3 +183,343 @@ def per_run_budget(config: dict, dept_slug: str | None, employee_id: str | None)
         "tokens": cap["tokens_per_run"] or None,
         "cost": None if cap["cost_per_run"] in (0, 0.0, None) else float(cap["cost_per_run"]),
     }
+
+
+# ── the hard guardrail wall (Sprint 4, Task 4.2) ─────────────────────────────
+#
+# ONE source of truth for "which paths may this altitude write". `check_write_access`
+# is called three ways: at plan-routing time (`_route_plan_approval` refuses
+# `policy_auto` for a plan whose declared writes hit a denied glob), at policy
+# compile time (the run's policy.json carries the same globs so a harness that
+# enforces them agrees with the kernel), and at `holon policy check-staged`
+# (the git pre-commit hook). There is deliberately no second glob list anywhere.
+#
+# Altitude names arrive in two spellings: `plane_bridge.actor_altitude_for` says
+# board/ceo/hod/emp, while the router and the CLI say chair/ceo/hod/employee.
+# `_ALTITUDE_CANON` folds them; an unknown altitude fails CLOSED (treated as
+# employee) because a typo must never widen reach.
+
+_ALTITUDE_CANON = {
+    "employee": "employee", "emp": "employee",
+    "hod": "hod", "head": "hod",
+    "ceo": "ceo",
+    "chair": "chair", "board": "chair",
+}
+
+# Denied for EVERY non-chair altitude. Signing material and the compiled policy
+# itself are never a run's to touch; the chair/interactive human is never locked
+# out (an operator must always be able to repair the instance).
+_DENIED_ALL_NON_CHAIR = (
+    "**/signing_key*",
+    "**/.signing_key*",
+    "**/policy.json",
+)
+
+# Employee: the governance surface plus every repo's own rule-books. Adding a NEW
+# process-local test is allowed — the globs name `test_guard*` and existing-test
+# deletion is a `delete`/`weakening` change_kind the wall refuses separately.
+_DENIED_EMPLOYEE = _DENIED_ALL_NON_CHAIR + (
+    "holon/**",
+    "bylaws/**",
+    "**/objectives/**",
+    "**/adrs/**",
+    "**/guards/**",
+    "**/checks.toml",
+    "**/external_actions.contract.toml",
+    "holon.toml",
+    "**/REGRESSION.md",
+    "**/docs/decisions/**",
+    "**/genome.toml",
+    "**/.git/hooks/**",
+    "**/tests/test_guard*",
+)
+
+# HOD: may strengthen the department's own rule-books (adrs/guards/checks.toml/
+# processes/) but may never touch the Board's objectives, the Chair's contract
+# signatures, kernel code, instance config, or a sibling venture's root. Denying
+# `delete`/`weakening` of an existing guard or ADR is enforced in
+# `check_write_access` by change_kind, not by glob — the same path is allowed
+# for `modify`/`create`.
+_DENIED_HOD = _DENIED_ALL_NON_CHAIR + (
+    "holon/**",
+    "**/objectives/**",
+    "**/external_actions.contract.toml",
+    "holon.toml",
+    "**/docs/decisions/**",
+    "**/genome.toml",
+    "**/.git/hooks/**",
+)
+
+# CEO: the Board's objectives and the Chair's HMAC contract surface stay denied
+# even at the top of the org; kernel edits flow through the constitutional-gate
+# worktree pipeline (Task 4.3), not a direct write. Sibling venture roots are
+# denied by scope, not glob — the caller passes the dept's own root as
+# `repo_root` and `check_write_access` refuses `..` escapes.
+_DENIED_CEO = (
+    "**/objectives/**",
+    "**/external_actions.contract.toml",
+    "**/signing_key*",
+    "**/.signing_key*",
+    "**/policy.json",
+    "**/genome.toml",
+)
+
+_DENIED_GLOBS = {
+    "employee": _DENIED_EMPLOYEE,
+    "hod": _DENIED_HOD,
+    "ceo": _DENIED_CEO,
+    "chair": (),
+}
+
+# change_kinds that weaken a rule-book rather than strengthen it. For hod these
+# are refused on `**/adrs/**`, `**/guards/**`, `**/checks.toml` — the dept head
+# may add and tighten, but removing an active guard needs a waiver + CEO/Board
+# record (the waiver path is `allow_self_amend` on the constitutional gate for
+# kernel files; for dept files the record is the plan's own approval trail).
+_WEAKENING_KINDS = {"delete", "remove", "weakening", "weaken"}
+_HOD_STRENGTHENABLE = ("**/adrs/**", "**/guards/**", "**/checks.toml", "**/processes/**")
+
+
+def canon_altitude(altitude: str | None) -> str:
+    """Fold the two altitude spellings to one; unknown/None fails closed to employee."""
+    return _ALTITUDE_CANON.get(str(altitude or "").strip().lower(), "employee")
+
+
+def denied_write_globs(altitude: str | None) -> list[str]:
+    """The immutable deny list for one altitude, as compiled into policy.json."""
+    return list(_DENIED_GLOBS.get(canon_altitude(altitude), _DENIED_EMPLOYEE))
+
+
+def _norm_rel(rel_path: str) -> str:
+    p = str(rel_path).replace("\\", "/").lstrip("/")
+    parts = [seg for seg in p.split("/") if seg not in ("", ".")]
+    return "/".join(seg for seg in parts if seg != "..") if ".." not in parts else p
+
+
+def _matches(rel: str, globs) -> str | None:
+    for g in globs:
+        if fnmatch.fnmatch(rel, g) or fnmatch.fnmatch("/" + rel, g):
+            return g
+    return None
+
+
+def check_write_access(altitude: str | None, rel_path: str,
+                       repo_root: str | Path | None = None,
+                       change_kind: str = "modify") -> tuple[bool, str, str]:
+    """May `altitude` write `rel_path` (repo-relative) with `change_kind`?
+
+    Returns `(allowed, rule, reason)`. `rule` is the glob that decided (or
+    `"allow"`); `reason` is the human sentence the CLI prints and the incident
+    records. The chair — and an unset interactive human — is never denied:
+    locking out the operator is a worse failure than any breach this wall stops.
+    """
+    alt = canon_altitude(altitude)
+    if alt == "chair":
+        return True, "allow", "chair altitude is never denied"
+    rel = _norm_rel(rel_path)
+    if not rel:
+        return False, "deny:empty", "an empty path is not a writable target"
+    # A `..` escape or an absolute path outside repo_root is out of scope for every
+    # non-chair altitude: relative writes stay inside the department's own root.
+    raw = str(rel_path).replace("\\", "/")
+    if ".." in Path(raw).parts or (repo_root is not None and rel_path_is_absolute_outside(raw, repo_root)):
+        return False, "deny:escape", f"{rel_path!r} escapes the department root"
+    globs = _DENIED_GLOBS[alt]
+    hit = _matches(rel, globs)
+    if hit is not None:
+        return False, f"deny:{hit}", (f"{alt} may not {change_kind} {rel!r} "
+                                      f"(denied by guardrail glob {hit!r})")
+    if alt == "hod" and change_kind in _WEAKENING_KINDS:
+        hit = _matches(rel, _HOD_STRENGTHENABLE)
+        if hit is not None:
+            return False, f"deny:weaken:{hit}", (
+                f"hod may strengthen but not delete/weaken {rel!r} "
+                f"(matched {hit!r}); removal needs a waiver + CEO/Board record")
+    return True, "allow", ""
+
+
+def rel_path_is_absolute_outside(path: str, repo_root: str | Path) -> bool:
+    """True when `path` is absolute and resolves outside `repo_root`."""
+    if not os.path.isabs(path):
+        return False
+    try:
+        root = Path(repo_root).resolve()
+        return not Path(path).resolve().is_relative_to(root)
+    except (OSError, ValueError):
+        return True
+
+
+# ── snapshot enforcement: REJECT + QUARANTINE + AUTO-REVERT ──────────────────
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _diff_snapshots(before: dict, after: dict) -> dict[str, str]:
+    """path -> 'created'|'modified'|'deleted' between two {path:(mtime,size)} maps."""
+    out = {}
+    for p, meta in after.items():
+        if p not in before:
+            out[p] = "created"
+        elif before[p] != meta:
+            out[p] = "modified"
+    for p in before:
+        if p not in after:
+            out[p] = "deleted"
+    return out
+
+
+def _rel_to_roots(path: str, roots: list[Path]) -> str | None:
+    """The repo-relative spelling of `path` under the first root containing it."""
+    try:
+        p = Path(path)
+    except (TypeError, ValueError):
+        return None
+    for root in roots:
+        try:
+            return str(p.relative_to(root))
+        except ValueError:
+            continue
+    return None
+
+
+def enforce_guardrail_snapshot(run_id: str, altitude: str | None,
+                               pre_snapshot: dict, post_snapshot: dict,
+                               workdir: str | Path,
+                               quarantine_dir: str | Path,
+                               *, roots: list | None = None,
+                               preimage_dir: str | Path | None = None) -> dict | None:
+    """The post-run wall. Returns None when clean; a breach report dict otherwise.
+
+    For every path the run created/modified/deleted under the scanned roots,
+    `check_write_access` decides. A denied path is: byte-restored from the
+    pre-run preimage (or moved into quarantine when the run created it),
+    recorded in a `.patch` manifest + sha256 sidecar under
+    `quarantine_dir/<run_id>/`, and reported so the caller can fail the run
+    `guardrail_violation` and refuse submit acceptance.
+
+    `preimage_dir` is where the caller stashed copies of every existing
+    denied-glob file before the run (see `guardrail_preimage`); without it a
+    modified denied file cannot be restored and the breach is still reported —
+    fail-closed either way.
+    """
+    alt = canon_altitude(altitude)
+    if alt == "chair":
+        return None
+    wd = Path(workdir)
+    scan_roots = [Path(r) for r in (roots or [wd]) if r]
+    changes = _diff_snapshots(pre_snapshot or {}, post_snapshot or {})
+    violations = []
+    qdir = Path(quarantine_dir) / str(run_id)
+    pre_dir = Path(preimage_dir) if preimage_dir else None
+    restored, moved = [], []
+    for path, kind in sorted(changes.items()):
+        rel = _rel_to_roots(path, scan_roots)
+        if rel is None:
+            continue
+        ok, rule, reason = check_write_access(alt, rel, repo_root=wd, change_kind=kind)
+        if ok:
+            continue
+        violations.append({"path": path, "rel": rel, "change": kind,
+                           "rule": rule, "reason": reason})
+        target = Path(path)
+        # AUTO-REVERT: put back the bytes the run found (preimage), or remove a
+        # file the run created. A deleted file is restored from preimage.
+        preimage = None
+        if pre_dir is not None:
+            cand = pre_dir / rel
+            if cand.is_file():
+                preimage = cand
+        try:
+            if kind == "created" and target.exists():
+                qdir.mkdir(parents=True, exist_ok=True)
+                dest = qdir / "created" / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(target), str(dest))
+                moved.append(rel)
+            elif preimage is not None:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(preimage), str(target))
+                restored.append(rel)
+            elif kind == "deleted" and preimage is None:
+                pass  # nothing to restore from — reported, not hidden
+            elif target.exists():
+                # modified but no preimage: cannot prove original bytes; leave
+                # the file and say so — the incident carries the evidence.
+                pass
+        except OSError:
+            pass
+    if not violations:
+        return None
+    qdir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "run_id": run_id, "altitude": alt, "workdir": str(wd),
+        "violations": violations, "restored": restored, "quarantined": moved,
+    }
+    (qdir / "breach.json").write_text(json.dumps(manifest, indent=2))
+    patch = qdir / f"{run_id}.patch"
+    lines = [f"# guardrail breach run={run_id} altitude={alt}"]
+    for v in violations:
+        lines.append(f"{v['change']}\t{v['rel']}\t{v['rule']}\t{v['reason']}")
+    patch.write_text("\n".join(lines) + "\n")
+    manifest["patch_sha256"] = _sha256_file(patch)
+    (qdir / "breach.json").write_text(json.dumps(manifest, indent=2))
+    return manifest
+
+
+def _walk_bounded(root: Path, depth: int):
+    """Files/dirs under `root` to `depth`, symlinked dirs not followed (the
+    preimage copies BYTES; a link's target is not this repo's file)."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        rel_depth = len(Path(dirpath).relative_to(root).parts)
+        if rel_depth >= depth:
+            dirnames[:] = []
+        dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
+        for name in filenames:
+            yield Path(dirpath) / name
+        for name in dirnames:
+            yield Path(dirpath) / name
+
+
+def guardrail_preimage(roots: list, altitude: str | None,
+                       dest_dir: str | Path) -> int:
+    """Before a run: copy every existing file matching the altitude's denied
+    globs into `dest_dir/<rel>` so `enforce_guardrail_snapshot` can restore it
+    byte-for-byte. Returns the number of files stashed. Bounded by the same
+    walk `_snapshot` uses; denied surfaces are small by construction."""
+    alt = canon_altitude(altitude)
+    if alt == "chair":
+        return 0
+    dest = Path(dest_dir)
+    count = 0
+    for root in roots:
+        root = Path(root)
+        if not root.exists():
+            continue
+        # Bounded walk: the denied surface is shallow by construction (top-level
+        # rule-books and `holon/`, `bylaws/` trees), so depth 6 covers it without
+        # turning a preimage pass into a full-tree scan on a big repo.
+        files = [root] if root.is_file() else (
+            p for p in _walk_bounded(root, depth=6))
+        for p in files:
+            if not p.is_file():
+                continue
+            try:
+                rel = str(p.relative_to(root if root.is_dir() else root.parent))
+            except ValueError:
+                continue
+            ok, _, _ = check_write_access(alt, rel, repo_root=root, change_kind="modify")
+            if ok:
+                continue
+            out = dest / rel
+            out.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(str(p), str(out))
+                count += 1
+            except OSError:
+                continue
+    return count
