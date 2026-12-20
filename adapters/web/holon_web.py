@@ -45,6 +45,7 @@ import inspect
 import json
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -172,16 +173,18 @@ def _page_cache_get(key):
     now = time.time()
     with _page_cache_lock:
         hit = _page_cache.get(key)
-        if hit is not None and now - hit[0] < _PAGE_CACHE_TTL_S:
+        if hit is not None and now < hit[0]:
             return hit[1]
         if hit is not None:
             del _page_cache[key]
     return None
 
 
-def _page_cache_put(key, value) -> None:
+def _page_cache_put(key, value, ttl: float = _PAGE_CACHE_TTL_S) -> None:
+    """Entries carry their own expiry: a `ttl=20` doctor read must actually
+    live 20s — the old flat 5s check silently expired every read at 5s."""
     with _page_cache_lock:
-        _page_cache[key] = (time.time(), value)
+        _page_cache[key] = (time.time() + ttl, value)
         while len(_page_cache) > 64:
             oldest = min(_page_cache, key=lambda kk: _page_cache[kk][0])
             del _page_cache[oldest]
@@ -280,6 +283,31 @@ document.getElementById('f').addEventListener('submit',async e=>{
 </script></body></html>"""
 
 
+SETUP_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holon — first run</title>
+<style>body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#111;color:#eee}
+main{width:min(480px,92vw)}code{display:block;background:#1a1f2b;border:1px solid #262d3d;border-radius:8px;padding:.8em;overflow-x:auto;white-space:nowrap}
+button{padding:.5em .9em;margin-top:.8em;cursor:pointer}p{color:#a9b2c4;line-height:1.5}</style></head>
+<body><main><h1>Holon Command Center</h1>
+<p>No web credentials are configured yet. Set the lockscreen password once,
+then reload this page:</p>
+<code id="cmd">holon web set-password</code>
+<p>Run it with <code>HOLON_HOME</code> pointing at this instance. The command
+prompts for the password twice and rotates the JWT secret — every open
+session is signed out, which is what you want on first run.</p>
+<button id="cp" type="button">Copy command</button>
+<p id="done" role="status"></p></main>
+<script>
+document.getElementById('cp').addEventListener('click',async()=>{
+  try{await navigator.clipboard.writeText('holon web set-password');
+    document.getElementById('done').textContent='Copied.';
+  }catch(e){document.getElementById('done').textContent='Select the command and copy it manually.';}
+});
+</script></body></html>"""
+
+
 def _run(argv) -> tuple[int, str]:
     """Shell the real CLI read-only, exactly as an operator does.
 
@@ -339,7 +367,7 @@ def _json(argv, ttl: float = 0.0):
             return hit, None
     payload, err = _json_run(list(argv))
     if ttl > 0 and err is None:
-        _page_cache_put(key, payload)
+        _page_cache_put(key, payload, ttl=ttl)
     return payload, err
 
 
@@ -1124,18 +1152,20 @@ def _console_command_id(raw: str) -> tuple[str | None, str | None]:
     return cmd, None
 
 
-def _validate_console_fields(fields: list[dict], values) -> tuple[list[str], str | None]:
+def _validate_console_fields(fields: list[dict], values) -> tuple[list[tuple[int, str, bool]], str | None]:
     """Validate browser-submitted form values against server declarations.
 
-    Returns (argv_pieces_in_insertion_order, error). This function intentionally
-    does not know the fixed argv prefix: /api/act inserts pieces at each
-    field's declared `at` index. Required is enforced there too.
-    """
+    Returns ((at, piece, is_positional) per accepted field, in declaration
+    order, error). This function intentionally does not know the fixed argv
+    prefix: /api/act inserts each piece at its declared `at` index — options
+    first (descending `at`), then positionals (descending `at`), so a flag
+    can never land ahead of a positional the kernel expects first. Required
+    is enforced here too."""
     if values is None:
         values = {}
     if not isinstance(values, dict):
         return [], "fields must be an object"
-    pieces: list[str] = []
+    pieces: list[tuple[int, str, bool]] = []
     for f in fields:
         slot = str(f.get("slot") or "")
         name = str(f.get("name") or "")
@@ -1147,10 +1177,8 @@ def _validate_console_fields(fields: list[dict], values) -> tuple[list[str], str
                 return [], f"{name} is required"
             continue
         val = str(raw)
-        if val.startswith("-"):
-            return [], f"{name} may not start with a dash"
-        if "\n" in val or "\r" in val or "\x00" in val:
-            return [], f"{name} may not contain line breaks"
+        if val.startswith("-") or "\n" in val or "\r" in val or "\x00" in val:
+            return [], f"{name} is not a safe value"
         kind = str(f.get("kind") or "string")
         if kind == "integer":
             try:
@@ -1163,7 +1191,12 @@ def _validate_console_fields(fields: list[dict], values) -> tuple[list[str], str
             except ValueError:
                 return [], f"{name} must be a number"
         flag = str(f.get("flag") or "")
-        pieces.append(f"{flag}={val}" if flag else val)
+        raw_at = f.get("at")
+        # `at` unset/0 means "append" (the old `or len(argv)` rule); the caller
+        # clamps to len(argv), so a sentinel lands exactly there.
+        at = int(raw_at) if raw_at else 10**9
+        pieces.append((at, f"{flag}={val}" if flag else val,
+                       bool(f.get("positional"))))
     return pieces, None
 
 
@@ -1819,230 +1852,17 @@ PAGE = """<!doctype html>
 <html lang="en" data-openui-theme="dark"><head><meta charset="utf-8">
 <title>Holon Command Center</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/assets/openui-styles.css">
-<style>
-/* Holon Command Center design system.
-   Layer 1: shell tokens (this app). Layer 2: OpenUI component tokens —
-   the bundle scopes its dark theme on [data-openui-theme="dark"], so we
-   override the --openui-* variables there to match the shell exactly. */
-:root{--bg:#0c0e12;--bg2:#10131a;--panel:#141822;--panel2:#1a1f2b;--panel3:#202635;--line:#262d3d;--line2:#323b4f;
---fg:#e8ebf2;--dim:#a9b2c4;--faint:#8b93a3;--ok:#46b97c;--warn:#e0a83e;--bad:#d4655f;--accent:#7aa2ff;--accent2:#4cc2ff;
---radius:12px;--radius-s:8px;--shadow:0 10px 30px rgba(0,0,0,.35)}
-[data-openui-theme="dark"]{
---openui-background:#0c0e12;--openui-foreground:#141822;--openui-card:#141822;--openui-popover:#1a1f2b;
---openui-border:#262d3d;--openui-input:#101319;--openui-ring:#7aa2ff;
---openui-text-neutral-primary:#e8ebf2;--openui-text-neutral-secondary:#a9b2c4;--openui-text-neutral-tertiary:#8b93a3;
---openui-text-accent-primary:#a9c6ff;
---openui-interactive-accent-default:#33549e;--openui-interactive-accent-hover:#3d63b8;
---openui-success:#46b97c;--openui-warning:#e0a83e;--openui-danger:#d4655f;--openui-info:#4cc2ff;
---openui-font-sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
-*{box-sizing:border-box}
-html{scrollbar-color:#3b4356 var(--bg)}
-body{margin:0;background:radial-gradient(1200px 600px at 70% -10%,#141b2a 0%,var(--bg) 55%);color:var(--fg);
-font:14px/1.55 "Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
-header{display:flex;align-items:center;gap:14px;padding:12px 20px;border-bottom:1px solid var(--line);
-position:sticky;top:0;background:rgba(12,14,18,.88);backdrop-filter:blur(10px);z-index:6;flex-wrap:wrap}
-header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.01em}
-header .strip{color:var(--dim);font-size:12.5px;display:inline-flex;align-items:center;gap:6px}
-header .strip::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
-.deptbar span{color:var(--dim)}
-nav.tabs{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;margin-left:auto;align-items:center;scrollbar-width:none}
-nav.tabs::-webkit-scrollbar{display:none}
-nav.tabs button{background:transparent;color:var(--dim);border:1px solid transparent;border-radius:8px;padding:8px 12px;min-height:36px;cursor:pointer;font:inherit;font-size:13px;transition:background .15s,color .15s,border-color .15s}
-nav.tabs button:hover{color:#fff;background:var(--panel2)}
-nav.tabs button[aria-selected=true]{color:#fff;background:var(--panel2);border-color:var(--line2);box-shadow:inset 0 -2px 0 var(--accent),0 4px 14px rgba(0,0,0,.3)}
-nav.tabs button:focus-visible,.deptbar select:focus-visible,.refreshbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-main{padding:20px;max-width:1560px;margin:0 auto;position:relative}
-/* Wide-safe grid: the root Card's direct children become columns. Cards keep
-   natural height (no stretch), so a two-column tier never leaves a void run. */
-main > div{display:block}
-/* Grid anatomy (verified DOM 2026-12-11): #main > div.grid > div > Card(flex
-   column) > [card, card, ...]. The root Card's children ARE the page cards,
-   so the grid targets them: headline spans full width, separator spans too,
-   the rest flow two-up. */
-main > div > div > .openui-card{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:18px;align-items:start}
-main > div > div > .openui-card > *:first-child{grid-column:1/-1}
-main > div > div > .openui-card > *:has(> .openui-separator){grid-column:1/-1}
-/* Odd trailing card spans full width instead of leaving a half-row void. */
-main > div > div > .openui-card > *:last-child:nth-child(odd){grid-column:1/-1}
-main .openui-card{border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(180deg,var(--panel2),var(--panel));box-shadow:var(--shadow)}
-main .openui-card .openui-card{border-color:var(--line);background:rgba(255,255,255,.015);box-shadow:none}
-main table th{color:var(--dim);font-weight:650;letter-spacing:.02em;text-transform:none}
-main table td{color:var(--fg)}
-/* Bundle tables size columns tight and truncate long cells. Keep short
-   identity columns (seq/entity) on one line; let the LAST column (the note /
-   detail) wrap instead of ellipsizing, and never break a token mid-word. */
-main table td,main table th{white-space:nowrap}
-main table td:last-child{white-space:normal!important;overflow-wrap:break-word!important;word-break:normal!important}
-#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1f2430;border:1px solid var(--line2);border-radius:10px;padding:10px 16px;opacity:0;transition:opacity .2s;z-index:9;max-width:min(90vw,640px);box-shadow:var(--shadow)}
-.deptbar{display:flex;gap:8px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);color:var(--dim);font-size:12.5px;flex-wrap:wrap;background:rgba(16,19,26,.6)}
-.deptbar select{background:var(--panel2);color:var(--fg);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;min-height:32px}
-.refreshbtn{background:var(--panel2);color:var(--fg);border:1px solid var(--line2);border-radius:8px;padding:6px 12px;min-height:32px;cursor:pointer;font:inherit;transition:border-color .15s,background .15s}
-.refreshbtn:hover{border-color:var(--accent);background:var(--panel3)}
-#loadingbar{position:fixed;left:0;right:0;top:0;height:3px;background:transparent;z-index:20;pointer-events:none}
-#loadingbar.on{background:linear-gradient(90deg,var(--accent),var(--accent2),transparent);animation:ccslide 1s ease-in-out infinite alternate}
-@keyframes ccslide{from{opacity:.35}to{opacity:1}}
-.openui-input,.openui-textarea{background:#101319!important;color:var(--fg)!important;border-color:var(--line2)!important;border-radius:8px!important}
-.openui-button-base{transition:filter .15s,transform .05s}
-.openui-button-base:hover{filter:brightness(1.15)}
-.openui-button-base:active{transform:translateY(1px)}
-/* Tag pills render as full-width block rows in the vendored bundle;
-   constrain them to an inline pill so a status strip reads as pills. */
-main [class*="tag" i]{display:inline-flex!important;width:auto!important;max-width:100%;margin:2px 6px 2px 0;vertical-align:middle}
-/* The vendored chart colors are fixed Material blues; align the single-series
-   bars the console emits with the shell accent. */
-main .openui-horizontal-bar-chart-bar{fill:var(--accent2)!important}
-main .openui-horizontal-bar-chart-bar-rect{fill:var(--accent2)!important}
-@media (max-width:1100px){
-  main{max-width:1180px}
-}
-@media (max-width:760px){
-  main > div > div > .openui-card{grid-template-columns:1fr!important}
-  header{align-items:flex-start}
-  nav.tabs{margin-left:0;width:100%;overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px}
-  nav.tabs button{white-space:nowrap}
-  main{padding:12px}
-  .deptbar{padding:8px 12px}
-}
-</style></head><body>
-<div id="loadingbar"></div>
+<link rel="stylesheet" href="/assets/console.css"></head><body>
+<div id="loadingbar" aria-hidden="true"></div>
 <header><h1>Holon Command Center</h1><span class="strip" id="strip">loading estate status…</span>
-<nav class="tabs" id="tabs"></nav></header>
+<nav class="tabs" id="tabs" role="tablist" aria-label="Console pages"></nav></header>
 <div class="deptbar"><label for="deptsel">Department lens</label><select id="deptsel"><option value="">whole estate</option></select><button class="refreshbtn" id="refreshbtn" type="button">Refresh</button><span id="asof"></span></div>
-<main id="main"><p>Loading…</p></main>
-<div id="toast"></div>
-<script src="/assets/openui-bundle.min.js"></script>
-<script>
-const $=(s)=>document.querySelector(s);
-let TOKEN=null, ACTTOK=null, EPOCH=0, RENDER_ROOT=null, LAST_QS='';
-const PAGES=[['inbox','Inbox'],['board','Board'],['objectives','Objectives'],['permits','Permits'],['leverage','Leverage'],['topology','Topology'],['overview','Overview'],['approvals','Approvals'],['work','Work'],['org','Organization'],['runs','Runs'],['departments','Departments'],['evolution','Evolution'],['knowledge','Knowledge'],['ops','Operations'],['messages','Messages'],['console','Console'],['settings','Settings'],['trace','Trace']];
-const params=new URLSearchParams(location.search);
-let DEPT=params.get('dept')||'';
-const _dId=params.get('id')||'';
-const _idRx=/^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-let PAGE=(function(){
-  if(params.has('cmd'))return 'console';
-  if(params.has('emp'))return 'org';
-  if(params.has('run'))return 'runs';
-  if(_dId&&_idRx.test(_dId)){
-    if(_dId.startsWith('plan_'))return 'approvals';
-    if(_dId.startsWith('msg_')||_dId.startsWith('thr'))return 'messages';
-    if(_dId.startsWith('run'))return 'runs';
-    if(_dId.startsWith('emp'))return 'org';
-    return 'work';
-  }
-  if(params.has('dept'))return 'work';
-  return 'inbox';
-})();
-function toast(m){const e=$('#toast');e.textContent=m;e.style.opacity=1;setTimeout(()=>e.style.opacity=0,2600);}
-function setLoading(on){const b=$('#loadingbar');if(b)b.classList.toggle('on',!!on);}
-async function session(){const r=await fetch('/api/session');const j=await r.json();TOKEN=j.token;}
-function tabs(){const t=$('#tabs');t.innerHTML='';for(const[k,label]of PAGES){const b=document.createElement('button');b.textContent=label;b.setAttribute('aria-selected',String(k===PAGE));b.onclick=()=>{PAGE=k;const u=new URL(location);u.searchParams.set('page',k);history.replaceState(null,'',u);render();};t.append(b);}}
-async function render(opts){
-  const myEpoch=++EPOCH;
-  setLoading(true);
-  try{
-  if(!TOKEN)await session();
-  if(myEpoch!==EPOCH)return;
-  tabs();
-  const sel=$('#deptsel');
-  if(sel.value!==DEPT)sel.value=DEPT;
-  const qs=new URLSearchParams();
-  if(DEPT)qs.set('dept',DEPT);
-  /* Deep-link params belong to ONE page only. Sending ?id= to every page made
-     Work/Approvals open random drawers, and ?cmd= leaked into non-Console
-     pages. Gate each key to its owner page; ?dept= stays global. */
-  if(PAGE==='console'&&params.has('cmd'))qs.set('cmd',params.get('cmd'));
-  else if(PAGE==='org'&&params.has('emp'))qs.set('emp',params.get('emp'));
-  else if(PAGE==='runs'&&params.has('run'))qs.set('run',params.get('run'));
-  else if(['approvals','work','messages','trace'].includes(PAGE)&&params.has('id'))qs.set('id',params.get('id'));
-  else if(PAGE==='knowledge'&&params.has('q'))qs.set('q',params.get('q'));
-  LAST_QS=qs.toString();
-  const url='/api/page/'+PAGE+(LAST_QS?('?'+LAST_QS):'');
-  let j;
-  try{const r=await fetch(url,{headers:{'X-Holon-Session':TOKEN}});
-    if(myEpoch!==EPOCH)return;
-    if(r.status===403){await session();if(myEpoch===EPOCH)return render(opts);return;}
-    j=await r.json();}catch(e){if(myEpoch===EPOCH)$('#main').innerHTML='<p>Could not reach the console server.</p>';return;}
-  if(myEpoch!==EPOCH)return;
-  if(j.error){$('#main').innerHTML='<p>'+String(j.error).replace(/</g,'&lt;')+'</p>';return;}
-  $('#asof').textContent=j.as_of?('as of '+j.as_of+(j.stale?' · STALE':'') ):'';
-  const strip=$('#strip');
-  if(j.strip)strip.textContent=j.strip;
-  const actions=j.actions||{};
-  const pageForAct=PAGE, qsForAct=LAST_QS;
-  const ensureUI=()=>window.__OpenUI;
-  let ui=ensureUI();
-  for(let i=0;i<20&&!ui;i++){await new Promise(r=>setTimeout(r,150));ui=ensureUI();}
-  if(myEpoch!==EPOCH)return;
-  if(!ui){$('#main').innerHTML='<p>Renderer failed to load.</p>';return;}
-  const {React,createRoot,Renderer,openuiChatLibrary}=ui;
-  const rootEl=$('#main'); rootEl.innerHTML='';
-  if(RENDER_ROOT){try{RENDER_ROOT.unmount();}catch(e){} RENDER_ROOT=null;}
-  RENDER_ROOT=createRoot(rootEl);
-  RENDER_ROOT.render(React.createElement(Renderer,{
-    response:j.program, library:openuiChatLibrary, isStreaming:false,
-    onAction:async(ev)=>{
-      const label=ev.humanFriendlyMessage||'';
-      const formName=ev.formName||'';
-      const formState=ev.formState||{};
-      let tok=formName||null, spec=tok?actions[tok]:null;
-      if(!spec&&label){
-        const matches=Object.entries(actions).filter(([k,s])=>s.label===label&&!s.fields);
-        if(matches.length===1){tok=matches[0][0];spec=matches[0][1];}
-      }
-      if(!spec){toast('That action is no longer available — the page refreshed.');render();return;}
-      if(spec.confirm && !confirm('Confirm: '+spec.label+'?'))return;
-      const fields=(formName&&formState[formName])?formState[formName]:{};
-      try{const r=await fetch('/api/act',{method:'POST',headers:{'Content-Type':'application/json','X-Holon-Session':TOKEN},
-        body:JSON.stringify({token:tok,formName:formName,label:label,page:pageForAct,qs:qsForAct,formState:formState,fields:fields,confirm:spec.confirm||false})});
-        const out=await r.json().catch(()=>({}));
-        if(r.status===409){
-          if(confirm((out.error||'Confirm required')+': run anyway?')){
-            const r2=await fetch('/api/act',{method:'POST',headers:{'Content-Type':'application/json','X-Holon-Session':TOKEN},
-              body:JSON.stringify({token:tok,formName:formName,label:label,page:pageForAct,qs:qsForAct,formState:formState,fields:fields,confirm:true})});
-            const out2=await r2.json().catch(()=>({}));
-            toast(r2.ok?'Carried out.':('Refused: '+(out2.error||r2.status)));
-          }
-        }else{
-          toast(r.ok?'Carried out.':('Refused: '+(out.error||r.status)));
-        }
-        render();
-      }catch(e){toast('Could not reach the console server.');}
-    }
-  }));
-  }finally{
-    if(myEpoch===EPOCH)setLoading(false);
-  }
-}
-/* Clickable ids: a bare id cell navigates to its drawer (the server also
-   names the deep-link in the column header). Delegated at #main. */
-const _ID_RX=/^(tsk_|plan_|emp_|run_|msg_|dsp_|sch_|wrk_)[A-Za-z0-9_-]+$/;
-$('#main').addEventListener('click',e=>{
-  const t=e.target; if(!t||!t.textContent)return;
-  const txt=t.textContent.trim(); if(!_ID_RX.test(txt))return;
-  let p=null;
-  if(txt.startsWith('plan_'))p='approvals?id='+encodeURIComponent(txt);
-  else if(txt.startsWith('msg_'))p='messages?id='+encodeURIComponent(txt);
-  else if(txt.startsWith('run'))p='runs?run='+encodeURIComponent(txt);
-  else if(txt.startsWith('emp'))p='org?emp='+encodeURIComponent(txt);
-  else p='work?id='+encodeURIComponent(txt);
-  history.replaceState(null,'',location.pathname+'?'+p);
-  PAGE=p.split('?')[0]; params.set('id',txt); render();
-});
-$('#refreshbtn')?.addEventListener('click',()=>render({force:true}));
-$('#deptsel').addEventListener('change',e=>{DEPT=e.target.value;const u=new URL(location);DEPT?u.searchParams.set('dept',DEPT):u.searchParams.delete('dept');history.replaceState(null,'',u);render();});
-(async()=>{await session();
-  /* dept options from the org read */
-  try{const r=await fetch('/api/org',{headers:{'X-Holon-Session':TOKEN}});const j=await r.json();
-    const rows=Array.isArray(j)?j:(j.departments||[]);
-    const sel=$('#deptsel');
-    for(const d of rows){if(!d.slug)continue;const o=document.createElement('option');o.value=d.slug;o.textContent=d.name||d.slug;sel.append(o);}
-    sel.value=DEPT;
-  }catch(e){}
-  render();
-})();
-</script></body></html>"""
+<main id="main" aria-live="polite"><p>Loading…</p></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/assets/openui-bundle.min.js" defer></script>
+<script src="/assets/console.js" defer></script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2154,10 +1974,33 @@ class Handler(BaseHTTPRequestHandler):
         srv = self.server
         return bool(getattr(srv, "proof", None) and srv.proof.access_ok(self.headers))
 
-    def _headers(self) -> None:
+    def _headers(self, csp: str | None = None) -> None:
         from tools import web_console as _wc
         for k, v in _wc.SECURITY_HEADERS:
-            self.send_header(k, v)
+            if csp is not None and k.lower() == "content-security-policy":
+                self.send_header(k, csp)
+            else:
+                self.send_header(k, v)
+
+    def _send_html(self, code: int, template: str) -> None:
+        """Serve an HTML shell under a per-response CSP nonce.
+
+        The static SECURITY_HEADERS CSP is `script-src 'self'`, which refuses
+        inline <script>. The command-center shell is fully external now
+        (/assets/console.{css,js}); the lockscreen still carries a tiny inline
+        script, which this nonce admits — every other inline script stays
+        refused. (The Wave-3 CSP regressed the console on 2026-12-14; the
+        ShellCspNonce tests guard the contract.)"""
+        from tools import web_console as _wc
+        nonce = secrets.token_urlsafe(16)
+        body = template.replace("<script>", f'<script nonce="{nonce}">').encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._headers(csp=_wc.html_csp(nonce))
+        self.end_headers()
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(body)
 
     def _sec_headers(self):
         self._headers()
@@ -2171,7 +2014,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra_headers or []):
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(body)
 
     def _deny401(self):
         return self._json(401, {"error": "locked; authenticate first"})
@@ -2236,10 +2080,20 @@ class Handler(BaseHTTPRequestHandler):
         if self._lockscreen_required() and not (self._auth().configured() and self._auth().verify(self._cookie_jwt())):
             pass  # unreachable: do_GET gates assets before _static runs
         self.end_headers()
-        self.wfile.write(data)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(data)
         return True
 
+    def do_HEAD(self) -> None:  # noqa: N802
+        """HEAD = GET minus the body: same routing, same headers, no payload."""
+        self._head_only = True
+        try:
+            self.do_GET()
+        finally:
+            self._head_only = False
+
     def do_GET(self) -> None:  # noqa: N802
+        self._t0 = time.time()
         srv = self.server
         path = self.path.split("?", 1)[0]
         # API rate cap (proxy-aware IP; skipped for the lockscreen's own
@@ -2251,23 +2105,9 @@ class Handler(BaseHTTPRequestHandler):
             if self._lockscreen_required() and not self._authenticated():
                 auth = self._auth()
                 if not auth.configured():
-                    return self._json(503, {"error": "authentication not configured; run `holon web set-password`"})
-                body = LOCKSCREEN_HTML.encode()
-                self.send_response(401)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self._headers()
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            body = PAGE.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self._headers()
-            self.end_headers()
-            self.wfile.write(body)
-            return
+                    return self._send_html(503, SETUP_HTML)
+                return self._send_html(401, LOCKSCREEN_HTML)
+            return self._send_html(200, PAGE)
         if path.startswith("/assets/"):
             if self._lockscreen_required() and not self._authenticated():
                 return self._deny401()
@@ -2310,7 +2150,13 @@ class Handler(BaseHTTPRequestHandler):
                 srv.jwt_session_token = srv.proof.token
             elif self._jwt_authed():
                 srv.jwt_session_token = srv.proof.token
-            return self._json(200, {"token": srv.proof.token})
+            # The page registry is the server's truth: the shell renders
+            # whatever this list says, so a page added server-side appears
+            # without a client deploy (and a removed one cannot 404 a tab).
+            return self._json(200, {"token": srv.proof.token,
+                                    "pages": sorted(PAGES)})
+        if path == "/api/events":
+            return self._sse_events(srv)
         if path.startswith("/api/page/"):
             name = path[len("/api/page/"):]
             _jwt_ok = self._jwt_authed() and str(self.headers.get("X-Holon-Session") or "") \
@@ -2361,14 +2207,80 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": f"no such pane: {pane}"})
             qs = self.path.split("?", 1)[1] if "?" in self.path else ""
             try:
-                return self._json(200, _call_read(READS[pane], qs))
+                return self._json(200, _call_read(READS[pane], qs),
+                                  extra_headers=[("Deprecation", "true"),
+                                                 ("Link", f'</api/page/{pane}>; rel="successor-version"')])
             except Exception as exc:
                 # A pane fault is an answer, not a dropped connection: the handler
                 # used to let it escape, and the client saw RemoteDisconnected.
                 return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
         return self._json(404, {"error": "not found"})
 
+    def _sse_events(self, srv) -> None:
+        """Server-Sent Events tailing work.db's hash-chained `events` log.
+
+        EventSource cannot send X-Holon-Session, so the session token rides as
+        `?st=` — the same bearer secret the header carries, compared against
+        both minted tokens. Emits `hello` once with the current seq, then
+        `change` whenever MAX(seq) advances; `: ping` keepalives every 15s;
+        the stream closes after ~55s and EventSource reconnects on its own."""
+        qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+        st = parse_qs(qs).get("st", [""])[0]
+        _jwt_ok = self._jwt_authed() and st == getattr(srv, "jwt_session_token", None)
+        _st_ok = bool(st) and st in (getattr(srv.proof, "token", None),
+                                     getattr(srv, "jwt_session_token", None))
+        if not (_jwt_ok or _st_ok or srv.proof.holds(self.headers)):
+            return self._json(403, {"error": "no session proof"})
+        if getattr(self, "_head_only", False):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self._headers()
+            self.end_headers()
+            return
+        db = _home_path() / "execution" / "runtime" / "work.db"
+        conn = None
+        if db.is_file():
+            try:
+                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            except sqlite3.Error:
+                conn = None
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self._headers()
+        self.end_headers()
+        last, first = -1, True
+        deadline = time.time() + 55
+        next_ping = time.time() + 15
+        try:
+            self.wfile.write(b"retry: 2000\n\n")
+            self.wfile.flush()
+            while time.time() < deadline:
+                seq = None
+                if conn is not None:
+                    try:
+                        seq = conn.execute("SELECT MAX(seq) FROM events").fetchone()[0]
+                    except sqlite3.Error:
+                        seq = None
+                now = time.time()
+                if seq is not None and seq != last:
+                    last = seq
+                    ev = "hello" if first else "change"
+                    first = False
+                    self.wfile.write(f"event: {ev}\ndata: {{\"seq\": {seq or 0}}}\n\n".encode())
+                    self.wfile.flush()
+                elif now >= next_ping:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    next_ping = now + 15
+                time.sleep(2)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
     def do_POST(self) -> None:  # noqa: N802
+        self._t0 = time.time()
         try:
             return self._do_POST()
         except Exception as exc:  # a handler fault is an answer, never a dropped socket
@@ -2492,43 +2404,14 @@ class Handler(BaseHTTPRequestHandler):
             if values is None:
                 form_state = payload.get("formState") or {}
                 values = form_state.get(form_name) or {}
-            if not isinstance(values, dict):
-                return self._json(400, {"error": "fields must be an object"})
-            # Positional values belong immediately after the fixed command
-            # prefix, in schema order; options follow them. Insert options
-            # first (at the prefix), then positionals in reverse order, so
-            # optional flags can never precede a positional the kernel
-            # expects first (plan approve --note=x tsk_… is a usage error).
-            ordered = sorted(fields, key=lambda x: (0 if x.get("positional") else 1,
-                                                    int(x.get("at") or 0)))
-            for f in sorted(ordered, key=lambda x: (0 if not x.get("positional") else 1,
-                                                    -(int(x.get("at") or 0)))):
-                name = str(f.get("name") or "")
-                slot = str(f.get("slot") or name)
-                raw = values.get(slot, values.get(name))
-                if isinstance(raw, dict):
-                    raw = raw.get("value")
-                if raw is None or str(raw).strip() == "":
-                    if f.get("required"):
-                        return self._json(400, {"error": f"{name} is required"})
-                    continue
-                val = str(raw)
-                if val.startswith("-") or "\n" in val or "\r" in val or "\x00" in val:
-                    return self._json(400, {"error": f"{name} is not a safe value"})
-                kind = str(f.get("kind") or "string")
-                if kind == "integer":
-                    try:
-                        val = str(int(val))
-                    except ValueError:
-                        return self._json(400, {"error": f"{name} must be an integer"})
-                elif kind == "number":
-                    try:
-                        float(val)
-                    except ValueError:
-                        return self._json(400, {"error": f"{name} must be a number"})
-                flag = str(f.get("flag") or "")
-                piece = f"{flag}={val}" if flag else val
-                at = int(f.get("at") or len(argv))
+            pieces, verr = _validate_console_fields(fields, values)
+            if verr:
+                return self._json(400, {"error": verr})
+            # Options insert first (at the prefix), then positionals, each by
+            # descending `at` — a flag can never precede a positional the
+            # kernel expects first (plan approve --note=x tsk_… is a usage
+            # error). The validator owns every value rule; this owns order.
+            for at, piece, is_pos in sorted(pieces, key=lambda t: (1 if t[2] else 0, -t[0])):
                 argv.insert(max(0, min(at, len(argv))), piece)
         if srv.proof.needs_confirm(argv) and not payload.get("confirm"):
             return self._json(409, {"error": "confirm required", "argv": argv})
@@ -2604,6 +2487,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args) -> None:  # noqa: A003
         return
+
+    def send_response(self, code, message=None) -> None:  # noqa: A002
+        """One structured access line per response on stderr (journald picks it
+        up): method, path, status, handler ms, client ip. The old silence made
+        a 501-on-HEAD or a handler fault invisible in production."""
+        super().send_response(code, message)
+        try:
+            elapsed = (time.time() - getattr(self, "_t0", time.time())) * 1000
+            sys.stderr.write(
+                "web-access %s %s %d %.0fms %s\n" % (
+                    getattr(self, "command", "?"),
+                    str(getattr(self, "path", "?")).split("?", 1)[0],
+                    code, elapsed, self._client_ip()))
+        except Exception:
+            pass
 
 
 def _strip_line() -> str:

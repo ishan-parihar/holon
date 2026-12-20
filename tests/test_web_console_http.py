@@ -414,5 +414,109 @@ class AccessGate(_HttpBase):
         self.assertEqual(self.writes[-1], ["tick"])
 
 
+class ShellCspNonce(_HttpBase):
+    """The Wave-3 CSP (`script-src 'self'`, no nonce) blocked the shell's
+    inline <script>: the console rendered unstyled text and hung on
+    'Loading…' forever. The shell is now served under a per-response nonce."""
+
+    def _get_shell(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", "replace")
+        csp = resp.getheader("content-security-policy") or ""
+        conn.close()
+        return resp.status, csp, body
+
+    def test_shell_has_no_inline_script_and_csp_still_nonces(self):
+        code, csp, body = self._get_shell()
+        self.assertEqual(code, 200)
+        # The shell is fully external now; the CSP nonce machinery stays so
+        # the lockscreen/setup pages' inline scripts remain admitted — and
+        # any FUTURE inline <script> in PAGE is auto-nonced by _send_html.
+        self.assertIn("script-src 'self' 'nonce-", csp)
+        self.assertIn("style-src 'self' 'unsafe-inline'", csp)
+        self.assertNotIn("<script>", body, "no bare inline script may return")
+        for m in __import__("re").finditer(r"<script([^>]*)>", body):
+            self.assertIn("src=", m.group(1), "only external scripts allowed")
+
+    def test_lockscreen_inline_script_carries_the_nonce(self):
+        # Drive the 401 lockscreen path: mode=always + a configured store.
+        import tempfile
+        from tools import web_console as wc
+        home = tempfile.mkdtemp(prefix="holon-nonce-")
+        self.addCleanup(shutil.rmtree, home, True)
+        auth = wc.WebAuth(os.path.join(home, "web_auth.json"))
+        auth.set_password("nonce-test-pw-1")
+        old = os.environ.get("HOLON_WEB_LOCKSCREEN_MODE")
+        os.environ["HOLON_WEB_LOCKSCREEN_MODE"] = "always"
+        self.addCleanup(lambda: os.environ.__setitem__("HOLON_WEB_LOCKSCREEN_MODE", old)
+                        if old is not None else os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None))
+        self.srv.webauth_obj = auth
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("GET", "/", headers={"Host": "console.example.com"})
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", "replace")
+        csp = resp.getheader("content-security-policy") or ""
+        conn.close()
+        self.assertEqual(resp.status, 401)
+        nonce = csp.split("'nonce-", 1)[1].split("'", 1)[0]
+        self.assertIn(f'<script nonce="{nonce}">', body)
+
+    def test_nonce_is_per_response(self):
+        _, csp1, _ = self._get_shell()
+        _, csp2, _ = self._get_shell()
+        self.assertNotEqual(csp1, csp2)
+
+    def test_head_answers_headers_without_body(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request("HEAD", "/")
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(body, b"")
+        self.assertTrue(resp.getheader("content-length"))
+
+
+class ShellRendersInBrowser(_HttpBase):
+    """C1: the CSP regression lived six days because nothing executed the
+    shell's JS. This drives REAL headless Chromium (playwright) against the
+    live handler and asserts the OpenUI render actually mounts — a CSP,
+    asset-path or JS break shows up as 'Loading…' forever or a page error.
+    Skips where playwright or a browser is not installed."""
+
+    def test_shell_renders_and_has_no_page_errors(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+        chrome = (shutil.which("google-chrome") or shutil.which("chromium")
+                  or os.path.expanduser(
+                      "~/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"))
+        if not os.path.exists(chrome):
+            self.skipTest("no chrome/chromium binary on this host")
+        errors: list[str] = []
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome,
+                                         args=["--no-sandbox"])
+            page = browser.new_page()
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: errors.append(m.text)
+                    if m.type == "error" else None)
+            page.goto(f"http://127.0.0.1:{self.port}/", wait_until="load",
+                      timeout=30000)
+            # CSP forbids eval, so no wait_for_function: the 'Loading…'
+            # placeholder detaching IS the render completing, and the tabs
+            # mounting proves console.js executed at all.
+            page.wait_for_selector("#tabs button", timeout=30000)
+            page.wait_for_selector("text=Loading", state="detached",
+                                   timeout=30000)
+            tabs = page.locator("#tabs button").count()
+            browser.close()
+        self.assertGreaterEqual(tabs, 15, "the tab bar never mounted")
+        self.assertEqual(errors, [], f"browser console/page errors: {errors}")
+
+
 if __name__ == "__main__":
     unittest.main()

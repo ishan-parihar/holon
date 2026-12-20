@@ -221,6 +221,21 @@ class LockGate(unittest.TestCase):
                                 headers={"Cookie": f"holon_session={cookie}"})
         self.assertTrue(json.loads(raw)["authenticated"])
 
+    def test_external_set_password_takes_effect_without_restart(self):
+        """`holon web set-password` runs in a DIFFERENT process: it rewrites
+        web_auth.json (new verifier + rotated JWT secret). The live server's
+        WebAuth must pick that up by mtime — the old code cached the store on
+        first request forever, so every password change needed a restart."""
+        # A JWT minted BEFORE the rotation must die with the old secret.
+        pre = self._cookie()
+        self.assertIsNotNone(self.auth.verify(pre))
+        other = self.wc.WebAuth(self.auth_path)
+        other.set_password("rotated-horse-battery-9")
+        # No reload() call: the mtime check inside check_password must see it.
+        self.assertTrue(self.auth.check_password("rotated-horse-battery-9"))
+        self.assertFalse(self.auth.check_password(PASSWORD))
+        self.assertIsNone(self.auth.verify(pre))
+
 
 if __name__ == "__main__":
     unittest.main()
