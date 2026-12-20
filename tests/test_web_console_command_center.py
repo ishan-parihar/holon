@@ -168,7 +168,8 @@ class ApprovalsAndConsoleForms(unittest.TestCase):
         pieces, err = holon_web._validate_console_fields(
             fields, {"ref": {"value": "tsk_9"}, "note": {"value": "ok"}})
         self.assertIsNone(err)
-        self.assertEqual(["tsk_9", "--note=ok"], pieces)
+        self.assertEqual(["tsk_9", "--note=ok"], [p[1] for p in pieces])
+        self.assertEqual([True, False], [p[2] for p in pieces])
         pieces, err = holon_web._validate_console_fields(fields, {"ref": {"value": "--evil"}})
         self.assertTrue(err)
         self.assertEqual([], pieces)
@@ -183,26 +184,82 @@ class ApprovalsAndConsoleForms(unittest.TestCase):
 
 
 class ShellDesignSystem(unittest.TestCase):
-    def test_inline_style_survives_and_scopes_main_once(self):
-        from html.parser import HTMLParser
-
-        class _Parser(HTMLParser):
-            def __init__(self):
-                super().__init__()
-                self.tags = []
-
-            def handle_starttag(self, tag, attrs):
-                self.tags.append(tag)
-
-        page = holon_web.PAGE
-        parser = _Parser()
-        parser.feed(page)
-        self.assertIn("style", parser.tags, "the inline design system must survive into the served page")
-        style = page[page.index("<style>"):page.index("</style>")]
-        self.assertIn("display:grid", style, "the multi-column grid must survive into the served page")
+    def test_console_assets_exist_and_page_links_them(self):
+        # The shell's CSS/JS live in assets/ (extracted 2026-12-20 so the CSP
+        # can stay strict and the code is lintable); PAGE must link them.
+        css_path = Path(holon_web.__file__).parent / "assets" / "console.css"
+        js_path = Path(holon_web.__file__).parent / "assets" / "console.js"
+        self.assertTrue(css_path.is_file(), "console.css must exist")
+        self.assertTrue(js_path.is_file(), "console.js must exist")
+        style = css_path.read_text()
+        self.assertIn("display:grid", style, "the multi-column grid must survive")
         self.assertIn("repeat(2,minmax(0,1fr))", style, "the two-column tier must survive")
         self.assertIn("grid-template-columns:1fr", style, "the single-column tier must survive")
         self.assertNotIn("main .card", style, "the retired card rule must not come back")
+        self.assertIn('/assets/console.css', holon_web.PAGE)
+        self.assertIn('/assets/console.js', holon_web.PAGE)
+
+
+class ConsoleFieldSpliceProperties(unittest.TestCase):
+    """Fuzz the argv splice: whatever the browser posts, the server-declared
+    fields are the ONLY source of argv pieces, and unsafe values never land."""
+
+    def _fields_values(self, rng):
+        fields, values = [], {}
+        for i in range(rng.randint(1, 4)):
+            kind = rng.choice(["string", "integer", "number"])
+            positional = rng.random() < 0.5
+            fields.append({"name": f"f{i}", "slot": f"f{i}",
+                           "flag": "" if positional else f"--opt{i}",
+                           "kind": kind, "required": rng.random() < 0.4,
+                           "at": rng.randint(2, 6), "positional": positional})
+            if rng.random() < 0.8:
+                if kind == "integer":
+                    v = str(rng.randint(0, 50))
+                elif kind == "number":
+                    v = str(round(rng.uniform(0, 9), 3))
+                else:
+                    v = rng.choice(["abc", "tsk_1", "note text", "x=y"])
+                values[f"f{i}"] = {"value": v}
+        return fields, values
+
+    def test_splice_invariants_under_fuzz(self):
+        import random
+        rng = random.Random(20261220)
+        for _ in range(300):
+            fields, values = self._fields_values(rng)
+            pieces, err = holon_web._validate_console_fields(fields, values)
+            if err:
+                self.assertEqual([], pieces)
+                continue
+            argv = ["plan", "approve"]
+            for at, piece, is_pos in sorted(pieces, key=lambda t: (1 if t[2] else 0, -t[0])):
+                argv.insert(max(0, min(at, len(argv))), piece)
+            for piece in argv[2:]:
+                self.assertNotIn("\n", piece)
+                self.assertNotIn("\r", piece)
+                self.assertNotIn("\x00", piece)
+                if piece.startswith("--"):
+                    self.assertIn("=", piece, "options always splice as flag=value")
+                else:
+                    self.assertFalse(piece.startswith("-"),
+                                     f"bare positional may not look like a flag: {piece!r}")
+
+    def test_unsafe_and_missing_required_always_refused(self):
+        fields = [{"name": "n", "slot": "n", "flag": "", "kind": "string",
+                   "required": True, "at": 2, "positional": True}]
+        for bad in ["-x", "a\nb", "a\rb", "a\x00b"]:
+            pieces, err = holon_web._validate_console_fields(fields, {"n": {"value": bad}})
+            self.assertIsNotNone(err, bad)
+            self.assertEqual([], pieces)
+        pieces, err = holon_web._validate_console_fields(fields, {})
+        self.assertIsNotNone(err)
+        self.assertIn("required", err)
+        # An optional field left empty is skipped, not spliced.
+        opt = [dict(fields[0], required=False)]
+        pieces, err = holon_web._validate_console_fields(opt, {})
+        self.assertIsNone(err)
+        self.assertEqual([], pieces)
 
 
 if __name__ == "__main__":

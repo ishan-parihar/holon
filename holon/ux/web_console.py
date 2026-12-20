@@ -65,7 +65,7 @@ import urllib.request
 __all__ = ["ChairProof", "TOKEN_HEADER", "DESTRUCTIVE", "needs_confirm", "holds",
            "host_name", "is_loopback_host", "verify_access_jwt",
            "WebAuth", "WebAuthNotConfigured", "verify_hs256_jwt", "issue_hs256_jwt",
-           "RateLimiter", "client_ip", "SECURITY_HEADERS", "COOKIE_NAME"]
+           "RateLimiter", "client_ip", "SECURITY_HEADERS", "html_csp", "COOKIE_NAME"]
 
 # The header a request carries the session token in. Lower-cased because `http.server` hands
 # headers to a handler as a `Message`, whose lookup is case-insensitive but whose storage is not.
@@ -433,8 +433,23 @@ SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
-    ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
+    ("Content-Security-Policy",
+     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+     "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"),
 )
+
+
+def html_csp(nonce: str) -> str:
+    """The CSP for an HTML document response (the command-center shell and the
+    lockscreen). `script-src 'self'` alone blocks the shell's inline <script>
+    and the page hangs on 'Loading…' forever; the per-response nonce admits
+    exactly this document's inline script while every other inline script
+    stays refused. Styles keep 'unsafe-inline': the OpenUI renderer emits
+    style attributes, which no nonce can cover."""
+    return ("default-src 'self'; "
+            f"script-src 'self' 'nonce-{nonce}'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "frame-ancestors 'none'; base-uri 'none'")
 
 
 class WebAuthNotConfigured(RuntimeError):
@@ -555,11 +570,31 @@ class WebAuth:
         self.ttl_s = int(ttl_s)
         self._revoked: set = set()
         self._store = _load_auth_store(self.path)
+        self._mtime = self._stat_mtime()
+
+    def _stat_mtime(self):
+        try:
+            return os.path.getmtime(self.path)
+        except OSError:
+            return None
+
+    def _maybe_reload(self) -> None:
+        """Pick up `holon web set-password` / `rotate-jwt-secret` writes without
+        a restart: the CLI writes the store atomically, so an mtime change means
+        a new verifier and/or JWT secret. A missing file reloads to {} and the
+        gate fails closed, exactly like a fresh unconfigured instance."""
+        m = self._stat_mtime()
+        if m == self._mtime:
+            return
+        self._store = _load_auth_store(self.path)
+        self._mtime = m
 
     def reload(self) -> None:
         self._store = _load_auth_store(self.path)
+        self._mtime = self._stat_mtime()
 
     def configured(self) -> bool:
+        self._maybe_reload()
         return bool(self._store.get("jwt_secret") and self._store.get("password"))
 
     def _secret(self) -> bytes:
@@ -597,6 +632,7 @@ class WebAuth:
         _save_auth_store(self.path, self._store)
 
     def check_password(self, password: str) -> bool:
+        self._maybe_reload()
         rec = self._store.get("password") or {}
         if not rec.get("hash"):
             raise WebAuthNotConfigured("no password set; run `holon web set-password`")
@@ -610,9 +646,11 @@ class WebAuth:
         return _hm.compare_digest(_pbkdf2(str(password or ""), salt, iterations), expected)
 
     def issue(self, subject: str = "chair") -> str:
+        self._maybe_reload()
         return issue_hs256_jwt(self._secret(), subject, self.ttl_s)
 
     def verify(self, token: str) -> dict | None:
+        self._maybe_reload()
         if not token or not self.configured():
             return None
         claims = verify_hs256_jwt(token, self._secret())

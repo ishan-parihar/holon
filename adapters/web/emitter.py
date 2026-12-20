@@ -219,12 +219,23 @@ class Program:
         name = self._name()
         return self.stmt(name, f"Card({inner})")
 
-    def table(self, columns: list[tuple[str, str]], rows: list[dict]) -> str:
+    def table(self, columns: list[tuple[str, str]], rows: list[dict],
+              cap: int = 500) -> str:
         """A Table over shaped rows. `columns` is [(header, row_key), ...];
         each column expression is `rows.<key>` (member access over the list),
-        which is exactly how the renderer binds columns to fields."""
+        which is exactly how the renderer binds columns to fields.
+
+        Row cap: an unbounded estate would emit a multi-MB program literal the
+        browser parses on every render. Over `cap` rows the table is wrapped
+        in a Card with a visible "first N of M" note — truncated loudly, never
+        silently (the emitter contract)."""
         if not rows:
             return self.text("No rows.")
+        if cap and len(rows) > cap:
+            note = self.text(f"Showing the first {cap} of {len(rows)} rows — "
+                             "narrow the filter or department lens for the rest.")
+            inner = self.table(columns, rows[:cap])
+            return self.card([note, inner])
         rn = self._name()
         self.stmt(rn, _rows_literal(rows))
         cols = []
