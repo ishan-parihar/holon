@@ -230,12 +230,17 @@ def objectives_and_gaps(home: Any, *, venture: str | None = None) -> dict[str, A
             "processes": [],
         }
 
+    from holon.graph import dag as dag_engine
     from holon.graph.loader import load_workspace_graph
     from holon.graph.qa_auditor import build_qa_report, build_tree, render_tree_text
     from holon.graph.validator import validate_workspace
 
     graph = load_workspace_graph(root, venture=venture)
     report = validate_workspace(graph)
+    dag_idx = dag_engine.build(graph)
+    dag_cp = dag_engine.critical_path(dag_idx)
+    dag_frontier = dag_engine.execution_frontier(dag_idx)
+    dag_proposals = dag_engine.missing_process_proposals(dag_idx)
     qa = build_qa_report(graph, report)
     tree_nodes = build_tree(graph, report)
 
@@ -269,12 +274,16 @@ def objectives_and_gaps(home: Any, *, venture: str | None = None) -> dict[str, A
 
     def _tree_to_dict(node: Any) -> dict[str, Any]:
         return {
-            "id": node.id,
-            "ns": node.ns,
+            "id": node.qid,
+            "ns": node.qid.rsplit(":", 1)[0] if ":" in node.qid else "",
             "kind": node.kind,
             "title": node.title,
             "state": node.state,
             "gap_count": node.gap_count,
+            "attachments": [
+                {"rel": r, "qid": q, "state": s, "title": t}
+                for r, q, s, t in (node.attachments or [])
+            ],
             "children": [_tree_to_dict(c) for c in (node.children or [])],
         }
 
@@ -289,6 +298,13 @@ def objectives_and_gaps(home: Any, *, venture: str | None = None) -> dict[str, A
         "tree": [_tree_to_dict(n) for n in tree_nodes],
         "tree_text": render_tree_text(graph, report),
         "processes": list(qa.get("processes") or qa.get("process_report") or []),
+        "dag": {
+            "critical_path": dag_cp,
+            "top_bottlenecks": dag_engine.top_bottlenecks(dag_idx, limit=8),
+            "frontier": dag_frontier["counts"],
+            "missing_process_proposals": dag_proposals,
+            "attainment": dag_engine.compute_attainment(dag_idx),
+        },
     }
 
 

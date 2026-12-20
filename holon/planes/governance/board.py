@@ -21,6 +21,7 @@ from typing import Any
 
 from holon.core.secrets import is_sensitive_path
 from holon.core.topology import TopologyPaths, layout_mode
+from holon.graph import dag as dag_engine
 from holon.graph import loader as graph_loader
 from holon.graph import qa_auditor
 from holon.graph import validator as graph_validator
@@ -482,6 +483,16 @@ def generate_board_pack(
         for cf in audit_report.findings[:6]:
             s3_lines.append(f"- `[{cf.severity.upper()} {cf.code}]` `{cf.repo}` `{cf.entity_id}`: {cf.message}")
 
+    # DAG engine view (Phase 13B): critical path, bottlenecks, frontier, proposals.
+    dag_idx = dag_engine.build(graph)
+    dag_cp = dag_engine.critical_path(dag_idx)
+    dag_bottlenecks = dag_engine.top_bottlenecks(dag_idx, limit=8)
+    dag_frontier = dag_engine.execution_frontier(dag_idx)
+    dag_attainment = dag_engine.compute_attainment(dag_idx)
+    dag_proposals = dag_engine.missing_process_proposals(dag_idx)
+    dag_measured = sum(1 for r in dag_attainment.values() if r["attainment"] is not None)
+    dag_unmeasured = len(dag_attainment) - dag_measured
+
     # Section 4: Decision Queue (highest priority — human-gated ONLY)
     s4_lines = ["## 4. Decision Queue (Human-Gated Only)", ""]
     if decisions:
@@ -494,6 +505,47 @@ def generate_board_pack(
             s4_lines.append("")
     else:
         s4_lines.append("Queue clear — no human-gated decisions pending.")
+
+    # Section 3b: DAG Critical Path & Missing-Process Proposals
+    s3b_lines = [
+        "## 3b. DAG Critical Path & Missing-Process Proposals",
+        "",
+        f"- Critical path: **{dag_cp['length']}** node(s)"
+        + (f" — `{' -> '.join(dag_cp['chain'][:10])}`" + (" ..." if len(dag_cp["chain"]) > 10 else "")
+           if dag_cp["chain"] else " — (empty DAG)"),
+        (
+            f"- Frontier: {dag_frontier['counts']['ready']} ready | "
+            f"{dag_frontier['counts']['missing_infra']} blocked_by_missing_infra | "
+            f"{dag_frontier['counts']['waiting']} waiting_on_deps"
+        ),
+        f"- Attainment: {dag_measured} measured / {dag_unmeasured} N/A (no KPI data) "
+        f"| Cycles: {len(dag_cp.get('cycles') or [])} | Depth violations: {len(dag_engine.depth_violations(dag_idx))}",
+        "",
+        "Top bottlenecks (building/fixing unblocks the most downstream work):",
+    ]
+    if dag_bottlenecks:
+        s3b_lines.append("| Node | Kind | Repo | Unblocks | Objectives | Repos |")
+        s3b_lines.append("|---|---|---|---|---|---|")
+        for b in dag_bottlenecks[:8]:
+            s3b_lines.append(
+                f"| `{b['qid']}` | {b['kind']} | `{b['ns']}` | {b['downstream_count']} | "
+                f"{b['objectives_unlocked']} | {len(b['repos_affected'])} |"
+            )
+    else:
+        s3b_lines.append("- (no bottleneck nodes)")
+    s3b_lines.append("")
+    s3b_lines.append(f"Missing-process proposals ({len(dag_proposals)} leaf OB-* with 0 enacting P-*):")
+    if dag_proposals:
+        for prop in dag_proposals[:10]:
+            s3b_lines.append(
+                f"- `{prop['objective_id']}` [{prop['repo']}] {prop['title']} "
+                f"→ `{prop['suggested_lane']}` lane (model={prop['mental_model']}, "
+                f"blocks {prop['blocking_downstream_count']} downstream)"
+            )
+        if len(dag_proposals) > 10:
+            s3b_lines.append(f"- ... +{len(dag_proposals) - 10} more (see `evidence/dag.json`)")
+    else:
+        s3b_lines.append("- (none — every leaf objective has an enacting process)")
 
     # Section 5: Autonomous Changes FYI
     s5_lines = ["## 5. Autonomous Changes FYI (No Approval Needed)", ""]
@@ -538,6 +590,7 @@ def generate_board_pack(
         ("Executive Delta", "\n".join(s1_lines), 1),
         ("Objective Tree", "\n".join(s2_lines), 4),
         ("Alignment Matrix", "\n".join(s3_lines), 3),
+        ("DAG Critical Path", "\n".join(s3b_lines), 3),
         ("Decision Queue", "\n".join(s4_lines), 0),
         ("Autonomous FYI", "\n".join(s5_lines), 2),
         ("Shared-Service ROI", "\n".join(s6_lines), 5),
@@ -554,6 +607,16 @@ def generate_board_pack(
         "immune_clusters.json": {"clusters": clusters, "total_incidents": len(all_incidents)},
         "autonomy_leverage.json": {"leverage": leverage, "graduated_trials": graduated_trials},
         "kernel_mutations.json": {"mutations": mutations},
+        "dag.json": {
+            "critical_path": dag_cp,
+            "top_bottlenecks": dag_bottlenecks,
+            "frontier": dag_frontier,
+            "attainment": dag_attainment,
+            "missing_process_proposals": dag_proposals,
+            "depth_violations": [
+                {"qid": q, "depth": d} for q, d in dag_engine.depth_violations(dag_idx)
+            ],
+        },
     }
 
     pack_json: dict[str, Any] = {
@@ -591,6 +654,16 @@ def generate_board_pack(
             "mutations_rolled_back": len(rolled),
         },
         "shared_services": service_roi,
+        "dag": {
+            "critical_path_length": dag_cp["length"],
+            "critical_path": dag_cp["chain"],
+            "cycles": dag_cp.get("cycles") or [],
+            "frontier": dag_frontier["counts"],
+            "attainment_measured": dag_measured,
+            "attainment_unmeasured": dag_unmeasured,
+            "top_bottlenecks": dag_bottlenecks[:5],
+            "missing_process_proposals": len(dag_proposals),
+        },
         "evidence_files": sorted(evidence.keys()),
     }
 

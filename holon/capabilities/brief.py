@@ -15,7 +15,8 @@ from typing import Any
 
 from holon.core.secrets import is_sensitive_path
 from holon.core.topology import TopologyPaths
-from holon.graph import context_inject, loader as graph_loader, validator as graph_validator
+from holon.graph import context_inject, dag as dag_engine
+from holon.graph import loader as graph_loader, validator as graph_validator
 
 _MARKER_RE = re.compile(
     r"<!--\s*genome:begin\s+([A-Za-z0-9_.:-]+)\s*-->\n?(.*?)<!--\s*genome:end\s+\1\s*-->",
@@ -365,6 +366,12 @@ def compile_brief(
         f"{align:.1f}/100" if isinstance(align, (int, float)) else "N/A (0 OB-*)"
     )
     uninit_repos = sorted(ns for ns, sc in report.scores.items() if not getattr(sc, "initialized", True))
+
+    # DAG frontier + bottleneck + missing-process proposals (read-only, honest N/A).
+    dag_idx = dag_engine.build(graph)
+    frontier = dag_engine.execution_frontier(dag_idx, scope=graph_scope)
+    bottlenecks = dag_engine.top_bottlenecks(dag_idx, limit=3)
+    proposals = dag_engine.missing_process_proposals(dag_idx)
     next_cmds = {
         "board": "`holon board pack`, `holon board list`, `holon board decide`",
         "ceo": "`holon graph validate --all`, `holon evolve due --altitude ceo`, `holon board pack`",
@@ -380,6 +387,17 @@ def compile_brief(
         (
             f"- Pending gates: {delta['pending_gates']} | Open incidents: {delta['open_incidents']} "
             f"(clusters={delta['cross_venture_clusters']}) | Due evolutions: {delta['due_evolutions']}"
+        ),
+        (
+            f"- DAG frontier: {frontier['counts']['ready']} ready | "
+            f"{frontier['counts']['missing_infra']} need process infra | "
+            f"{frontier['counts']['waiting']} waiting on deps | "
+            f"missing-process proposals: {len(proposals)}"
+        ),
+        *(
+            [f"- Top bottleneck: `{bottlenecks[0]['qid']}` unblocks "
+             f"{bottlenecks[0]['downstream_count']} node(s)"]
+            if bottlenecks else []
         ),
         f"- Next commands: {next_cmds[alt]}",
     ]
@@ -407,6 +425,12 @@ def compile_brief(
         "alignment_score": round(float(align), 1) if isinstance(align, (int, float)) else None,
         "alignment_label": align_label,
         "uninitialized_repos": uninit_repos,
+        "dag": {
+            "frontier": frontier["counts"],
+            "top_bottlenecks": bottlenecks,
+            "missing_process_proposals": len(proposals),
+            "critical_path_length": dag_engine.critical_path(dag_idx)["length"],
+        },
         "inventory": inv,
         "delta": delta,
         "markdown": markdown,

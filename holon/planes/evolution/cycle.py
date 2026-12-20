@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from holon.core.topology import TopologyPaths
-from holon.planes.evolution.briefs import compile_evolution_brief
+from holon.planes.evolution.briefs import compile_evolution_brief, dag_context
 from holon.planes.evolution.constitutional_gate import (
     default_kernel_gate_db_path,
     list_mutations,
@@ -91,6 +91,10 @@ def _enqueue_due_evolutions(
                 f"{c['failure_class']} across {','.join(c['ventures'])} ({c['total_hits']} hits)"
                 for c in clusters
             ]
+        if t.altitude == "hod":
+            home_root = getattr(getattr(kernel, "home", None), "root", None)
+            if home_root is not None:
+                ctx.update(dag_context(home_root, t.scope_id))
         brief_md = compile_evolution_brief(
             t.altitude,
             t.scope_id,

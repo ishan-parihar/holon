@@ -13,6 +13,7 @@ from holon.cli._core import _out, arg, command
 from holon.planes.evolution import (
     autonomy_leverage_report,
     compile_evolution_brief,
+    dag_context,
     default_crystallize_db_path,
     default_evolution_db_path,
     default_kernel_gate_db_path,
@@ -140,6 +141,7 @@ def cmd_evolve_brief(args, k):
                 for i in inc[:10]
             ],
         }
+        ctx.update(dag_context(home, args.scope))
     brief_md = compile_evolution_brief(
         args.altitude,
         args.scope,

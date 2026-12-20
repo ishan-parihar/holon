@@ -11,7 +11,7 @@ Contains:
 
 from __future__ import annotations
 
-from holon.planes.evolution.briefs import compile_evolution_brief
+from holon.planes.evolution.briefs import compile_evolution_brief, dag_context
 from holon.planes.evolution.cycle import run_control_plane_cycle
 from holon.planes.evolution.constitutional_gate import (
     DEFAULT_SLO_TOLERANCES,
@@ -79,6 +79,7 @@ __all__ = [
     "TRIAL_STATUSES",
     "autonomy_leverage_report",
     "compile_evolution_brief",
+    "dag_context",
     "create_trial",
     "default_crystallize_db_path",
     "default_evolution_db_path",

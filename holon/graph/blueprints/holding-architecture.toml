@@ -101,6 +101,10 @@ quarantine = "stale"
 compounds = { to = "axis", min = 1, inverse = "compounded-by", taint = ["superseded"] }
 moves = { to = "vector", min = 1, inverse = "moved-by" }
 drives = { to = "drive", max = 2, required_in = ["committed"], inverse = "enacted-by" }
+depends_on = { to = "initiative|objective|process", external = true, external_ns = ["*"] }
+enables = { to = "objective|initiative|process", external = true, external_ns = ["*"] }
+feeds = { to = "objective|initiative|process", external = true, external_ns = ["*"] }
+blocks = { to = "objective|initiative|process", external = true, external_ns = ["*"] }
 
 [[kinds.initiative.rules]]
 code = "E512"
