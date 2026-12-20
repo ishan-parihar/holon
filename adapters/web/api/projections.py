@@ -209,11 +209,14 @@ def alerts(home: Path, *, since: str | None = None, limit: int = 200) -> list[di
 def brief(home: Path, *, altitude: str = "ceo", dept: str | None = None,
           process: str | None = None, budget: int | None = None) -> dict:
     """Live BriefPayload JSON — the same compiler `holon brief`/`holon enter` use."""
-    from holon.capabilities.brief import compile_brief_v2
+    from holon.capabilities.brief import _scope_label_for, compile_brief_v2
     from holon.execution.brief_context import collect_brief_context
     alt = altitude if altitude in ("ceo", "hod", "employee") else "ceo"
-    scope_label = f"dept:{dept}" if dept else ("holding" if alt == "ceo" else "")
-    ctx = collect_brief_context(home, altitude=alt, scope_label=scope_label or "holding",
+    # Same shard label `holon brief` computes (`venture:<slug>` etc.) — a
+    # `dept:` label made `run_stats_for_scope` miss the shard and report
+    # runs=0 where every other surface reported the real count (Sprint 8).
+    scope_label = _scope_label_for(home, dept, None)
+    ctx = collect_brief_context(home, altitude=alt, scope_label=scope_label,
                                 dept_slug=dept, process_id=process)
     return compile_brief_v2(home, altitude=alt, dept=dept, process=process,
                             budget_chars=budget, ctx=ctx)
