@@ -112,10 +112,48 @@ if_present = ["next_rung"]
 then_non_empty = ["axis"]
 message = "{id}.axis is empty while next_rung is set: a rung must name the axis it raises, or it is a claim on any axis at all"
 
+# genome v3 (Sprint 4): holdco-level SMART objectives and PR-* processes. These
+# mirror the venture-architecture v3 fields so `holding/objectives/OB-*` and
+# `holding/processes/PR-*` records lint against the same contract; promotion
+# past draft is Chair-only via `holon board promote-objective`.
+[kinds.objective]
+path = "objectives"
+id = "OB-{n:03}"
+fields = { owner_repo = "text", owner_role = "text", metric = "text", baseline = "text", target = "text", unit = "text", deadline = "text", evidence_source = "text", assumptions = "text", child_ids = "text", failure_modes = "text", anti_goals = "text", kill_criteria = "text", bound_processes = "text", bound_guards = "text", bound_adrs = "text", board_approval_ref = "text" }
+states = ["draft", "proposed", "approved", "active", "blocked", "achieved", "retired"]
+transitions = { draft = ["proposed", "retired"], proposed = ["approved", "draft", "retired"], approved = ["active", "blocked", "retired"], active = ["achieved", "blocked", "retired"], blocked = ["active", "retired"], achieved = ["retired"], retired = [] }
+human_only = ["approved", "retired"]
+evidence_on = ["achieved"]
+
+[kinds.objective.relations]
+decomposes_from = { to = "objective", inverse = "decomposed_into" }
+aligns_to = { to = "initiative", external = true, external_ns = ["holding"] }
+depends_on = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+feeds = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+blocks = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+enables = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+
+[kinds.process]
+path = "processes"
+id = "PR-{n:03}"
+fields = { lane = "enum:script|agent|hybrid", entry = "text", owner_role = "text", external_action_clause = "text", shared_util = "bool", objective_ids = "text", mode = "enum:deterministic|agentic|hybrid", entrypoint = "text", step_kinds = "text", schedule_or_trigger = "text", telemetry_schema = "text", report_path = "text", contract_clause_id = "text", external_action = "bool", adr_ids = "text", guard_ids = "text" }
+states = ["proposed", "active", "shadow", "crystallizing", "deprecated", "retired"]
+transitions = { proposed = ["active", "shadow", "retired"], active = ["shadow", "crystallizing", "deprecated", "retired"], shadow = ["active", "deprecated", "retired"], crystallizing = ["active", "deprecated", "retired"], deprecated = ["retired"], retired = [] }
+
+[kinds.process.relations]
+enacts = { to = "objective", inverse = "enacted_by" }
+constrained_by = { to = "adr", inverse = "constrains" }
+guarded_by = { to = "guard", inverse = "guards" }
+consumes_feed = { to = "feed", external = true, external_ns = ["*"] }
+depends_on = { to = "process|objective|initiative", external = true, external_ns = ["*"] }
+feeds = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+enables = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+blocks = { to = "objective|process|initiative", external = true, external_ns = ["*"] }
+
 [kinds.adr]
 path = "adrs"
 id = "AD-{n:03}"
-fields = { decision = "text", rationale = "text", binding = "text", waiver = "text", waiver_expires = "date" }
+fields = { decision = "text", rationale = "text", binding = "text", waiver = "text", waiver_expires = "date", date = "date", test = "text" }
 states = ["proposed", "active", "superseded", "deprecated"]
 transitions = { proposed = ["active", "deprecated"], active = ["superseded", "deprecated"], superseded = [], deprecated = [] }
 

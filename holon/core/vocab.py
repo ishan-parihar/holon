@@ -183,6 +183,10 @@ FAILURE_CLASSES = (
     # `PI_AI_ERROR: the request failed after the response had started`, all classed `unknown`
     # because no pattern named the signature. Transient => the agent budget, same as rate_limit.
     "provider_error",
+    # A run wrote where its altitude's guardrail wall forbids (policy.check_write_access):
+    # the snapshot guard reverted the bytes and quarantined the patch. Not a harness fault —
+    # the work itself is suspect, so it is never retried as an agent failure.
+    "guardrail_violation",
 )
 # HOW A FAILURE IS DISPOSED OF, which is a different question from what broke.
 #
@@ -263,6 +267,12 @@ EXECUTIVE = "executive"
 # `hr hire`/`reassign`/`fire` were all `actor=chair`, so "HODs orchestrate their department" was
 # not a screen to add but an authority that did not exist.
 ACTOR_CLASSES = ("chair", "hod", "employee", "intake", "any", "kernel")
+
+# ── approval routing (the 4-tier autonomy router) ────────────────────────
+# Where a plan's approve stage is routed. `policy_auto` is the zero-friction lane: the
+# kernel records `decided_by="policy:process_autonomy"` and advances to execute without a
+# human wait; `hod`/`ceo`/`chair` are the altitude queues, never a silent default to the Chair.
+APPROVAL_ROUTES = ("policy_auto", "hod", "ceo", "chair")
 
 # ── memory ───────────────────────────────────────────────────────────────
 MEMORY_KINDS = ("fact", "decision", "constraint", "preference", "lesson", "open_question", "glossary", "artifact")

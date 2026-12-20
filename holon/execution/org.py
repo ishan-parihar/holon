@@ -509,8 +509,18 @@ class Org:
             self._event("employee", eid, e["driver"], driver, f"set-driver: {reason}")
         return self.employee(eid)
 
-    def set_status(self, eid: str, status: str, reason: str) -> dict:
+    def set_status(self, eid: str, status: str, reason: str, actor=None) -> dict:
+        """Pause/activate/retire-style status write. When `actor` is given the same scope rule
+        as `fire` applies: a head acts inside their own department and may never touch the
+        department's HEAD — vacating a headship is the Chair's (a head who could pause their
+        own replacement could rule by attrition). `actor=None` is the kernel/Chair path."""
         e = self.employee(eid)
+        if actor is not None:
+            self._require_department(actor, e.get("dept") or "")
+            if (e.get("is_head") or "head" in (e.get("roles") or [])) \
+                    and actor != CHAIR:
+                raise PermissionError(
+                    f"{e.get('name')} is a department head: only the Chair changes a head's status")
         with write_txn(self.conn):
             self.conn.execute("UPDATE employees SET status=? WHERE id=?", (status, eid))
             self._event("employee", eid, e["status"], status, reason)

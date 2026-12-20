@@ -40,6 +40,9 @@ PROTECTED_GATE_PATHS: tuple[str, ...] = (
     "holon/planes/evolution/constitutional_gate.py",
     "holon/planes/governance/authority.py",
     "holon/planes/governance/contracts.py",
+    "holon/execution/isolation.py",
+    "holon/integrity/imports.py",
+    "holon/execution/policy.py",
 )
 
 DEFAULT_SLO_TOLERANCES: dict[str, float] = {
@@ -259,9 +262,19 @@ def run_constitutional_checks(
     baseline_slo: dict[str, Any] | None = None,
     tolerances: dict[str, float] | None = None,
     allow_self_amend: bool = False,
+    adr_ref: str | None = None,
     timeout_s: float = 120.0,
 ) -> dict[str, Any]:
-    """Run all 6 fail-closed constitutional gates on the mutation's isolated worktree."""
+    """Run all 6 fail-closed constitutional gates on the mutation's isolated worktree.
+
+    Touching any of `PROTECTED_GATE_PATHS` requires BOTH `allow_self_amend=True`
+    and a non-empty `adr_ref` naming the approved ADR that authorizes the
+    self-amendment; the pair is written into the mutation manifest
+    (`gates_json`) and surfaced as a Chair notice — a protected-path change is
+    never silent. Every other kernel file flows through the same six gates
+    without this extra bar, so CEO evolution of the ~179 unprotected files is
+    not blocked.
+    """
     conn = _connect(Path(db_path))
     try:
         row = conn.execute("SELECT * FROM kernel_mutations WHERE id = ?", (mutation_id,)).fetchone()
@@ -282,13 +295,32 @@ def run_constitutional_checks(
     gates: dict[str, dict[str, Any]] = {}
     failed_gates: list[str] = []
 
-    # Gate 1: Protected-gate tamper check.
+    # Gate 1: Protected-gate tamper check. `allow_self_amend` alone is not
+    # enough: the amendment must name the ADR that authorized it, and the pair
+    # is recorded in the manifest as a Chair notification — never silent.
     touched_protected = [f for f in changed if f in PROTECTED_GATE_PATHS]
-    if touched_protected and not allow_self_amend:
+    adr_ref = (adr_ref or "").strip()
+    chair_notice = None
+    if touched_protected:
+        chair_notice = {
+            "kind": "protected_gate_amendment",
+            "mutation_id": mutation_id,
+            "files": touched_protected,
+            "allow_self_amend": allow_self_amend,
+            "adr_ref": adr_ref or None,
+            "notice": ("Chair: kernel mutation " + mutation_id + " amends protected "
+                       "constitutional path(s) " + ", ".join(touched_protected)
+                       + (f" under ADR {adr_ref}" if adr_ref else " WITHOUT an adr_ref")),
+        }
+    if touched_protected and (not allow_self_amend or not adr_ref):
         gates["protected_gate_tamper"] = {
             "status": "failed",
             "files": touched_protected,
-            "reason": "protected constitutional files modified without allow_self_amend=True",
+            "allow_self_amend": allow_self_amend,
+            "adr_ref": adr_ref or None,
+            "chair_notice": chair_notice,
+            "reason": ("protected constitutional files modified without BOTH "
+                       "allow_self_amend=True and an adr_ref naming the approving ADR"),
         }
         failed_gates.append("protected_gate_tamper")
     else:
@@ -296,6 +328,8 @@ def run_constitutional_checks(
             "status": "passed",
             "files": touched_protected,
             "allow_self_amend": allow_self_amend,
+            "adr_ref": adr_ref or None,
+            "chair_notice": chair_notice,
         }
 
     # Gate 2: Python >= 3.11 AST + PEP 701 syntax check.

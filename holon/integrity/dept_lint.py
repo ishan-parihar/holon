@@ -405,6 +405,34 @@ def adr_guard_findings(repo: Path, slug: str, scope: str) -> list[dict]:
 # 4. runtime_snapshot passthrough checks
 # ---------------------------------------------------------------------------
 
+def _scope_key(scope: str) -> str:
+    """Normalize a scope spelling (`holding`, `venture:x`, `x`) for comparison."""
+    s = str(scope or "").strip()
+    if ":" not in s and s != "holding":
+        s = f"venture:{s}"
+    return s
+
+
+def _dept_scope(home: Path, dept_slug: str | None) -> str:
+    """Attribute a department slug to a lint scope. `executive`/empty is the
+    org-level holding scope; a slug matching a venture/service repo dir gets
+    that scope; anything else is treated as a venture (departments are
+    venture-shaped by construction)."""
+    slug = str(dept_slug or "").strip()
+    if not slug or slug == "executive":
+        return "holding"
+    try:
+        from holon.core.topology import TopologyPaths
+        tp = TopologyPaths(home)
+        if tp.service(slug).is_dir():
+            return f"service:{slug}"
+        if tp.venture(slug).is_dir():
+            return f"venture:{slug}"
+    except Exception:
+        pass
+    return f"venture:{slug}"
+
+
 def _norm(s: str) -> str:
     base = s.replace("\\", "/").rsplit("/", 1)[-1]
     for suf in (".py", ".sh", ".toml", ".md"):
@@ -435,17 +463,29 @@ def runtime_findings(repo: Path, slug: str, scope: str,
     if not runtime_snapshot:
         return []
     out: list[dict] = []
-    live: set[str] = set()
+    known = _process_names(repo)
+    live: list[tuple[str, str | None]] = []
     for coll in ("adopted_automations", "schedules"):
         for item in runtime_snapshot.get(coll) or ():
             if isinstance(item, str):
-                live.add(_norm(item))
+                live.append((item, None))
             elif isinstance(item, dict):
+                name = ""
                 for k in ("name", "unit", "entrypoint", "script", "command", "id", "slug"):
                     if item.get(k):
-                        live.add(_norm(str(item[k])))
-    known = _process_names(repo)
-    for name in sorted(live):
+                        name = str(item[k])
+                        break
+                live.append((name, item.get("owner_scope")))
+    seen_names: set[str] = set()
+    for name, owner_scope in live:
+        # Scope filter (Sprint 4.5): an automation attributed to another scope is
+        # that scope's orphan to report, never this one's.
+        if owner_scope and _scope_key(owner_scope) != _scope_key(scope):
+            continue
+        name = _norm(name)
+        if name in seen_names:
+            continue
+        seen_names.add(name)
         # Cron-syntax fragments ("2", "@reboot", "*/5") leak in from crontab
         # backend rows; they are schedule fields, not automation names.
         if not name or len(name) < 3 or name.isdigit() or name.startswith("@") \
@@ -460,6 +500,9 @@ def runtime_findings(repo: Path, slug: str, scope: str,
                 context_refs=[name],
             ))
     for t in runtime_snapshot.get("unlinked_tasks") or ():
+        if isinstance(t, dict) and t.get("owner_scope") \
+                and _scope_key(str(t["owner_scope"])) != _scope_key(scope):
+            continue
         tid = str(t.get("id") if isinstance(t, dict) else t)
         out.append(_finding(
             "warning", f"dept.{slug}.runtime.unlinked-task", scope,
@@ -502,26 +545,62 @@ def build_runtime_snapshot(home: Path | str, scope: str | None = None) -> dict[s
     try:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
+        # dept_id -> slug, so every live row can be attributed to the scope that
+        # owns it (Sprint 4.5: a venture's timer is the venture's orphan to
+        # report, never the holding scope's).
+        dept_slugs: dict[str, str] = {}
+        if "departments" in tables:
+            try:
+                dept_slugs = {r[0]: r[1] for r in conn.execute(
+                    "SELECT id, slug FROM departments")}
+            except Exception:
+                dept_slugs = {}
+        home_p = Path(home)
+
+        def _scope_of(dept_id) -> str:
+            # Unattributed rows (NULL dept_id) are org/estate-level: they belong
+            # to the holding scope, so a venture lint never inherits them.
+            return _dept_scope(home_p, dept_slugs.get(dept_id))
+
         if "adopted_automations" in tables:
-            snap["adopted_automations"] = [
-                {"unit": row[0], "purpose": row[1]}
-                for row in conn.execute("SELECT unit, purpose FROM adopted_automations")
-            ]
+            try:
+                cols = [r[1] for r in conn.execute("PRAGMA table_info(adopted_automations)")]
+                has_dept = "dept_id" in cols
+                sel = "unit, purpose" + (", dept_id" if has_dept else "")
+                snap["adopted_automations"] = [
+                    {"unit": row[0], "purpose": row[1],
+                     "owner_scope": _scope_of(row[2] if has_dept else None)}
+                    for row in conn.execute(f"SELECT {sel} FROM adopted_automations")
+                ]
+            except Exception:
+                snap["adopted_automations"] = []
         if "schedules" in tables:
             try:
-                snap["schedules"] = [
-                    dict(zip((c[1] for c in conn.execute("PRAGMA table_info(schedules)")), row))
-                    for row in conn.execute("SELECT * FROM schedules")
-                ]
+                rows = [dict(zip((c[1] for c in conn.execute("PRAGMA table_info(schedules)")), row))
+                        for row in conn.execute("SELECT * FROM schedules")]
+                emp_dept: dict[str, str | None] = {}
+                if "employees" in tables:
+                    try:
+                        emp_dept = {r[0]: r[1] for r in conn.execute(
+                            "SELECT id, dept_id FROM employees")}
+                    except Exception:
+                        emp_dept = {}
+                for r in rows:
+                    dept_id = emp_dept.get(str(r.get("employee_id") or ""))
+                    r["owner_scope"] = _scope_of(dept_id) if dept_id else None
+                snap["schedules"] = rows
             except Exception:
                 snap["schedules"] = []
         if "tasks" in tables:
             tcols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
             if "objective_id" in tcols:
+                has_dept_col = "dept_id" in tcols
+                sel = "id" + (", dept_id" if has_dept_col else "")
                 snap["unlinked_tasks"] = [
-                    {"id": row[0]}
+                    {"id": row[0],
+                     "owner_scope": _scope_of(row[1] if has_dept_col else None)}
                     for row in conn.execute(
-                        "SELECT id FROM tasks WHERE objective_id IS NULL "
+                        "SELECT " + sel + " FROM tasks WHERE objective_id IS NULL "
                         "AND status NOT IN ('done','failed','cancelled') LIMIT 200")
                 ]
     except Exception:

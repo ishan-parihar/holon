@@ -6,6 +6,7 @@ Thin L4 read-only CLI wiring delegating to `holon.planes.immune` and `holon.plan
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +241,10 @@ def cmd_evolve_kernel_gate(args, k):
     arg("--patch-file", dest="patch_file", default=None, help="patch file to apply via git apply"),
     arg("--apply-cmd", dest="apply_cmd", default=None, help="command run inside worktree to apply change"),
     arg("--test-cmd", dest="test_cmd", default=None, help="test command to run inside worktree"),
+    arg("--allow-self-amend", dest="allow_self_amend", action="store_true",
+        help="permit edits to the 6 PROTECTED_GATE_PATHS (requires --adr-ref)"),
+    arg("--adr-ref", dest="adr_ref", default=None,
+        help="ADR id authorizing a protected-path self-amendment (recorded in the manifest)"),
     arg("--promote", action="store_true", help="ff-merge and tag pre-evo-<id> when all gates pass"),
     arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
     mutates=True,
@@ -271,7 +276,12 @@ def cmd_evolve_kernel_mutate(args, k):
         _emit(args, payload, args.fmt, [f"{args.mut_id} [rejected] apply failed"])
         return 1
 
-    checked = run_constitutional_checks(db_path, args.mut_id, test_cmd=args.test_cmd)
+    checked = run_constitutional_checks(
+        db_path, args.mut_id, test_cmd=args.test_cmd,
+        allow_self_amend=args.allow_self_amend, adr_ref=args.adr_ref)
+    _notice = ((checked.get("gates") or {}).get("protected_gate_tamper") or {}).get("chair_notice")
+    if _notice:
+        print(f"CHAIR NOTICE: {_notice['notice']}", file=sys.stderr)
     if checked["status"] != "passed":
         subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(repo), capture_output=True)
         _emit(
