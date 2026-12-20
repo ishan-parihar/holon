@@ -657,5 +657,31 @@ class SelfReloadOnCleanDrift(unittest.TestCase):
         self.assertIn("drift_reload", [e["event"] for e in sup.events])
         self.assertNotIn("drift_self_reload", [e["event"] for e in sup.events])
 
+class ShutdownSignalHandler(unittest.TestCase):
+    """The SIGTERM/SIGINT handler must never start a thread: on Python 3.14
+    `Thread.start()` waits for the new thread's first schedule, so a handler
+    that spawns the hard-stop Timer can block on the main thread itself and
+    freeze the daemon until systemd's SIGKILL (measured live 2026-12-20/21)."""
+
+    def test_the_handler_never_starts_a_thread(self):
+        import signal
+        import unittest.mock as mock
+        home = Path(tempfile.mkdtemp())
+        sup = S.Supervisor(home, child_manager=S.ChildManager(home))
+        old_term = signal.getsignal(signal.SIGTERM)
+        old_int = signal.getsignal(signal.SIGINT)
+        try:
+            S.install_signal_handlers(sup, hard_stop_s=60.0)
+            handler = signal.getsignal(signal.SIGTERM)
+            with mock.patch.object(S.threading.Thread, "start",
+                                   side_effect=AssertionError(
+                                       "thread started inside the signal handler")):
+                handler(signal.SIGTERM, None)
+            self.assertTrue(sup._stop.is_set())
+        finally:
+            signal.signal(signal.SIGTERM, old_term)
+            signal.signal(signal.SIGINT, old_int)
+
+
 if __name__ == "__main__":
     unittest.main()
