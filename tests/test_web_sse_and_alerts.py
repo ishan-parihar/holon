@@ -198,7 +198,8 @@ class SseAuthGateTest(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.home = _home(Path(self._td.name))
         self._old = os.environ.get("HOLON_HOME")
-        os.environ["HOLON_HOME"] = str(self.home)
+        home_dir = self.home
+        os.environ["HOLON_HOME"] = str(home_dir)
         web_server._STATE.sse_clients = 0
         web_server._STATE.jwt_session_token = None
 

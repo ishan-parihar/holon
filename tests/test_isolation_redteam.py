@@ -50,7 +50,7 @@ import unittest
 
 from holon.execution.service import Kernel
 from holon.core.paths import Home
-from tests.helpers import KernelCase, REPO
+from tests.helpers import KernelCase, REPO, current_user
 from holon.execution import isolation
 
 
@@ -61,7 +61,7 @@ class RedTeam(KernelCase):
         super().setUp()
         tag = secrets.token_hex(4)
         self.broker, self.runner = f"@holon-rt-broker-{tag}", f"@holon-rt-runner-{tag}"
-        self.reconfigure(f'[isolation]\nagent_user = "{os.getlogin()}"\nbroker = "{self.broker}"\n'
+        self.reconfigure(f'[isolation]\nagent_user = "{current_user()}"\nbroker = "{self.broker}"\n'
                          f'runner = "{self.runner}"\ngrants = ["{self.workdir}"]\n')
         self.stop = threading.Event()
         me = {os.getuid()}
@@ -307,7 +307,7 @@ class RedTeam(KernelCase):
         d = self.tmp / "run"
         d.mkdir()
         (d / "brief.md").write_text("the kernel's brief")
-        isolation.share_run_dir(d, os.getlogin())
+        isolation.share_run_dir(d, current_user())
         link = d / "result.json"
         link.unlink(missing_ok=True)
         link.symlink_to("/etc/passwd")
@@ -321,13 +321,13 @@ class RedTeam(KernelCase):
         d = self.tmp / "run2"
         d.mkdir()
         (d / "brief.md").write_text("brief")
-        isolation.share_run_dir(d, os.getlogin())
+        isolation.share_run_dir(d, current_user())
         acl = subprocess.run(["getfacl", "-p", str(d)], capture_output=True, text=True).stdout
         self.assertIn("flags: --t", acl, "sticky: the agent cannot remove the kernel's files")
-        self.assertIn(f"user:{os.getlogin()}:rwx", acl)
+        self.assertIn(f"user:{current_user()}:rwx", acl)
         self.assertIn("other::---", acl)
         file_acl = subprocess.run(["getfacl", "-p", str(d / "brief.md")], capture_output=True, text=True).stdout
-        self.assertIn(f"user:{os.getlogin()}:r--", file_acl, "read-only, never the pen")
+        self.assertIn(f"user:{current_user()}:r--", file_acl, "read-only, never the pen")
 
 
 class Reach(KernelCase):
@@ -356,7 +356,7 @@ class Reach(KernelCase):
         payload.write_bytes(b"payload")
         launcher.chmod(0o755)
         self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                        f"\n[isolation]\nagent_user = \"{os.getlogin()}\"\n"
+                                        f"\n[isolation]\nagent_user = \"{current_user()}\"\n"
                                         f"runner = \"@hb-runner\"\nbroker = \"@hb-broker\"\n")
         (self.home.drivers_dir / f"hb.toml").write_text(
             f'name = "hb"\ncommand = "{launcher}"\nresult = "file"\n')
@@ -393,7 +393,7 @@ class Reach(KernelCase):
         tool.write_text("#!/bin/sh\necho '{}'\n")
         tool.chmod(0o755)
         self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                        "\n[isolation]\nagent_user = \"%s\"\n" % os.getlogin() +
+                                        "\n[isolation]\nagent_user = \"%s\"\n" % current_user() +
                                         "\n[scope.dept.career]\n"
                                         f"roots = [\"{self.tmp}/dept\"]\n"
                                         f"commands = [\"{tool} --doctor\"]\n")
@@ -423,7 +423,7 @@ class Reach(KernelCase):
         (self.tmp / "dept").mkdir(parents=True)
         (self.tmp / "tools" / "bin").mkdir(parents=True)
         base = self.pipeline + "\n" + self.config + \
-               "\n[isolation]\nagent_user = \"%s\"\n" % os.getlogin() + \
+               "\n[isolation]\nagent_user = \"%s\"\n" % current_user() + \
                "\n[scope.dept.career]\n" + f"roots = [\"{self.tmp}/dept\"]\n"
         self.home.config_file.write_text(base)
         self.k = Kernel(self.home)
@@ -455,7 +455,7 @@ class Reach(KernelCase):
                        env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
         self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                        "\n[isolation]\nagent_user = \"%s\"\n" % os.getlogin() +
+                                        "\n[isolation]\nagent_user = \"%s\"\n" % current_user() +
                                         "\n[scope.dept.pool]\n"
                                         f"roots = [\"{repo}/pool\"]\n")
         self.k = Kernel(self.home)
@@ -490,7 +490,7 @@ class Reach(KernelCase):
         cfg = Path("~/.gitconfig").expanduser()
         cfg_existed = cfg.is_file()
         self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                        "\n[isolation]\nagent_user = \"%s\"\n" % os.getlogin() +
+                                        "\n[isolation]\nagent_user = \"%s\"\n" % current_user() +
                                         "\n[scope.dept.pool]\n"
                                         f"roots = [\"{repo}/pool\"]\n")
         self.k = Kernel(self.home)
@@ -519,7 +519,7 @@ class Reach(KernelCase):
         try:
             (outside / "pool").mkdir(parents=True, exist_ok=True)
             self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                            "\n[isolation]\nagent_user = \"%s\"\n" % os.getlogin() +
+                                            "\n[isolation]\nagent_user = \"%s\"\n" % current_user() +
                                             "\n[scope.dept.pool]\n"
                                             f"roots = [\"{outside}/pool\"]\n")
             self.k = Kernel(self.home)
@@ -547,7 +547,7 @@ class Reach(KernelCase):
         tool.write_text("#!/bin/sh\necho '{}'\n")
         tool.chmod(0o755)
         self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                        "\n[isolation]\nagent_user = \"%s\"\n" % os.getlogin())
+                                        "\n[isolation]\nagent_user = \"%s\"\n" % current_user())
         d = self.home.bylaws_units_dir
         d.mkdir(parents=True, exist_ok=True)
         (d / "fact.toml").write_text(
@@ -588,7 +588,7 @@ class Reach(KernelCase):
         tool.write_text("#!/bin/sh\necho '{}'\n")
         tool.chmod(0o755)
         self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                        f"\n[isolation]\nagent_user = \"{os.getlogin()}\"\n")
+                                        f"\n[isolation]\nagent_user = \"{current_user()}\"\n")
         d = self.home.bylaws_units_dir
         d.mkdir(parents=True, exist_ok=True)
         # a department that exists but is not named in pool_of: the unit is pooled by nobody
@@ -726,7 +726,7 @@ class Reach(KernelCase):
         for other in ("0.89", "0.98"):
             (root / "builds" / "versions" / other).mkdir(parents=True, exist_ok=True)
         # the plan's own directives, in the plan's own order, for this layout only
-        agent = os.getlogin()
+        agent = current_user()
         chain = [(root, "x"), (root / "builds", "x"), (root / "builds" / "versions", "x"), (v, "x")]
         for d, mode in chain:
             subprocess.run(["setfacl", "-m", f"u:{agent}:{mode}", str(d)], check=True)
@@ -772,7 +772,7 @@ class Reach(KernelCase):
         tool.chmod(0o755)
         (shared / "secret.txt").write_text("do not read\n")
         self.home.config_file.write_text(self.pipeline + "\n" + self.config +
-                                        f"\n[isolation]\nagent_user = \"{os.getlogin()}\"\n"
+                                        f"\n[isolation]\nagent_user = \"{current_user()}\"\n"
                                         f'runner = "@attack6-runner"\nbroker = "@attack6-broker"\n')
         d = self.home.bylaws_units_dir
         d.mkdir(parents=True, exist_ok=True)
@@ -786,7 +786,7 @@ class Reach(KernelCase):
         units.sync(self.k)
         plan = isolation.setup_plan(self.k)
         self.k.close()
-        agent = os.getlogin()
+        agent = current_user()
         acl = [" ".join(c) for c in plan["acl"]]
         bin_dir, binary = str(shared / "bin"), str(tool)
         # the target pass grants the directory and the file, and it comes after every deny on them
@@ -885,7 +885,7 @@ class ApplyVerifies(KernelCase):
         # neutral starting point — the plan's own setfacl then works against whatever is there,
         # and the guard would be measuring the tree's history instead of the plan.
         subprocess.run(["setfacl", "-b", "-k", str(granted)], check=True)
-        agent = os.getlogin()
+        agent = current_user()
         self.home.config_file.write_text(
             self.pipeline + f"\n[isolation]\nagent_user = \"{agent}\"\nreads = [\"{granted}\"]\n")
         self.k.close()
@@ -919,7 +919,7 @@ class ApplyVerifies(KernelCase):
                           "derived from a fresh instance id), and `apply` sends the agent's "
                           "repairs through the runner: the socket would be measured, not the plan")
         self.assertEqual(isolation.apply(plan), [], "the plan applied cleanly")
-        subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:x,m::-", str(granted)], check=True)
+        subprocess.run(["setfacl", "-m", f"u:{current_user()}:x,m::-", str(granted)], check=True)
 
         failed = isolation._unguarded(plan)
 
@@ -944,7 +944,7 @@ class ApplyVerifies(KernelCase):
         plan["chains"] = [str(granted)]
         plan["reads"] = []
         isolation.apply(plan)
-        subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:r", str(granted)], check=True)
+        subprocess.run(["setfacl", "-m", f"u:{current_user()}:r", str(granted)], check=True)
 
         failed = isolation._unguarded(plan)
 

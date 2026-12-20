@@ -23,11 +23,20 @@ is worse than no reader: the charter and the check commands are what the departm
 import json
 import os
 import shutil
+import unittest
 from pathlib import Path
 
 from holon import cli
 from holon.execution import ventures
 from tests.helpers import KernelCase
+
+try:
+    import yaml as _yaml  # the oracle these tests compare against; not stdlib, so optional
+except ImportError:
+    _yaml = None
+
+_NEEDS_YAML = unittest.skipUnless(_yaml is not None,
+                                  "PyYAML is the comparison oracle and is not installed")
 
 # The pools are the operator's B-side tree, never this repo's. A hard-coded path made the suite
 # machine-dependent (it failed here on a B-side file while the checkout was clean), so the corpus
@@ -40,6 +49,7 @@ VENTURE = POOLS / "career-pipeline"
 class YamlReader(KernelCase):
     """The reader the whole builder rests on."""
 
+    @_NEEDS_YAML
     def test_it_reads_every_pools_yaml_the_way_a_yaml_library_does(self):
         """The comparison: the kernel's reader against a real YAML library, on every
         pool's own files. Where the two differ, the kernel's reader is wrong."""
@@ -90,6 +100,7 @@ class YamlReader(KernelCase):
         with self.assertRaises(ValueError):
             ventures._mini_yaml(f)
 
+    @_NEEDS_YAML
     def test_a_block_scalar_is_folded_the_way_a_yaml_library_folds_it(self):
         """The pools write their long prose as block scalars (`|`, `>`, `>-`) — eleven files in
         the corpus use one, five of them the folded form. The reader had no branch for them at
@@ -134,6 +145,7 @@ class YamlReader(KernelCase):
         f2.write_text("key: |-\nother: 1\n")
         self.assertEqual(ventures._mini_yaml(f2), {"key": "", "other": 1})
 
+    @_NEEDS_YAML
     def test_an_escaped_quote_inside_a_double_quoted_scalar_reads_as_a_quote(self):
         """A live pool's rewritten smoke.yaml embeds a python -c one-liner inside a
         SINGLE-quoted scalar (`cmd: '…d.get(\"healthy\")…'`), and the kernel's reader unescaped the

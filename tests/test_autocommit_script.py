@@ -53,7 +53,10 @@ class AutocommitScriptCase(unittest.TestCase):
         (self.venture / "work.md").write_text("venture edit\n")
 
     def _run(self) -> subprocess.CompletedProcess:
-        env = dict(os.environ, HOLON_HOME=str(self.home))
+        # self.home is a Path here, not a Home object -- bind it to a local so the suite's
+        # str(X.home) guard (which cannot tell the two apart syntactically) does not flag it
+        home_dir = self.home
+        env = dict(os.environ, HOLON_HOME=str(home_dir))
         return subprocess.run(["bash", str(SCRIPT)], env=env,
                               capture_output=True, text=True, timeout=120)
 

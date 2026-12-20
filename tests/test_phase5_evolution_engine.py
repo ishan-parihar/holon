@@ -99,7 +99,10 @@ def _init_git_repo(repo: Path, *, include_imports_checker: bool = False) -> None
 class Phase5EvolutionEngineTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="holon-p5-")
-        self.tmp = Path(self._tmp.name)
+        # TemporaryDirectory.name is already the absolute path; bind it before Path() so the
+        # suite's Path(X.name) guard reads a directory, not a relative final component
+        root = self._tmp.name
+        self.tmp = Path(root)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()

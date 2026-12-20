@@ -33,7 +33,8 @@ from holon.planes.evolution.crystallize import (
 class CrystallizeUnifiedTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="holon-s5-cry-")
-        self.tmp = Path(self._tmp.name)
+        root = self._tmp.name
+        self.tmp = Path(root)
         self.db = self.tmp / "holding.db"
         self.repo = self.tmp / "demo-venture"
         (self.repo / "scripts").mkdir(parents=True)

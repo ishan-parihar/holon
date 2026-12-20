@@ -20,7 +20,7 @@ from pathlib import Path
 from holon import cli as holon_cli
 from holon.execution import isolation
 from holon.execution.service import Kernel
-from tests.helpers import FAKE_AGENT, REPO, KernelCase
+from tests.helpers import FAKE_AGENT, REPO, KernelCase, current_user
 
 
 class Isolated(KernelCase):
@@ -68,10 +68,12 @@ class Isolated(KernelCase):
         body on the instance lost the organization at once. The handler now answers the request
         that broke and the loop serves the next one.
         """
-        from holon import cli
+        from holon.core import runtime_hooks
         # a command whose kernel raises something the CLI does not catch: the broker's own
         # handler must survive it and answer, and the next request must still be served.
-        original = cli.main
+        # The broker resolves its dispatcher through runtime_hooks (L2 cannot import L4),
+        # so the seam to patch is the hook, not the `holon.cli` attribute.
+        original = runtime_hooks.get("cli.main")
         calls = {"n": 0}
 
         def exploding(argv, broker=None):
@@ -80,8 +82,8 @@ class Isolated(KernelCase):
                 raise sqlite3.OperationalError("attempt to write a readonly database")
             return original(argv, broker=broker)
 
-        cli.main = exploding
-        self.addCleanup(setattr, cli, "main", original)
+        runtime_hooks.register("cli.main", exploding)
+        self.addCleanup(runtime_hooks.register, "cli.main", original)
         code, out, err = self.agent("status")
         self.assertNotEqual(code, 0, "the failed request is answered, not swallowed")
         self.assertIn("readonly database", err, f"the client is told what happened: {err}")
@@ -1198,7 +1200,7 @@ class Setup(KernelCase):
         for i in range(600):
             (d / f"{long_name}_{i}.md").write_text("x")
         (d / "result.json").write_text("{}")
-        isolation.share_run_dir(d, os.getlogin())   # must not raise
+        isolation.share_run_dir(d, current_user())   # must not raise
 
     def test_share_run_dir_grants_both_reads_and_denies_the_result(self):
         """The chunking must not change what the ACL says: every file that is not the result
@@ -1218,7 +1220,7 @@ class Setup(KernelCase):
             return real(cmd, **kw)
         subprocess.run = spy
         try:
-            isolation.share_run_dir(d, os.getlogin())
+            isolation.share_run_dir(d, current_user())
         finally:
             subprocess.run = real
         granted = {p for c in calls for p in c if p.startswith(str(d))}

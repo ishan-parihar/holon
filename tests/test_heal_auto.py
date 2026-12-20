@@ -169,6 +169,13 @@ class TelegramServeUnits(KernelCase):
 
     def setUp(self):
         super().setUp()
+        # `telegram.serve` is a CHANNEL check since the phase-1 decoupling: with no plugin
+        # registered it classifies `report` and `_heal` has no act to attempt. The suite
+        # registers the real adapter hook so the restart path is exercised end to end.
+        from adapters.telegram import channel as tg_channel
+        from holon.core import runtime_hooks
+        tg_channel.register()
+        self.addCleanup(runtime_hooks.clear_channels)
         self.calls = []
         self.k._restart_daemon = lambda unit: (self.calls.append(unit),
                                                {"unit": unit, "active": True})[1]

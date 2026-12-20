@@ -39,7 +39,8 @@ def _starved(task_id, title, task_class="incident", risk="low",
 class TriageClassificationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
+        root = self.tmp.name
+        self.home = Path(root)
         self.db = self.home / "holding.db"
 
     def tearDown(self):

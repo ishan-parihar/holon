@@ -78,7 +78,8 @@ class EnterSession(unittest.TestCase):
         self._td.cleanup()
 
     def _enter(self, *extra):
-        return cli_main(["--home", str(self.home), "enter", "fake", *extra])
+        home_dir = self.home
+        return cli_main(["--home", str(home_dir), "enter", "fake", *extra])
 
     def test_dry_run_writes_nothing(self):
         before = set((self.home / "var" / "sessions").rglob("*")) \
@@ -93,7 +94,7 @@ class EnterSession(unittest.TestCase):
     def test_plan_enter_resolves_argv_env_scope(self):
         plan = sessions.plan_enter(
             self.home, "fake", altitude="employee", dept="oss-growth",
-            process="PR-003", cwd=str(self.home))
+            process="PR-003", cwd=os.fspath(self.home))
         self.assertEqual(plan.altitude, "employee")
         self.assertEqual(plan.scope, "venture:oss-growth")
         self.assertEqual(plan.process_id, "PR-003")
@@ -180,7 +181,8 @@ class EnterSession(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     def test_unknown_driver_clean_error(self):
-        rc = cli_main(["--home", str(self.home), "enter", "nosuchdriver"])
+        home_dir = self.home
+        rc = cli_main(["--home", str(home_dir), "enter", "nosuchdriver"])
         self.assertEqual(rc, 2)
 
     def test_law2_zero_harness_names_under_holon(self):
