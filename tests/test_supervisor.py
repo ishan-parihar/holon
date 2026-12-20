@@ -611,6 +611,38 @@ class SelfReloadOnCleanDrift(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(sup._stop.is_set())
 
+    def test_a_stop_already_requested_never_reaches_reexec(self):
+        """Live 2026-12-20: SIGTERM landed mid-iteration; the same pass still ran
+        `_maybe_reload`, execv'd a fresh image whose signal state knew nothing of
+        the consumed SIGTERM, and systemd SIGKILLed at TimeoutStopSec."""
+        cm = S.ChildManager(self.home)
+        sup = S.Supervisor(self.home, child_manager=cm, code_root=self.code,
+                           drift_check_s=0.0, tick_every_s=999)
+        calls = []
+        sup.reexec = lambda: calls.append("reexec")
+        self._commit_change()
+        sup.request_stop()
+        sup._maybe_reload()
+        self.assertEqual(calls, [])
+        self.assertNotIn("drift_reload", [e["event"] for e in sup.events])
+
+    def test_a_stop_during_the_drain_aborts_before_reexec(self):
+        """SIGTERM can also land while `_maybe_reload`'s own drain runs — the
+        pre-execv re-check is what closes that window."""
+        cm = S.ChildManager(self.home)
+        sup = S.Supervisor(self.home, child_manager=cm, code_root=self.code,
+                           drift_check_s=0.0, tick_every_s=999, drain_timeout_s=2.0)
+        calls = []
+        sup.reexec = lambda: calls.append("reexec")
+        self._commit_change()
+        import unittest.mock as mock
+        with mock.patch.object(S, "notify_stopping",
+                               side_effect=lambda: sup.request_stop()):
+            sup._maybe_reload()
+        self.assertEqual(calls, [])
+        self.assertIn("drift_reload_aborted_stopping",
+                      [e["event"] for e in sup.events])
+
     def test_no_reexec_hook_keeps_the_child_only_reload(self):
         """In-process embedders (tests, one-shot ticks) have no execv: without the hook the
         old child-restart path still runs and the loop stays alive."""

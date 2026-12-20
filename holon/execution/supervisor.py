@@ -1390,6 +1390,12 @@ class Supervisor:
             self.events.append({"event": "dispatch_worker_fault", "error": str(e)})
 
     def _maybe_reload(self) -> None:
+        # A stop already requested must never be followed by an execv: the new
+        # image installs FRESH signal state, so the SIGTERM the old image consumed
+        # is gone and the daemon would run until systemd's SIGKILL (measured live
+        # 2026-12-20: restart raced a drift reload -> 90 s timeout -> SIGKILL).
+        if self._stop.is_set():
+            return
         new = code_digest(self.code_root)
         if new == self.digest:
             return
@@ -1416,6 +1422,11 @@ class Supervisor:
             self.pool.shutdown(wait=False)
             self._checkpoint_wal()
             notify_stopping()
+            # Re-check after the drain window: SIGTERM may have landed while the
+            # pool/children were draining — execv now would orphan the shutdown.
+            if self._stop.is_set():
+                self.events.append({"event": "drift_reload_aborted_stopping"})
+                return
             try:
                 self.reexec()
             finally:
