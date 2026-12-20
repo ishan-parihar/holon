@@ -211,7 +211,8 @@ class OperationsMixin:
 
     def add_script_work(self, title: str, intent: str, command: str, *, dept: str, workdir: str | None = None,
                         task_class: str | None = None, risk: str = "normal", acceptance: str | None = None,
-                        writes: list[str] | None = None, author: str | None = None) -> dict:
+                        writes: list[str] | None = None, author: str | None = None,
+                        process_id: str | None = None) -> dict:
         """A one-off SCRIPT work: the kernel runs `command`, with NO body and NO tokens.
 
         The token-less lane, for work a department can do without waking anything. `holon operation
@@ -248,7 +249,8 @@ class OperationsMixin:
         work = self.work.script_work(title=title, intent=intent, command=command, approver=approver,
                                       grade=floor, reasons=reasons, dept=dept_id, workdir=workdir,
                                       task_class=task_class, risk=risk, acceptance=acceptance,
-                                      requested_by=author, source="agent", writes=list(writes or []))
+                                      requested_by=author, source="agent", writes=list(writes or []),
+                                      process_id=process_id)
         return {"work": work, "approval": self.work.pending_approval(work["id"]), "approver": approver,
                 "grade": floor, "reasons": reasons}
 

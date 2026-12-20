@@ -102,6 +102,8 @@ class SpawnBoundCase(KernelCase):
         from holon import cli as _cli
 
         class _Stub:
+            home = type("H", (), {"root": self.tmp / "stub-home"})()
+
             def tick(self, foreground=False):
                 return {"swept": [], "triggered": [
                     {"probation_rejected": "emp_1", "note": "Nila's confirmation was rejected"},

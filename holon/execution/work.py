@@ -1788,7 +1788,8 @@ class Work:
                      risk: str = "normal", acceptance: str | None = None, assignee: str | None = None,
                      priority: int = 3, source: str | None = None, requested_by: str | None = None,
                      writes: list[str] | None = None, parent_id: str | None = None,
-                     needs: list[str] | None = None, max_attempts: int = 2) -> dict:
+                     needs: list[str] | None = None, max_attempts: int = 2,
+                     process_id: str | None = None) -> dict:
         if not (command or "").strip():
             raise ValueError("a script work needs a command: "
                              "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
@@ -1804,6 +1805,14 @@ class Work:
                 "steps": [command], "writes": list(writes or []),
                 "author": (requested_by or decided_by or self.actor).removeprefix("emp:")
                            if (requested_by or decided_by or self.actor) else None}
+        # `process_id` binds the command to an owned PR-* process: under `contract_scoped` the
+        # script-run gate (`plane_bridge.enforce_script_run_gate`) reads it as the owned-process
+        # proof an `emp` needs for `process.execute_internal`. Without it every unbound script
+        # work is refused `DENY_FOREIGN_PROCESS` — the typed route could not carry the binding
+        # the hand-built plan bodies in the phase-8b tests always injected.
+        proc = (process_id or "").strip()
+        if proc:
+            body["process_id"] = proc
         plan = self._add_stage(work, "plan", [])
         self._output(plan["id"], None, "plan", body, intent)
         self._set(plan["id"], "done", "the command is the plan", decided_by or self.actor, outcome="plan",

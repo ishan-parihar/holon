@@ -82,6 +82,8 @@ def cmd_task_add(args, k):
          arg("--workdir", path=True, help="where the command runs; without one it runs in its run directory"),
          arg("--task-class"), arg("--risk", default="normal", choices=list(vocab.RISKS)),
          arg("--acceptance", text=True, help="how the result is judged"),
+         arg("--process", help="bind the command to an owned PR-* process id (the "
+              "contract_scoped script-run gate requires it for emp-altitude runs)"),
          arg("--write", action="append", default=[], help="a path the command writes (repeatable); a write "
               "outside the department's reach floors the approval at G3"))
 def cmd_task_script(args, k):
@@ -90,7 +92,7 @@ def cmd_task_script(args, k):
                           workdir=str(Path(args.workdir).expanduser().resolve()) if args.workdir else None,
                           task_class=args.task_class, risk=args.risk,
                           acceptance=_text_arg(args.acceptance), writes=list(args.write or []),
-                          author=k.actor)
+                          process_id=args.process, author=k.actor)
     w, a = r["work"], r["approval"]
     _out(args, r,
          _line(w) + f"\n  lane: script (the kernel runs the command; no body is woken)"

@@ -65,7 +65,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon task list` `--status` `--project` `--dept` `--assignee` `--stage` `--stages` `--limit` | any | work nodes (or stages with --stages) |
 | `holon task replan` `--note` <task_id> | chair | queue a fresh plan stage |
 | `holon task retry` <task_id> | chair | give failed work another execution attempt |
-| `holon task script` `--intent` `--command` `--dept` `--workdir` `--task-class` `--risk` `--acceptance` `--write` <title> | employee | a one-off script work: the kernel runs the command, with no body and no tokens; the approver its grade names must approve it before it runs |
+| `holon task script` `--intent` `--command` `--dept` `--workdir` `--task-class` `--risk` `--acceptance` `--process` `--write` <title> | employee | a one-off script work: the kernel runs the command, with no body and no tokens; the approver its grade names must approve it before it runs |
 | `holon task show` <task_id> | any | one work node: its pipeline, outputs, children and conversation |
 | `holon task supersede` `--note` <task_id> | chair | withdraw a finished result whose record no longer resolves (the remedy doctor's artifacts.dangling names: the work's history stays, its standing changes, its artifact pins are retired) |
 | `holon task tree` <task_id> | any | the holarchy under a work node |
