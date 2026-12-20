@@ -13,13 +13,12 @@ modules = ["core", "records", "agents", "integrity"]   # the legacy kb.toml set 
 
 [core]
 pointer_ignore = "BRIEF.md holon.toml INDEX.md"   # AGENTS.md path refs that live in $HOLON_HOME or are referenced by bare name inside their own row, not in this repo
-# This repo's vendored CLI carries local rules upstream does not ship: the F1
-# suppression audit (W00A/W00B) and its helpers, applied by scripts/genome_apply_f1.py
-# after every re-vendor. The release bytes would DROP them, so `genome installs verify`
-# is told the divergence is deliberate rather than corruption — without this line the
-# check calls this repo CORRUPTED and the obvious remedy (re-vendor to match the
-# release) wipes the rules and re-breaks the gate. Guard: tests/test_kb.py.
-vendored_cli_patch = "F1 rules (W00A/W00B) applied by scripts/genome_apply_f1.py; release bytes would drop them"
+# This repo's vendored CLI is the canonical upstream build itself: genome
+# 2026.12.20-6 carries the F1 rules (W00A/W00B suppression audit, W006 date
+# strip) NATIVELY — `scripts/genome_apply_f1.py` is deprecated and a no-op.
+# Canonical source: agentic-systems/project-genome @ v2026.12.20-v3alpha1,
+# artifact sha256 854fa57027762293498c168cc371941de28d2bdfe0e27cf96fc9152810f8da2c.
+vendored_cli_patch = "none — canonical upstream build 2026.12.20-6 (F1 rules native; sha256 854fa570…)"
 # the gate this repo's own AGENTS.md names, as one command
 gate = "./scripts/gate.sh"
 # the judgement the repo's laws make mandatory
