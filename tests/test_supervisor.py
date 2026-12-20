@@ -657,6 +657,28 @@ class SelfReloadOnCleanDrift(unittest.TestCase):
             sup._maybe_reload()
         ns.assert_not_called()
 
+    def test_control_plane_gets_the_raw_toml_not_merged_defaults(self):
+        """Live 2026-12-20: `control_plane_fn` passed `k.config` — DEFAULT_CONFIG
+        merged over holon.toml — into `validate_control_config`, whose [evolution]
+        dedup warning then saw the deprecated `*_ops_n` keys as if the operator
+        had written them and warned about divergence every cycle. The seam must
+        hand the cycle the file as written."""
+        import types
+        from holon.cli.supervisor import _raw_config_file
+        home = Path(tempfile.mkdtemp())
+        (home / "holon.toml").write_text(
+            '[evolution]\nemp_every_ops = 10\nhod_every_ops = 25\nceo_every_ops = 50\n')
+        k = types.SimpleNamespace(home=types.SimpleNamespace(config_file=home / "holon.toml"))
+        raw = _raw_config_file(k)
+        evo = (raw or {}).get("evolution") or {}
+        self.assertEqual(evo.get("emp_every_ops"), 10)
+        self.assertNotIn("emp_ops_n", evo,
+                         "merged defaults must never reach the validator as if written")
+        # a missing file answers None so the cycle falls back to its own load
+        k2 = types.SimpleNamespace(home=types.SimpleNamespace(
+            config_file=home / "absent.toml"))
+        self.assertIsNone(_raw_config_file(k2))
+
     def test_no_reexec_hook_keeps_the_child_only_reload(self):
         """In-process embedders (tests, one-shot ticks) have no execv: without the hook the
         old child-restart path still runs and the loop stays alive."""
