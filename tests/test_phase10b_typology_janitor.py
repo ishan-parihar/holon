@@ -18,7 +18,7 @@ from holon.planes.governance import board
 from holon.planes.immune import incidents
 from holon.planes.platform import control_config, git_sync, janitor, layout_manifest, topology_scaffold
 
-EXPECTED_GENOME_SHA256 = "7f41492bc4bedbc8c9e2174666cf88a27f7370250c96638b77325cde9a305960"
+EXPECTED_GENOME_SHA256 = "854fa57027762293498c168cc371941de28d2bdfe0e27cf96fc9152810f8da2c"
 
 
 def _git(cwd: Path, *argv: str) -> subprocess.CompletedProcess:

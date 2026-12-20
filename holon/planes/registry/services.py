@@ -11,7 +11,7 @@ re-pointing a port is a home-file edit, never a kernel edit.
 Manifest (`service.toml`):
 
     id               "web-console"                    required, slug-safe
-    argv             ["python3", "-m", "holon_web"]    required, non-empty
+    argv             ["python3", "-m", "adapters.web.server"]    required, non-empty
     cwd              "$KERNEL_ROOT/adapters/web"      optional; $HOLON_HOME/$KERNEL_ROOT expand
     env_passthrough  ["HOLON_WEB_HOSTS"]              key NAMES read from the environment
     env_static       { "HOLON_WEB_PORT" = "8733" }     non-secret strings ONLY — a key that
