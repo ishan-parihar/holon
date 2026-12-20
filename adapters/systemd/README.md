@@ -1,5 +1,13 @@
 # adapters/systemd — the heartbeat and the broker as user units
 
+**Phase 16A note:** the per-automation units this directory used to canonize
+(`holon-tick.*`, `holon-watchdog.*`, `holon-broker.service`,
+`holon-instance-autocommit.*`, the telegram/web poller units) are retired — see
+[`DEPRECATED.md`](DEPRECATED.md). The single canonical unit is `holon.service`
+(`holon supervisor run`); every long-lived child is declared by a `service.toml`
+manifest and supervised inside it. Genuinely external units (`BRIDGE_EXTERNAL_SYSTEM`)
+stay systemd-managed and are observed passively by the daemon's inline watch probe.
+
 Two units and a timer, installed by `install.py` when a machine becomes an instance. They are the
 only adapter that is not a harness: there is no driver, no installer and no identity sync, because
 what it adapts is the **init system** rather than an agent runtime.

@@ -64,5 +64,43 @@ same two-tap division the Telegram surface draws.
 | `panes` | every pane returns rows and every row carries the actions its buttons press | no |
 | `write` | a POST without the token is refused; a destructive one needs the confirm | no |
 
-The whole surface is proved by driving the real `BaseHTTPRequestHandler` over a real socket with
-`http.client` — no browser, no Playwright, no flake. The method is the `verify-surface` skill.
+The surface is proved by driving the real `BaseHTTPRequestHandler` over a real socket with
+`http.client` — plus one real-browser smoke (`ShellRendersInBrowser`, playwright + headless
+Chromium, skipped where absent) that would have caught the 2026-12-14 CSP regression on day one.
+The method is the `verify-surface` skill.
+
+## Operations runbook
+
+**Topology.** `holon-web-console.service` (user systemd) runs
+`python3 -m adapters.web.holon_web --port 8733` with `HOLON_HOME=~/holon`,
+loopback-only. Public access goes through `dashboard-gate`
+(`holon-gate.service`, `127.0.0.1:8734`) behind `cloudflared-edge`
+(`holon.ishanparihar.com` → `:8734` in `~/.cloudflared/edge.yml`).
+
+**Auth layers, outside-in:** gate JWT (dashboard-gate password) → optional
+Cloudflare Access JWT → Holon lockscreen JWT (`[web] lockscreen_mode` in
+`holon.toml`: `always` / `tunnel` / `off`; `tunnel` locks only non-loopback
+Hosts, which is what makes the gate path single-login — the gate strips
+`Host`, so the origin sees loopback).
+
+**Rotations.**
+- Gate password: `dashboard-gate passwd holon` — live, no restart.
+- Holon password: `holon web set-password` — **live without restart** since
+  2026-12-20 (`WebAuth` mtime-reloads `web_auth.json`); it also rotates the
+  JWT secret, signing out every session.
+- Unit restart order if ever needed: `holon-gate.service` then
+  `holon-web-console.service` (gate first so the origin is never exposed
+  bare on the tunnel hostname).
+
+**Live updates.** `GET /api/events` is an SSE tail of `work.db`'s `events`
+table (`?st=<session token>` — EventSource cannot send the header). The shell
+auto-refreshes inbox/overview/approvals on `change`; other pages toast.
+
+**Observability.** One `web-access METHOD PATH STATUS MS IP` line per
+response on stderr → journald (`journalctl --user -u holon-web-console`).
+`/healthz` is answered by `cloudflared-edge` itself (`edge.yml` ingress),
+not by this server.
+
+**Config.** `[web]` keys in `$HOLON_HOME/holon.toml` (`lockscreen_mode`,
+`jwt_ttl_s`, `login_rate_limit`, `api_rate_limit_per_min`); env overrides
+`HOLON_WEB_*`. New keys must be documented in `docs/BYLAWS.md` §6 (lint).

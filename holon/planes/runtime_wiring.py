@@ -34,6 +34,7 @@ def install_plane_hooks(*, force: bool = False) -> dict[str, bool]:
     from holon.planes.governance.gate_queue import enqueue_request
     from holon.planes.immune.incidents import record_failure
     from holon.planes.immune.lane_quota import allocate_slots
+    from holon.planes.registry import services as _services
 
     bindings: dict[str, Any] = {
         "governance.authorize": authorize_action,
@@ -44,6 +45,8 @@ def install_plane_hooks(*, force: bool = False) -> dict[str, bool]:
         "evolution.record_op": record_op,
         "evolution.record_sub_review": record_sub_review,
         "evolution.record_review_completed": record_review_completed,
+        "services.child_specs": _services.child_specs,
+        "services.status_rows": _services.status_rows,
     }
 
     applied: dict[str, bool] = {}

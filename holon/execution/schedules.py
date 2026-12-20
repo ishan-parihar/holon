@@ -183,6 +183,8 @@ def staffing_note(conn: sqlite3.Connection, dept_id: str | None, lane: str, home
             f"nobody to claim it (hire: `{hire_command(conn, dept_id, absent, home)}`){tail}")
 
 KINDS = vocab.SCHEDULE_KINDS
+MISSED_POLICIES = vocab.SCHEDULE_MISSED_POLICIES
+OVERLAP_POLICIES = vocab.SCHEDULE_OVERLAP_POLICIES
 
 # How late a schedule may be claimed before the lateness is called a MISSED window rather than the
 # heartbeat's ordinary cadence. See `Schedules._missed`.
@@ -243,18 +245,26 @@ class Schedules:
         self.work = Work(conn, actor)
 
     def add(self, kind: str, cron: str, *, employee_id: str | None = None, stage: str | None = None,
-            template_id: str | None = None) -> dict:
+            template_id: str | None = None, missed_policy: str = "skip",
+            overlap_policy: str = "skip") -> dict:
         with write_txn(self.conn):
-            sid = self.insert(kind, cron, employee_id=employee_id, stage=stage, template_id=template_id)
+            sid = self.insert(kind, cron, employee_id=employee_id, stage=stage,
+                              template_id=template_id, missed_policy=missed_policy,
+                              overlap_policy=overlap_policy)
         return self.get(sid)
 
     def insert(self, kind: str, cron: str, *, employee_id: str | None = None, stage: str | None = None,
-               template_id: str | None = None, event: str | None = None) -> str:
+               template_id: str | None = None, event: str | None = None,
+               missed_policy: str = "skip", overlap_policy: str = "skip") -> str:
         """`add` inside the caller's transaction (an approval that creates an operation's schedule).
         `event` (H7): an event trigger — no cron, no clock; the runtime that sees a matching
         event fires it (`holon operation fire`), at most once per [events] cooldown_s."""
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
+        if missed_policy not in MISSED_POLICIES:
+            raise ValueError(f"missed_policy must be one of {MISSED_POLICIES}")
+        if overlap_policy not in OVERLAP_POLICIES:
+            raise ValueError(f"overlap_policy must be one of {OVERLAP_POLICIES}")
         if event:
             if kind != "recurring":
                 raise ValueError("only a recurring schedule can fire on an event")
@@ -288,10 +298,11 @@ class Schedules:
         # that row's visible unproven state until its dossier probe promotes it.
         seat_enabled = 1
         self.conn.execute(
-            "INSERT INTO schedules (id, kind, cron, employee_id, stage, template_id, next_run_at, event, created_at, enabled)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO schedules (id, kind, cron, employee_id, stage, template_id, next_run_at, event, created_at, enabled,"
+            " missed_policy, overlap_policy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (sid, kind, cron, employee_id, stage, template_id,
-             _iso(c.next_after(datetime.now(timezone.utc))) if c else None, event, now(), seat_enabled))
+             _iso(c.next_after(datetime.now(timezone.utc))) if c else None, event, now(), seat_enabled,
+             missed_policy, overlap_policy))
         self.work._event("schedule", sid, None, "enabled", f"{kind} '{cron or event}'")
         # EVERY NEW SCHEDULE ENTERS THE LIFECYCLE, AT `testing`. Migration 0038 backfilled the
         # schedules that existed on 2026-11-21 and nothing has declared one since, so lifecycle
@@ -410,6 +421,37 @@ class Schedules:
                     and unstaffed_stages(self.conn, self._plan_dept(s), self._plan_lane(s))
                     else (reason if reason else None))
             self.work._event("schedule", sid, None, "enabled" if enabled else "disabled", note)
+        return self.get(sid)
+
+    def set_policies(self, sid: str, *, missed_policy: str | None = None,
+                     overlap_policy: str | None = None, reason: str | None = None) -> dict:
+        """Re-policy a schedule after creation (migration 0049): `missed_policy` chooses what a
+        slept-through window does at the next firing (`skip` drops it, `coalesce_one` folds N
+        missed windows into exactly one catch-up run); `overlap_policy` chooses whether a slow
+        run may stack onto its next fire (`skip` keeps the open-instance guard, `allow` is the
+        Chair's explicit opt-out). None leaves the column untouched."""
+        s = self.get(sid)
+        sets, vals, parts = [], [], []
+        if missed_policy is not None:
+            if missed_policy not in MISSED_POLICIES:
+                raise ValueError(f"missed_policy must be one of {MISSED_POLICIES}")
+            sets.append("missed_policy=?")
+            vals.append(missed_policy)
+            parts.append(f"missed={missed_policy}")
+        if overlap_policy is not None:
+            if overlap_policy not in OVERLAP_POLICIES:
+                raise ValueError(f"overlap_policy must be one of {OVERLAP_POLICIES}")
+            sets.append("overlap_policy=?")
+            vals.append(overlap_policy)
+            parts.append(f"overlap={overlap_policy}")
+        if not sets:
+            return s
+        with write_txn(self.conn):
+            self.conn.execute(f"UPDATE schedules SET {', '.join(sets)} WHERE id=?",
+                              (*vals, sid))
+            self.work._event("schedule", sid, None, None,
+                             f"policies {'; '.join(parts)}{f' ({reason})' if reason else ''}",
+                             actor="kernel")
         return self.get(sid)
 
     def _roster_guard(self, s: dict, *, cap_only: bool = False) -> None:
@@ -604,11 +646,20 @@ class Schedules:
                     # The event is the durable half; the column is the queryable half. Both are
                     # written here because a reader that only had the column could not say WHEN
                     # the clock was down, and one that only had the event would have to parse.
+                    # The policy (migration 0049) decides what the firing BEING SERVED now means:
+                    # 'skip' drops the slept windows; 'coalesce_one' makes this one firing the
+                    # catch-up for all of them — the due row carries `missed_windows` so the
+                    # firing path can mark it instead of guessing.
+                    policy = s["missed_policy"] if "missed_policy" in s.keys() else "skip"
+                    verb = ("coalesced into this one catch-up firing"
+                            if policy == "coalesce_one" else "not replayed")
                     self.work._event("schedule", s["id"], None, None,
                                      f"missed {missed} window(s) while the clock was down "
                                      f"(the heartbeat did not tick between {_iso(_parse(s['next_run_at']))} "
-                                     f"and {_iso(at)}); not replayed", actor="kernel")
-                due.append(dict(s))
+                                     f"and {_iso(at)}); {verb}", actor="kernel")
+                due_row = dict(s)
+                due_row["missed_windows"] = missed
+                due.append(due_row)
         return due
 
     def _missed(self, s, at: datetime) -> int:

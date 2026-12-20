@@ -18,6 +18,7 @@ from holon.ux.web_console import (  # noqa: F401
     WebAuthNotConfigured,
     _instance_web_config,
     client_ip,
+    html_csp,
     host_name,
     is_loopback_host,
     issue_hs256_jwt,
