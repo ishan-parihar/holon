@@ -47,4 +47,17 @@ adapters/telegram/offset
 # test scratch (TMPDIR for the suite; never tracked)
 .test-tmp/
 
+# instance state that must never live in the distribution (Sprint 1). A
+# HOLON_HOME pointed at this checkout planted these trees at the repo root on
+# 2026-12-20; the Kernel now refuses a checkout-shaped home outright, and these
+# anchored rules keep any recurrence invisible to `git status`. Root-anchored:
+# `holon/capabilities/` and friends are distribution code, not instance state.
+/execution/
+/capabilities/
+/config/
+/_audit/
+/graphify-out/
+/.holon-worktrees/
+*.sqlite3
+
 SEND*.log

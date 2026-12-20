@@ -3167,8 +3167,10 @@ def run(k) -> list[dict]:
                 "remove it — an undeclared directory is where placement discipline goes to die")
 
     # The FILE half of scope.stray. `paths.py` derives every path from HOLON_HOME: work.db is
-    # `execution/runtime/work.db`, memory.db is `capabilities/memory/memory.db`, and nothing the
-    # kernel opens lives at the instance root. A `*.db` (and its -wal/-shm sidecars) sitting at
+    # `var/db/holding.db` on a multi_repo home (`execution/runtime/work.db` on legacy_single),
+    # memory.db is `capabilities/memory/memory.db` (or `var/db/memory/memory.db` once the store
+    # moves), and nothing the kernel opens lives at the instance root. A `*.db` (and its
+    # -wal/-shm sidecars) sitting at
     # the root is therefore an undeclared database -- measured live 2026-11-23, an empty 8 KB
     # `work.db` beside the real 41 MB one, left by a probe that built a Kernel at the wrong home.
     # The cost is quiet: a tool or a reader that globs for `work.db` can open the empty one, and
@@ -3182,9 +3184,10 @@ def run(k) -> list[dict]:
             if name.endswith((".db", ".db-wal", ".db-shm")):
                 add("warning", "stray.db",
                     f"{name} sits at the instance root: no kernel path opens a database there "
-                    "(work.db is execution/runtime/work.db, memory.db is capabilities/memory/"
-                    "memory.db). Remove it — a second database at the root is where a reader opens "
-                    "the wrong file and the one-path-per-database rule stops holding")
+                    "(work.db is var/db/holding.db on multi_repo, execution/runtime/work.db on "
+                    "legacy_single; memory.db is capabilities/memory/memory.db or "
+                    "var/db/memory/memory.db). Remove it — a second database at the root is where "
+                    "a reader opens the wrong file and the one-path-per-database rule stops holding")
 
     _mark("placement")
     # separation of duties, in history

@@ -266,7 +266,8 @@ def prune(dest: str, keep: int = 3) -> list[dict]:
     return removed
 
 
-def _copy_tree_tolerant(src: Path, dst: Path) -> tuple[list[str], list[dict]]:
+def _copy_tree_tolerant(src: Path, dst: Path,
+                        skip=None) -> tuple[list[str], list[dict]]:
     """Copy a tree, RECORDING what it cannot open instead of failing the whole tree.
 
     MEASURED LIVE 2026-11-26: the last backup carried **34,610 files** and reported
@@ -315,6 +316,8 @@ def _copy_tree_tolerant(src: Path, dst: Path) -> tuple[list[str], list[dict]]:
                 # again (2026-12-02), the exact regression SKIP_FILES exists to prevent, so the
                 # rule is applied here rather than in the caller.
                 if entry.name in SKIP_FILES:
+                    continue
+                if skip is not None and skip(sub):
                     continue
                 if entry.is_symlink():
                     _shutil.copy2(here, target / entry.name, follow_symlinks=False)
@@ -382,8 +385,248 @@ def _off_device_dest(k, dest: Path) -> Path:
     return resolved
 
 
-def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False) -> dict:
+# ── incremental (git-first) backups ──────────────────────────────────────────
+#
+# Sprint 1 Task 1.3: on a `multi_repo` home the instance's state splits cleanly —
+# repos are Git history (`holding/`, `ventures/*`, `services/*`, `plugins/*`,
+# `archive/*`), databases are SQLite (`var/db/**` plus the kernel's own two), and
+# everything else is small config/state trees. Copying every repo's working tree
+# on every backup duplicates what `git bundle` already stores compactly, so the
+# incremental mode carries:
+#   * `repos/<ns>.bundle`   — `git bundle create --all` per repo with >=1 commit
+#   * `repos/<ns>.patch`    — `git diff HEAD --binary` when the repo is dirty
+#   * `dbs/<home-rel>.db`   — SQLite online `.backup()` of every `var/db/**.db`
+#                             plus the kernel's work/memory connections
+#   * the non-repo instance trees, copied tolerantly with `.git`, `var/db`,
+#     `var/backups`, `var/quarantine`, `var/locks`, `var/sockets` and the
+#     snapshotted DB files themselves skipped
+#   * `holon.toml` / `telegram.json`, same as the full mode
+#
+# `web_auth.json` is deliberately NOT carried: it is a credential store (the
+# same reason top-level files were never in `TREES`), and the full mode's own
+# rule is "secrets are never included".
+
+_DB_SUFFIXES = (".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3")
+_VAR_SKIP_TOPS = frozenset({"backups", "quarantine", "locks", "sockets"})
+
+
+def _backup_mode(k, mode: str) -> str:
+    if mode in ("full", "incremental"):
+        return mode
+    if mode != "auto":
+        raise ValueError(f"unknown backup mode: {mode!r} (expected auto|full|incremental)")
+    from holon.core.topology import TopologyPaths
+    return "incremental" if TopologyPaths(k.home.root).mode == "multi_repo" else "full"
+
+
+def _git_out(repo: Path, *argv: str, timeout: int = 60):
+    import subprocess
+    return subprocess.run(["git", *argv], cwd=repo, capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def _snapshot_db(src_conn, dst_path: Path) -> None:
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    target = sqlite3.connect(dst_path, timeout=30.0)
+    try:
+        src_conn.backup(target)
+    finally:
+        target.close()
+
+
+def _incremental_skip(tree_rel: str, snap_rels: set[str]):
+    """A `skip(rel)` predicate for `_copy_tree_tolerant`.
+
+    `tree_rel` is the tree's home-relative path (`"var"`, `"capabilities"`,
+    `"operations/live"`); `rel` is the entry's path inside it, so the home
+    path is `f"{tree_rel}/{rel}"`. Skips `.git` everywhere (repo history rides
+    the bundles), the snapshotted DB files themselves (they ride `dbs/`), and
+    — only for the top-level `var/` tree — its regenerable runtime subtrees.
+    """
+    is_var = tree_rel == "var"
+
+    def skip(rel: str) -> bool:
+        parts = rel.split("/")
+        if ".git" in parts:
+            return True
+        if f"{tree_rel}/{rel}" in snap_rels:
+            return True
+        if is_var:
+            if parts[0] in _VAR_SKIP_TOPS:
+                return True
+            if parts[0] == "db" and rel.rsplit("/", 1)[-1].endswith(_DB_SUFFIXES):
+                return True
+        return False
+    return skip
+
+
+def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
+    import sqlite3 as _sq
+    from holon.core.topology import TopologyPaths
+
+    root = k.home.root
+    tp = TopologyPaths(root)
+    repos_out = out / "repos"
+    dbs_out = out / "dbs"
+    repos_out.mkdir()
+    dbs_out.mkdir()
+
+    # ── 1. git bundles + dirty-state patches ──────────────────────────────
+    repos: dict[str, dict] = {}
+    failures: list[dict] = []
+    repo_top_levels: set[str] = set()
+    bundle_repos = dict(tp.all_repos())
+    # Archived ventures are repos too: bundle them, then let the `archive/`
+    # tree copy carry their working files minus `.git`.
+    if tp.archive.is_dir():
+        for child in sorted(tp.archive.iterdir()):
+            if child.is_dir() and (child / ".git").exists():
+                bundle_repos[f"archive:{child.name}"] = child
+    for ns, repo in bundle_repos.items():
+        rel = repo.relative_to(root).as_posix()
+        repo_top_levels.add(rel.split("/", 1)[0])
+        entry: dict = {"path": rel}
+        if not (repo / ".git").exists():
+            entry["is_git"] = False
+            repos[ns] = entry
+            continue
+        head = _git_out(repo, "rev-parse", "HEAD")
+        if head.returncode != 0:
+            entry["warning"] = "no commits yet; nothing to bundle"
+            repos[ns] = entry
+            continue
+        entry["is_git"] = True
+        entry["head"] = head.stdout.strip()
+        branch = _git_out(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        entry["branch"] = branch.stdout.strip() if branch.returncode == 0 else "unknown"
+        status = _git_out(repo, "status", "--porcelain", "-uall")
+        dirty = [ln[3:] for ln in status.stdout.splitlines() if len(ln) > 3] \
+            if status.returncode == 0 else []
+        entry["dirty"] = dirty[:200]
+        entry["dirty_count"] = len(dirty)
+        safe_ns = ns.replace(":", "_")
+        bundle_path = repos_out / f"{safe_ns}.bundle"
+        b = _git_out(repo, "bundle", "create", str(bundle_path), "--all", timeout=120)
+        if b.returncode != 0:
+            entry["bundle_error"] = (b.stderr or b.stdout).strip()[:300]
+            failures.append({"tree": f"repos/{safe_ns}", "error": entry["bundle_error"]})
+        else:
+            entry["bundle"] = f"repos/{safe_ns}.bundle"
+        if dirty:
+            diff = _git_out(repo, "diff", "HEAD", "--binary", timeout=120)
+            if diff.returncode == 0 and diff.stdout:
+                (repos_out / f"{safe_ns}.patch").write_text(diff.stdout)
+                entry["patch"] = f"repos/{safe_ns}.patch"
+        repos[ns] = entry
+
+    # ── 2. SQLite online snapshots ────────────────────────────────────────
+    dbs: dict[str, dict] = {}
+    snap_rels: set[str] = set()
+
+    def _snap_conn(conn, path: Path, label: str) -> None:
+        try:
+            rel = path.resolve().relative_to(root.resolve()).as_posix()
+        except (ValueError, OSError):
+            rel = label
+        snap_rels.add(rel)
+        dst = dbs_out / rel
+        try:
+            _snapshot_db(conn, dst)
+            dbs[rel] = {"bytes": dst.stat().st_size, "via": label}
+        except Exception as e:
+            failures.append({"tree": f"dbs/{rel}", "error": f"{type(e).__name__}: {e}"[:300]})
+
+    # The kernel's own two connections first — they are the authoritative,
+    # consistent copies (WAL-safe) of the work and memory stores wherever
+    # `Home` resolved them.
+    _snap_conn(k.wconn, Path(k.work_db_path), "work")
+    _snap_conn(k.mconn, k.home.memory_db, "memory")
+    # Every remaining shard under var/db/.
+    if tp.db_dir.is_dir():
+        for p in sorted(tp.db_dir.rglob("*.db")):
+            try:
+                rel = p.resolve().relative_to(root.resolve()).as_posix()
+            except (ValueError, OSError):
+                continue
+            if rel in snap_rels:
+                continue
+            src = _sq.connect(f"file:{p}?mode=ro", uri=True, timeout=30.0)
+            try:
+                _snap_conn(src, p, "shard")
+            finally:
+                src.close()
+
+    # ── 3. config files (same rule as full mode) ──────────────────────────
+    if k.home.config_file.exists():
+        shutil.copy2(k.home.config_file, out / "holon.toml")
+    for token_src in (k.home.root / "telegram.json",
+                      Path.home() / ".config" / "holon" / "telegram.json"):
+        if token_src.exists():
+            shutil.copy2(token_src, out / "telegram.json")
+            break
+
+    # ── 4. non-repo trees, tolerantly, with snapshots/repos excluded ───────
+    carried: list[str] = []
+    denied: list[dict] = []
+    trees = [t for t in instance_trees(k) if t not in repo_top_levels]
+    covered = [Path(t) for t in trees]
+    for t in in_home_workdirs(k):
+        p = Path(t)
+        if any(p.is_relative_to(c) for c in covered):
+            continue
+        covered.append(p)
+        trees.append(t)
+    for t in trees:
+        src = root / t
+        if not src.is_dir():
+            continue
+        try:
+            got, refused = _copy_tree_tolerant(
+                src, out / t, skip=_incremental_skip(t, snap_rels))
+            carried.append(t)
+            carried.extend(f"{t}/{g}" for g in got if g)
+            denied.extend({"tree": t, **d} for d in refused)
+            # Incremental mode skips whole subtrees by design (.git, var/db,
+            # var/backups, ...), so "carried nothing" is the NORMAL answer for
+            # an empty or fully-skipped tree — a failure only when the copier
+            # was actually DENIED paths it meant to carry.
+            if refused:
+                failures.append({"tree": t,
+                                 "error": f"{len(refused)} denied path(s): "
+                                          f"{refused[0]['error']}"[:400]})
+        except Exception as e:
+            failures.append({"tree": t, "error": str(e)[:400]})
+    # The repo top-levels are carried by the bundles/patches, not by tree copy.
+    for top in sorted(repo_top_levels):
+        carried.append(top)
+
+    links = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_symlink())
+    files = sorted(p for p in out.rglob("*") if p.is_file())
+    manifest = {
+        "instance_id": k.auth.instance_id, "created_at": now(), "with_runs": with_runs,
+        "mode": "incremental",
+        "complete": not failures, "failures": failures, "denied": denied, "links": links,
+        "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
+                       for db, conn in (("work", k.wconn), ("memory", k.mconn))},
+        "trees": carried,
+        "repos": repos,
+        "dbs": dbs,
+        "files": {str(p.relative_to(out)): _sha(p) for p in files},
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    return {"path": str(out), "mode": "incremental", "files": len(files),
+            "links": len(links), "complete": not failures,
+            "failed_trees": len(failures), "failures": failures,
+            "repos": len(repos), "dbs": len(dbs)}
+
+
+def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
+           mode: str = "auto") -> dict:
     """A consistent copy of the instance.
+
+    `mode`: `"auto"` (default — `incremental` on a `multi_repo` home, `full`
+    otherwise), `"full"` (the tree-copy backup), or `"incremental"` (git-first:
+    repo bundles + SQLite snapshots + non-repo trees).
 
     `off_device=True` refuses a destination inside `$HOLON_HOME` or on the instance's own
     filesystem — the `holon backup` command's posture; the heartbeat's scheduled copy leaves
@@ -413,6 +656,9 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False) -
         n += 1
         out = root / f"holon-backup-{stamp}-{n}"
     out.mkdir(parents=True)
+    resolved = _backup_mode(k, mode)
+    if resolved == "incremental":
+        return _backup_incremental(k, out, with_runs=with_runs)
     for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
         target = db.connect(out / name)
         conn.backup(target)
@@ -506,6 +752,7 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False) -
     files = sorted(p for p in out.rglob("*") if p.is_file())
     manifest = {
         "instance_id": k.auth.instance_id, "created_at": now(), "with_runs": with_runs,
+        "mode": "full",
         "complete": not failures, "failures": failures, "denied": denied, "links": links,
         "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
                        for db, conn in (("work", k.wconn), ("memory", k.mconn))},
@@ -515,6 +762,74 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False) -
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"path": str(out), "files": len(files), "links": len(links), "complete": not failures,
             "failed_trees": len(failures), "failures": failures}
+
+
+def _restore_incremental(k, src_p: Path, check: dict) -> dict:
+    """Restore an incremental (git-first) backup.
+
+    Trees land exactly as the full mode's do (the manifest's `trees` names only
+    what was tree-copied — repo top-levels are carried as bundles, not files).
+    Databases come back from `dbs/` through SQLite's own backup API, so a shard
+    that was not open in this kernel is recreated at its home-relative path.
+    Git bundles are RECOVERY ARTIFACTS, not auto-applied state: a restore does
+    not rewrite repo history or working trees — `git clone <bundle>` (or
+    `git fetch` inside the existing repo) is the deliberate operator step, and
+    the manifest's per-repo `head`/`dirty` record says what the bundle holds.
+    """
+    manifest = check["manifest"]
+    root = k.home.root
+    trees = sorted(set(manifest.get("trees") or []) | {"execution/runtime/runs"},
+                   key=lambda t: (t.count("/"), t))
+    for t in trees:
+        if (src_p / t).is_dir():
+            dst = root / t
+            if dst.exists():
+                keep = {p for p in dst.rglob("*") if p.name in SKIP_FILES and p.is_file()}
+                others = [p for p in dst.rglob("*")
+                          if (p.is_file() or p.is_symlink()) and p not in keep]
+                for p in others:
+                    p.unlink()
+            shutil.copytree(src_p / t, dst, ignore=shutil.ignore_patterns(*SKIP_FILES),
+                            dirs_exist_ok=True, symlinks=True)
+    work_rel = Path(k.work_db_path).resolve().relative_to(root.resolve()).as_posix() \
+        if Path(k.work_db_path).resolve().is_relative_to(root.resolve()) else None
+    mem_rel = k.home.memory_db.resolve().relative_to(root.resolve()).as_posix() \
+        if k.home.memory_db.resolve().is_relative_to(root.resolve()) else None
+    restored_dbs: list[str] = []
+    dbs_dir = src_p / "dbs"
+    if dbs_dir.is_dir():
+        for snap in sorted(dbs_dir.rglob("*.db")):
+            rel = snap.relative_to(dbs_dir).as_posix()
+            src_conn = db.connect(snap)
+            try:
+                if rel == work_rel:
+                    src_conn.backup(k.wconn)
+                elif rel == mem_rel:
+                    src_conn.backup(k.mconn)
+                else:
+                    dst_path = root / rel
+                    dst_path.parent.mkdir(parents=True, exist_ok=True)
+                    dst_conn = db.connect(dst_path)
+                    try:
+                        src_conn.backup(dst_conn)
+                    finally:
+                        dst_conn.close()
+                restored_dbs.append(rel)
+            finally:
+                src_conn.close()
+    if (src_p / "holon.toml").exists():
+        shutil.copy2(src_p / "holon.toml", k.home.config_file)
+    if (src_p / "telegram.json").exists():
+        shutil.copy2(src_p / "telegram.json", k.home.root / "telegram.json")
+        try:
+            (k.home.root / "telegram.json").chmod(0o600)
+        except OSError:
+            pass
+    failures = manifest.get("failures") or []
+    return {"restored_from": str(src_p), "instance_id": manifest["instance_id"],
+            "mode": "incremental", "dbs": restored_dbs,
+            "repos": sorted((manifest.get("repos") or {}).keys()),
+            "partial": bool(failures), "failures": failures}
 
 
 def verify(src: str) -> dict:
@@ -542,6 +857,8 @@ def restore(k, src: str) -> dict:
     check = verify(src)
     if check["corrupt"]:
         raise ValueError(f"backup is corrupt: {check['corrupt'][:5]}")
+    if (check["manifest"].get("mode") or "full") == "incremental":
+        return _restore_incremental(k, src_p, check)
     # parents before children: a restore that handled `operations` before `operations/disk-usage`
     # would wipe the child it had just restored.
     trees = sorted(set((check["manifest"].get("trees") or list(TREES)) + ["execution/runtime/runs"]),
