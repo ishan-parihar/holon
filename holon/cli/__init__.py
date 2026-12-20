@@ -67,6 +67,7 @@ from ._core import (
     command,
     human_row,
     manifest,
+    tier_of,
 )
 
 from .org import (
@@ -401,6 +402,10 @@ from .brief import (
     cmd_brief,
 )
 
+from .session import (
+    cmd_enter,
+)
+
 from .harness import (
     cmd_harness_install_shims,
     cmd_harness_status,
@@ -495,6 +500,7 @@ _runtime_hooks.register("cli.REGISTRY", _core.REGISTRY)
 _runtime_hooks.register("cli.manifest", _core.manifest)
 _runtime_hooks.register("cli._arg_schema", _core._arg_schema)
 _runtime_hooks.register("cli.EXIT_CODES", _core.EXIT_CODES)
+_runtime_hooks.register("cli.tier_of", _core.tier_of)
 from holon.tools import commands as _tools_commands  # noqa: E402
 _runtime_hooks.register("tools.by_family", _tools_commands.by_family)
 
@@ -522,6 +528,7 @@ _MODULES = (
     "holon.cli.board",
     "holon.cli.janitor",
     "holon.cli.brief",
+    "holon.cli.session",
     "holon.cli.harness",
     "holon.cli._dispatch",
 )

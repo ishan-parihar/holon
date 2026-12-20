@@ -42,3 +42,12 @@ tokens_cumulative = true
 
 [env]
 JCODE_NO_TELEMETRY = "1"
+
+# `holon enter jcode` — governed interactive session. Verified on jcode 0.93:
+# the TUI has NO initial-prompt flag (`jcode run` is single-shot headless), so
+# brief_mode is "none" — the session is still governed by the AGENTS.md shim,
+# HOLON_* env, policy.json and the guardrail wall; the operator/agent runs
+# `holon brief --auto-detect-cwd .` (or reads $HOLON_BRIEF_PATH) as its first act.
+[interactive]
+command = "jcode"
+brief_mode = "none"

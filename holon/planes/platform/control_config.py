@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import tomllib
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,34 @@ def validate_control_config(raw: dict[str, Any] | None = None) -> tuple[dict[str
             errors.append("[immune] cooldowns must satisfy 0 < base_cooldown_h <= max_cooldown_h")
     except (TypeError, ValueError):
         errors.append("[immune] percentages and cooldowns must be numeric")
+
+    # Sprint 6 key dedup: `*_every_ops` is the ONE canonical cadence key per tier;
+    # `*_ops_n` survives only as a deprecated fallback alias. A config that sets BOTH
+    # and lets them disagree is the silent-divergence defect this warns about — the
+    # canonical key wins (see `evolution_policy_kwargs`), and the warning names the
+    # loser so the operator can delete it.
+    evo_src = src.get("evolution") if isinstance(src.get("evolution"), dict) else {}
+    for tier in ("emp", "hod", "ceo"):
+        canon, legacy = f"{tier}_every_ops", f"{tier}_ops_n"
+        canon_set = canon in evo_src
+        legacy_set = legacy in evo_src
+        try:
+            canon_v = int(evo_src.get(canon) or 0)
+            legacy_v = int(evo_src.get(legacy) or 0)
+        except (TypeError, ValueError):
+            canon_v = legacy_v = -1   # unparseable pair is divergence enough to name
+        if legacy_set and (not canon_set or canon_v <= 0):
+            # The deprecated key is the one actually in effect (absent or
+            # non-positive canonical falls back to it) — say so, never silently.
+            warnings.warn(
+                f"[evolution] {legacy} is deprecated; rename it to {canon} "
+                f"(it is the effective cadence while {canon} is unset or 0)",
+                DeprecationWarning, stacklevel=2)
+        elif canon_set and legacy_set and canon_v != legacy_v:
+            warnings.warn(
+                f"[evolution] {canon}={evo_src.get(canon)} and {legacy}={evo_src.get(legacy)} "
+                f"disagree; {canon} wins — delete the {legacy} line",
+                UserWarning, stacklevel=2)
 
     evo = cfg["evolution"]
     for key in (

@@ -268,6 +268,13 @@ EXECUTIVE = "executive"
 # not a screen to add but an authority that did not exist.
 ACTOR_CLASSES = ("chair", "hod", "employee", "intake", "any", "kernel")
 
+# The CLI surface tiers (Sprint 6): `core` is the ~20-family daily/agent surface `holon help`
+# leads with and `holon mcp` publishes by default; `ops` is everything else an operator may
+# still run; `admin` is instance/infra administration; `legacy` marks a kept-for-compat alias
+# whose canonical command lives under another family. A tier is a VIEW, never a fence: every
+# command stays runnable exactly as before.
+CLI_TIERS = ("core", "ops", "admin", "legacy")
+
 # ── approval routing (the 4-tier autonomy router) ────────────────────────
 # Where a plan's approve stage is routed. `policy_auto` is the zero-friction lane: the
 # kernel records `decided_by="policy:process_autonomy"` and advances to execute without a
