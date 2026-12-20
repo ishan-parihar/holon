@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from holon.core import runtime_hooks
-from holon.core.db import BUSY_TIMEOUT_MS, apply_pragmas
+from holon.core.db import BUSY_TIMEOUT_MS, SchemaBehind, apply_pragmas
 from holon.core.paths import Home
 from holon.core.topology import TopologyPaths, layout_mode
 from holon.core.vocab import CHAIR
@@ -151,7 +151,7 @@ class KernelPool:
                     shard_id=shard_id,
                 )
                 shards[shard_id] = k
-            except (sqlite3.Error, OSError) as exc:
+            except (sqlite3.Error, OSError, SchemaBehind) as exc:
                 msg = f"shard {shard_id} failed to open: {type(exc).__name__}: {exc}"
                 errors[shard_id] = msg
                 alarms.append({"kind": "db_corrupt_alarm", "shard_id": shard_id, "detail": msg})
