@@ -21,7 +21,7 @@ from holon.core import runtime_hooks
 FAMILY_ORDER = [
     ("getting started", "org", "hr", "emp", "intake", "whoami", "chair-channels", "drivers"),
     ("the work graph", "task", "plan", "approval", "claim", "submit", "run", "run-script",
-     "verify", "dispatch", "process",
+     "verify", "dispatch", "process", "enter",
      "dispatches", "post-execute", "audit", "merge-audit"),
     # `topic` sits here because a topic binding IS a department-shaped thing -- it points a
     # conversation at the employee who holds it, and AD-007's whole point is that the kernel mints
@@ -178,7 +178,8 @@ def render() -> str:
             opts = "".join(f" `{o}`" for o in c["options"])
             pos = "".join(f" <{p}>" for p in c["positionals"])
             name = f"`holon {c['command']}`{opts}{pos}"
-            lines.append(f"| {name} | {c['actor']} | {c['help']} |")
+            help_text = str(c["help"]).replace("|", "\\|")
+            lines.append(f"| {name} | {c['actor']} | {help_text} |")
         lines.append("")
     return "\n".join(lines)
 

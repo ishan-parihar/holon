@@ -87,6 +87,10 @@ class Driver:
     stages: list[str] = field(default_factory=lambda: list(vocab.STAGES))
     reads: list[str] = field(default_factory=list)   # trees the harness must read (its bundle, its configs)
     env: dict[str, str] = field(default_factory=dict)
+    # `[interactive]` (Sprint 6): the `holon enter <driver>` launch spec —
+    # {command, brief_mode, env}. Carried, not interpreted, by the run path;
+    # `holon.execution.session` is its only reader.
+    interactive: dict = field(default_factory=dict)
     source: str = ""
 
     @classmethod
@@ -95,7 +99,8 @@ class Driver:
         unknown = set(data) - {"name", "command", "cwd", "timeout_s", "result", "read_only", "act_args",
                                "read_only_enforced", "stages", "duties", "env", "scope_fingerprint", "usage_line",
                                "build_cmd", "reads", "journal_ledger", "tokens_cumulative", "memory_isolated",
-                               "instruction_file", "binary", "dormant", "boardroom_capable", "version_args"}
+                               "instruction_file", "binary", "dormant", "boardroom_capable", "version_args",
+                               "interactive"}
         if "duties" in data:  # pre-graph drivers named four duties; observe-capable ones serve every observe stage
             stages = {LEGACY_STAGE.get(d, d) for d in data.pop("duties")}
             data["stages"] = sorted(stages | ({"research", "shape", "retro"} if "plan" in stages else set()))
@@ -112,6 +117,11 @@ class Driver:
             raise DriverError(f"{source}: 'name' and 'command' are required")
         if data.get("result", "file") not in ("file", "stdout-json"):
             raise DriverError(f"{source}: result must be 'file' or 'stdout-json'")
+        inter = data.get("interactive") or {}
+        if not isinstance(inter, dict):
+            raise DriverError(f"{source}: [interactive] must be a table")
+        if inter and not str(inter.get("command") or "").strip():
+            raise DriverError(f"{source}: [interactive] needs a 'command'")
         try:
             groups = set(re.compile(data.get("usage_line", "")).groupindex)
         except re.error as e:
@@ -274,7 +284,7 @@ def prepare_run_dir(run_dir: Path, driver: "Driver") -> None:
     failing": a driver may declare `OPERANT_MEMORY_DIR = "{run_memory}"`, and the kernel resolves
     it to `<run_dir>/memory` — and nothing created it. No run directory on the instance carried a
     memory dir at all. The harness, handed a path that does not exist, falls back SILENTLY to its
-    `$HERMES_HOME` store, so every run on the instance shared ONE memory bank: colleagues'
+    shared per-install store, so every run on the instance shared ONE memory bank: colleagues'
     working contexts mutually readable, and (measured by reproducing the run's real command
     through the runner) the shared bank's FTS index rebuild hangs the harness, so the stage reads
     as a run that keeps failing rather than a body that cannot start.

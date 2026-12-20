@@ -344,6 +344,19 @@ def _stage_posture(stage: str | None) -> str | None:
         return stage
     return vocab.POSTURE.get(stage)
 
+def _tier_of(cmd) -> str:
+    """The command's surface tier, read through the registry hook (never a second list)."""
+    _cli_hooks_ready()
+    from holon.core import runtime_hooks
+    fn = runtime_hooks.get("cli.tier_of")
+    return fn(cmd) if fn else "ops"
+
+
+def _all_tools() -> bool:
+    """`holon mcp --all-tools` publishes the full agent surface; default is `core` tier only."""
+    return os.environ.get("HOLON_MCP_ALL_TOOLS") == "1"
+
+
 def tools(stage: str | None = None, role: str | None = None) -> list[dict]:
     """The published tool surface for this connection.
 
@@ -398,10 +411,19 @@ def tools(stage: str | None = None, role: str | None = None) -> list[dict]:
     # validated against never named. The emission is deduped here, at the writer, rather than by
     # removing either command from the fence.
     emitted = {t["name"] for t in out}
+    # Sprint 6 surface tiers: the DEFAULT published surface is the `core` tier — the families a
+    # body actually reaches for — so a mounted agent's tool list stays small enough to spend.
+    # `--all-tools` (`HOLON_MCP_ALL_TOOLS=1`) publishes the full agent surface. This is a VIEW
+    # filter on top of the actor-class fence (`agent_commands()`), which still decides reach:
+    # `call()` refuses a non-core command the same way it refuses an unlisted one.
+    slim = not _all_tools()
     families: dict[str, list] = {}
     for p in agent_commands():
+        c = by_path[" ".join(p)]
+        if slim and _tier_of(c) != "core":
+            continue
         if len(p) >= 2 and " ".join(p) not in emitted and " ".join(p) not in ("whoami", "submit"):
-            families.setdefault(p[0], []).append(by_path[" ".join(p)])
+            families.setdefault(p[0], []).append(c)
     for fam, subs in sorted(families.items()):
         if allowed is not None and fam not in allowed:
             continue
@@ -466,6 +488,8 @@ def tools(stage: str | None = None, role: str | None = None) -> list[dict]:
                         "inputSchema": schema})
     for p in agent_commands():
         c = by_path[" ".join(p)]
+        if slim and _tier_of(c) != "core":
+            continue
         if len(c.path) >= 2 or _tool_name(c.path) in emitted:
             continue          # a family door was just published; `help` stays reachable normally
         if allowed is not None and c.path[0] not in allowed:
@@ -547,6 +571,8 @@ def call(name: str, arguments: dict) -> tuple[bool, str]:
     # an unknown tool and a chair-only command are the same answer: the allowlist is the boundary,
     # so a name outside it is refused rather than served from the full registry
     cmds = [c for c in REGISTRY if c.path in agent_commands()]
+    if not _all_tools():
+        cmds = [c for c in cmds if _tier_of(c) == "core"]
     cmd = next((c for c in cmds if _tool_name(c.path) == name), None)
     via_family_door = False
     if cmd is None:
