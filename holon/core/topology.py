@@ -10,7 +10,8 @@ Supports safe coexistence during migration via `layout_mode(home)`:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,48}[a-z0-9]$|^[a-z]$")
@@ -88,6 +89,65 @@ def validate_slug(slug: str) -> str:
     if not s or not SLUG_RE.fullmatch(s) or ".." in s or "/" in s:
         raise ValueError(f"invalid workspace slug: {slug!r} (expected lowercase [a-z0-9-]+)")
     return s
+
+
+@dataclass(frozen=True)
+class TopologyRegistry:
+    """The dynamic topology authority: which repos this home holds.
+
+    Read from `<home>/holding/shared_registry.toml` by `load_registry`. The
+    `CANONICAL_*` tuples are the BOOTSTRAP SEED written into a brand-new home —
+    they are defaults for scaffolding, never an allowlist: any slug that passes
+    `validate_slug` is a first-class member once the registry names it.
+    """
+
+    ventures: tuple[str, ...] = ()
+    services: tuple[str, ...] = ()
+    plugins: tuple[str, ...] = ()
+    archived: tuple[str, ...] = ()
+    planes: dict[str, str] = field(default_factory=dict)
+
+    def members(self, kind: str) -> tuple[str, ...]:
+        """`"ventures"|"services"|"plugins"|"archived"` → its slug tuple."""
+        try:
+            return getattr(self, kind)
+        except AttributeError:
+            raise ValueError(f"unknown registry kind: {kind!r}") from None
+
+
+def load_registry(home: Path | str) -> TopologyRegistry:
+    """Load `<home>/holding/shared_registry.toml` as the topology authority.
+
+    A home with NO registry file yet gets the `CANONICAL_*` bootstrap seeds —
+    that fallback exists solely so `init_workspace` can scaffold a brand-new
+    home; once the file exists it is the whole truth (a present-but-empty
+    `[registry]` means "no members", not "use the seeds"). Every slug is run
+    through `validate_slug`, so a corrupt entry fails loudly here rather than
+    resolving to a path nobody declared.
+    """
+    paths = TopologyPaths(Path(home))
+    f = paths.shared_registry_toml
+    if not f.is_file():
+        return TopologyRegistry(
+            ventures=CANONICAL_VENTURES,
+            services=CANONICAL_SERVICES,
+            plugins=CANONICAL_PLUGINS,
+            archived=CANONICAL_ARCHIVED,
+        )
+    data = tomllib.loads(f.read_text(encoding="utf-8"))
+    reg = data.get("registry") or {}
+    planes = data.get("planes") or {}
+
+    def _slugs(key: str) -> tuple[str, ...]:
+        return tuple(validate_slug(str(s)) for s in (reg.get(key) or []))
+
+    return TopologyRegistry(
+        ventures=_slugs("ventures"),
+        services=_slugs("services"),
+        plugins=_slugs("plugins"),
+        archived=_slugs("archived"),
+        planes={str(k): str(v) for k, v in planes.items()},
+    )
 
 
 def layout_mode(home: Path | str) -> str:

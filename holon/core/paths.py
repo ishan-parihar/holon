@@ -39,6 +39,15 @@ class HomeNotSet(RuntimeError):
     pass
 
 
+class KernelCheckoutHomeError(HomeNotSet):
+    """`HOLON_HOME` resolves to a kernel SOURCE checkout, not an instance home.
+
+    Subclasses `HomeNotSet` so the CLI answers it with exit code 2 — the same
+    contract as "no home configured", because the remediation is the same:
+    point `HOLON_HOME`/`--home` at the instance.
+    """
+
+
 _V2_TOPOLOGY_MARKERS = ("holding", "ventures", "services", "plugins")
 
 
@@ -95,9 +104,55 @@ class Home:
     def runtime_dir(self) -> Path:
         return self.root / "execution" / "runtime"
 
+    @staticmethod
+    def _multi_repo(root: Path) -> bool:
+        """`layout_mode()` without a module-level import cycle (topology is L0 too,
+        but paths is imported by nearly everything — keep the dependency lazy)."""
+        from holon.core.topology import layout_mode
+        return layout_mode(root) == "multi_repo"
+
+    @staticmethod
+    def _db_initialized(path: Path) -> bool:
+        """True when `path` is a work database the kernel has migrated (has
+        `schema_migrations`). Read-only probe; any fault reads as not-initialized,
+        which is the conservative answer (keep the legacy file)."""
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+            try:
+                return conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='schema_migrations'").fetchone() is not None
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return False
+
     @property
     def work_db(self) -> Path:
-        return self.runtime_dir / "work.db"
+        """The delegated-work database.
+
+        `legacy_single`: `execution/runtime/work.db`, unchanged.
+
+        `multi_repo`: the holding shard `var/db/holding.db` — the same file
+        `TopologyPaths.holding_db`, `ShardRouter` and `KernelPool` open — so the
+        CLI, the pool and a bare `Kernel(home)` can never disagree about where
+        work lives (the two-home split that grew a ghost `execution/runtime/
+        work.db` beside the real shard). The legacy path is kept ONLY while it
+        is the sole populated work store: a `var/db/holding.db` that exists but
+        was never migrated (no `schema_migrations`) beside a legacy work.db is a
+        half-finished migration, and answering the shard would open an EMPTY
+        database over live rows — so the legacy file wins until the shard is
+        initialized.
+        """
+        legacy = self.runtime_dir / "work.db"
+        if not self._multi_repo(self.root):
+            return legacy
+        shard = self.root / "var" / "db" / "holding.db"
+        if not legacy.exists():
+            return shard
+        if not shard.exists():
+            return legacy
+        return shard if self._db_initialized(shard) else legacy
 
     @property
     def runs_dir(self) -> Path:
@@ -105,7 +160,24 @@ class Home:
 
     @property
     def memory_db(self) -> Path:
-        return self.root / "capabilities" / "memory" / "memory.db"
+        """The institutional-memory database (single writer: `holon.capabilities.memory`).
+
+        `legacy_single`: `capabilities/memory/memory.db`, unchanged.
+
+        `multi_repo`: the canonical v2 shard `var/db/memory/memory.db` — EXCEPT
+        while the legacy file is the only memory store on disk. The live
+        instance's 166 MB memory.db still sits at the legacy path and
+        `var/db/memory/` is empty; repointing unconditionally would orphan it.
+        Once the memory store moves under `var/db/memory/` (or a fresh v2 home
+        is scaffolded with no legacy file), the shard path wins.
+        """
+        legacy = self.root / "capabilities" / "memory" / "memory.db"
+        if not self._multi_repo(self.root):
+            return legacy
+        shard = self.root / "var" / "db" / "memory" / "memory.db"
+        if shard.exists() or not legacy.exists():
+            return shard
+        return legacy
 
     @property
     def bylaws_units_dir(self) -> Path:

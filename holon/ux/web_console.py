@@ -417,7 +417,7 @@ class ChairProof:
 
 # --- App-native JWT lockscreen (UX Wave 3, P0) ---------------------------------------------
 #
-# MEASURED 2026-12-14: `https://holon.ishanparihar.com/` returned the full 16 KB
+# MEASURED 2026-12-14: `https://<example-host>/` returned the full 16 KB
 # dashboard shell (tab structure, bundle reference) and `/assets/*` returned the
 # 3.2 MB OpenUI bundle — all unauthenticated — because Cloudflare Access was never
 # configured and the shell/assets paths never consulted `ChairProof` at all. The

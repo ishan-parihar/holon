@@ -21,6 +21,8 @@ from holon.core.topology import (
     REPO_SUBDIRS,
     VAR_SUBDIRS,
     TopologyPaths,
+    TopologyRegistry,
+    load_registry,
     validate_slug,
 )
 from holon.planes.platform.layout_manifest import render_default_layout_toml
@@ -98,15 +100,25 @@ def render_holding_toml(org_name: str = "holon-holding") -> str:
     )
 
 
+_DEFAULT_PLANES = {
+    "ops": "holon.planes.immune",
+    "platform-ops": "holon.planes.platform",
+    "tools": "holon.planes.registry",
+}
+
+
 def render_shared_registry_toml(
     ventures: Iterable[str] = CANONICAL_VENTURES,
     services: Iterable[str] = CANONICAL_SERVICES,
     plugins: Iterable[str] = CANONICAL_PLUGINS,
     archived: Iterable[str] = CANONICAL_ARCHIVED,
+    planes: dict | None = None,
 ) -> str:
     def _arr(items: Iterable[str]) -> str:
         return "[" + ", ".join(f'"{validate_slug(x)}"' for x in items) + "]"
 
+    plane_map = _DEFAULT_PLANES if planes is None else dict(planes)
+    plane_lines = "".join(f'{k} = "{v}"\n' for k, v in sorted(plane_map.items()))
     return (
         "[registry]\n"
         "version = 1\n"
@@ -116,10 +128,45 @@ def render_shared_registry_toml(
         f"archived = {_arr(archived)}\n"
         "\n"
         "[planes]\n"
-        'ops = "holon.planes.immune"\n'
-        'platform-ops = "holon.planes.platform"\n'
-        'tools = "holon.planes.registry"\n'
+        + plane_lines
     )
+
+
+def upsert_registry_slug(home: Path | str, kind: str, slug: str) -> TopologyRegistry:
+    """Register `slug` under `kind` in `<home>/holding/shared_registry.toml`.
+
+    `kind` is one of `"ventures"`, `"services"`, `"plugins"`, `"archived"`.
+    The registry is the dynamic topology authority: scaffolding a repo without
+    registering it here would leave a directory the registry does not know.
+    Existing members and `[planes]` are preserved; a slug already present is a
+    no-op. Returns the registry as written.
+    """
+    s = validate_slug(slug)
+    if kind not in ("ventures", "services", "plugins", "archived"):
+        raise ValueError(f"unknown registry kind: {kind!r}")
+    paths = TopologyPaths(Path(home))
+    reg = load_registry(paths.home)
+    members = {
+        "ventures": list(reg.ventures),
+        "services": list(reg.services),
+        "plugins": list(reg.plugins),
+        "archived": list(reg.archived),
+    }
+    if s not in members[kind]:
+        members[kind].append(s)
+    new = TopologyRegistry(
+        ventures=tuple(members["ventures"]),
+        services=tuple(members["services"]),
+        plugins=tuple(members["plugins"]),
+        archived=tuple(members["archived"]),
+        planes=dict(reg.planes),
+    )
+    paths.holding.mkdir(parents=True, exist_ok=True)
+    paths.shared_registry_toml.write_text(render_shared_registry_toml(
+        ventures=new.ventures, services=new.services,
+        plugins=new.plugins, archived=new.archived,
+        planes=new.planes or None))
+    return new
 
 
 def render_venture_toml(slug: str, *, subscribed_services: Iterable[str] = ()) -> str:
@@ -423,6 +470,7 @@ def scaffold_venture(home: Path | str, slug: str, *,
     _scaffold_common(repo, "venture", validate_slug(slug), init_git=init_git)
     _write_if_missing(repo / "venture.toml", render_venture_toml(slug, subscribed_services=subscribed_services))
     paths.media(slug).mkdir(parents=True, exist_ok=True)
+    upsert_registry_slug(paths.home, "ventures", slug)
     _compile_scaffold_docs(repo)
     return repo
 
@@ -436,6 +484,7 @@ def scaffold_service(home: Path | str, slug: str, *,
     _scaffold_common(repo, "service", validate_slug(slug), init_git=init_git)
     svc_text = render_service_toml(slug, feeds=feeds)
     _write_if_missing(repo / "service.toml", svc_text)
+    upsert_registry_slug(paths.home, "services", slug)
     parsed = tomllib.loads((repo / "service.toml").read_text())
     for f in parsed.get("feeds") or []:
         fp = repo / str(f.get("path", ""))
