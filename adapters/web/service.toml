@@ -4,7 +4,10 @@
 # readiness. Disabling or re-porting is a `$HOLON_HOME/config/services.toml` override,
 # never a repo edit.
 id = "web-console"
-argv = ["python3", "-m", "adapters.web.holon_web", "--host", "127.0.0.1", "--port", "8733"]
+# Sprint 7: the modular stdlib server (`adapters/web/server.py` + `api/`) serves
+# the Svelte 5 SPA from `adapters/web/dist/` plus `/api/v1/*` in-process
+# projections and the SSE bus. Rollback = repoint argv to `adapters.web.holon_web`.
+argv = ["python3", "-m", "adapters.web.server", "--host", "127.0.0.1", "--port", "8733"]
 cwd = "$KERNEL_ROOT"
 # HOLON_WEB_HOSTS is the allowlist of Host headers the console answers (loopback
 # names); a NAME, never a value — the environment supplies it.

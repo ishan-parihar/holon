@@ -61,3 +61,9 @@ adapters/telegram/offset
 *.sqlite3
 
 SEND*.log
+
+# Sprint 7 web UI: Node is build-time only inside adapters/web/ui/; the
+# compiled SPA lands in adapters/web/dist/ (already covered by `dist/`).
+adapters/web/ui/node_modules/
+adapters/web/ui/.svelte-kit/
+adapters/web/ui/build/
