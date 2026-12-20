@@ -635,13 +635,27 @@ class SelfReloadOnCleanDrift(unittest.TestCase):
         calls = []
         sup.reexec = lambda: calls.append("reexec")
         self._commit_change()
-        import unittest.mock as mock
-        with mock.patch.object(S, "notify_stopping",
-                               side_effect=lambda: sup.request_stop()):
-            sup._maybe_reload()
+        sup._checkpoint_wal = lambda: sup.request_stop()
+        sup._maybe_reload()
         self.assertEqual(calls, [])
         self.assertIn("drift_reload_aborted_stopping",
                       [e["event"] for e in sup.events])
+
+    def test_the_reexec_path_never_sends_stopping(self):
+        """Live 2026-12-20: the drift self-reload sent sd_notify STOPPING=1 before
+        os.execv. The service was not stopping — same PID, same unit — so systemd
+        refused the new image's READY=1 ('must stop after STOPPING=1'), marked the
+        unit stop-sigterm, and SIGKILLed at TimeoutStopSec. A reload must not
+        notify STOPPING; only run()'s real shutdown may."""
+        import unittest.mock as mock
+        cm = S.ChildManager(self.home)
+        sup = S.Supervisor(self.home, child_manager=cm, code_root=self.code,
+                           drift_check_s=0.0, tick_every_s=999, drain_timeout_s=2.0)
+        sup.reexec = lambda: None
+        self._commit_change()
+        with mock.patch.object(S, "notify_stopping") as ns:
+            sup._maybe_reload()
+        ns.assert_not_called()
 
     def test_no_reexec_hook_keeps_the_child_only_reload(self):
         """In-process embedders (tests, one-shot ticks) have no execv: without the hook the
