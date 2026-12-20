@@ -23,7 +23,7 @@ class GenomeV3Contract(unittest.TestCase):
     def test_version_is_the_canonical_v3_build(self):
         m = re.search(r'^VERSION = "([^"]+)"', self.src, re.M)
         self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), "2026.12.20-5")
+        self.assertEqual(m.group(1), "2026.12.20-6")
 
     def test_f1_rules_are_native(self):
         for marker in ("W00A", "W00B", "def _reasoned_entries(",
