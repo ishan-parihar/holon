@@ -106,23 +106,24 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Execution & Work", (
         "task", "plan", "approval", "claim", "submit", "run", "run-script", "verify",
         "dispatch", "dispatches", "tick", "schedule", "operation",
-        "post-execute", "classify", "window", "objective", "smoke", "process")),
+        "post-execute", "classify", "window", "objective", "smoke", "process",
+        "brief", "enter")),
     ("Org & People", (
-        "org", "dept", "venture", "hr", "emp", "intake")),
+        "org", "dept", "venture", "hr", "emp", "intake", "graph", "workspace")),
     ("Comms & the Chair", (
         "msg", "topic", "status", "digest", "chair-channels", "chair-check",
-        "whoami")),
+        "whoami", "board")),
     ("Capabilities, Skills & Plugins", (
         "skill", "plugin", "cap", "capability", "playbook", "law", "charter",
         "bylaws", "variation", "dream", "recall", "memory", "manifest",
-        "census", "lifecycle")),
+        "census", "lifecycle", "evolve")),
     ("Supervisor & Automations", (
         "supervisor", "service", "automation", "adapter", "broker", "isolation",
-        "watchdog")),
+        "watchdog", "harness", "janitor")),
     ("Integrity, Doctor & Merge Audit", (
         "doctor", "lint", "admit", "audit", "merge-audit", "queues", "events",
         "metrics", "incident", "guards", "scope", "route", "drivers",
-        "policy", "trace", "observe", "ux")),
+        "policy", "trace", "observe", "ux", "permit")),
     ("Setup & Reference", (
         "init", "config", "contract", "migrate", "mcp", "ad", "kb", "help",
         "guide", "backup", "restore", "gc", "keys", "web")),
@@ -442,6 +443,7 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             ("board", "prompt"),
             ("janitor", "scan"),
             ("brief",),
+            ("enter",),
             ("harness", "status"),
         } or (
             cmd.path == ("graph", "check-adr") and not getattr(args, "fix", False)

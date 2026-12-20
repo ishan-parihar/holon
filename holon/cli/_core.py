@@ -103,6 +103,9 @@ class Command:
     # it is opt-in; `readonly=True` makes the write side unreachable for a command whose whole job is
     # to look, so a diagnostic cannot be the thing that mutates what it diagnoses.
     readonly: bool = False
+    # Sprint 6 surface tier (`vocab.CLI_TIERS`): a VIEW, never a fence — `help` leads with `core`,
+    # `mcp` publishes `core` by default, and every command stays runnable at every tier.
+    tier: str = "ops"
 
 REGISTRY: list[Command] = []
 
@@ -134,13 +137,55 @@ def arg(*a, **k) -> tuple[tuple, dict]:
 
 AS = arg("--as", dest="as_", metavar="EMP_ID", help="the employee acting (implied by a token or employee key)")
 
-def command(path: str, actor: str, help_: str, *args, mutates: bool = True, readonly: bool = False):
+def command(path: str, actor: str, help_: str, *args, mutates: bool = True, readonly: bool = False,
+            tier: str | None = None):
     assert actor in vocab.ACTOR_CLASSES, actor
+    if tier is not None:
+        assert tier in vocab.CLI_TIERS, tier
 
     def deco(fn):
-        REGISTRY.append(Command(tuple(path.split()), fn, actor, help_, list(args), mutates, readonly))
+        REGISTRY.append(Command(tuple(path.split()), fn, actor, help_, list(args), mutates,
+                                readonly, tier or "ops"))
         return fn
     return deco
+
+
+# ── surface tiers (Sprint 6) ──────────────────────────────────────────────
+# `core` is the daily/agent surface: the families a cold-start brief, `holon help` and the
+# default `holon mcp` tool list lead with. Everything else stays reachable at its own tier —
+# a tier changes what is SHOWN FIRST, never what may run. `legacy` marks kept-for-compat
+# aliases whose canonical family is named in CORE/LEGACY notes; the alias itself is not
+# removed (tests and scripts still call it).
+CORE_FAMILIES = frozenset({
+    "approval", "board", "brief", "claim", "contract", "dept", "doctor", "emp",
+    "enter", "evolve", "graph", "help", "kb", "lint", "memory", "msg", "plan",
+    "policy", "process", "recall", "run", "status", "submit", "task", "whoami",
+})
+LEGACY_FAMILIES = frozenset({
+    # `cap` is the pre-`capability` spelling of the same family; `schedule` predates
+    # `operation`; `audit`'s attest/judge/receipt surface is superseded by `merge-audit` for
+    # merge-time review. All three still work — they are views, not deletions.
+    "cap", "schedule", "audit",
+})
+
+
+def tier_of(cmd: "Command") -> str:
+    """The effective tier of one registered command.
+
+    An explicit `tier=` on the decorator wins; otherwise the first path token decides:
+    a `legacy` family is legacy, a `core` family is core, everything else is `ops`.
+    `admin` is reserved for instance/infra administration and is assigned per-command
+    today only where a family is unambiguously operator-only — the default `ops` keeps
+    the honest answer for the long tail.
+    """
+    if cmd.tier != "ops":
+        return cmd.tier
+    fam = cmd.path[0] if cmd.path else ""
+    if fam in LEGACY_FAMILIES:
+        return "legacy"
+    if fam in CORE_FAMILIES:
+        return "core"
+    return "ops"
 
 def manifest(include_globals: bool = False) -> list[dict]:
     """The registry as a client reads it: every command, its actor class, its help, and its
@@ -160,6 +205,7 @@ def manifest(include_globals: bool = False) -> list[dict]:
     """
     return ([GLOBALS_ROW] if include_globals else []) + [
         {"command": " ".join(c.path), "actor": c.actor, "mutates": c.mutates, "help": c.help,
+         "tier": tier_of(c),
          "offerable": _offerable(c),
          "options": [a[0] for a, _ in c.args if a and a[0].startswith("-")],
          "positionals": [a[0] for a, _ in c.args if a and not a[0].startswith("-")],
@@ -275,6 +321,7 @@ GLOBALS_ROW = {
     "command": "_globals",
     "actor": "any",
     "mutates": False,
+    "tier": "ops",
     "offerable": False,
     "help": "the flags every command accepts, before or after the subcommand",
     # the envelope rule, once: no command stated the SHAPE of its answer (0 of 158), so a caller
@@ -360,6 +407,9 @@ def _compact_text(data, text: str | None = None) -> str:
                     f"one command's full schema:")
         rows.append("")
         rows.append("  " + data["schema"])
+        if data.get("note"):
+            rows.append("")
+            rows.append(str(data["note"]))
         return "\n".join(rows)
     return text if text is not None else json.dumps(data, indent=2, default=str, ensure_ascii=False)
 
@@ -784,7 +834,8 @@ def _compact_manifest(m: list[dict]) -> dict:
         head = subs[0]
         if len(subs) == 1:
             is_scaffold = f == "_globals"
-            row = {"line": "(globals)" if is_scaffold else f, "actor": head["actor"]}
+            row = {"line": "(globals)" if is_scaffold else f, "actor": head["actor"],
+                   "tier": head.get("tier", "ops")}
             if is_scaffold:
                 # not a command and not a door: `manifest()`'s own docstring (line 152) says the
                 # synthetic row "would be a command that cannot be invoked", and the `_` prefix is
@@ -799,7 +850,7 @@ def _compact_manifest(m: list[dict]) -> dict:
                 row["help"] = t
             families.append(row)
         else:
-            families.append({"line": f, "actor": head["actor"],
+            families.append({"line": f, "actor": head["actor"], "tier": head.get("tier", "ops"),
                              "subs": [c["command"][len(f) + 1:] for c in subs]})
     return {"families": families, "commands": len(m),
             "schema": "full arguments per command: `holon help --json --command-id <command>`"}

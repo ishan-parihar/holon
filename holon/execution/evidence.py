@@ -3,7 +3,7 @@ and stitch-time contradiction detection.
 
 Separates worker self-assessment from independent verification (Puppetmaster
 ARTIFACT_STATUS) and validates cited source excerpts verbatim against bounded,
-symlink-safe workspace files (Aegis codex-reconciliation). Stdlib-only (Law 1).
+symlink-safe workspace files. Stdlib-only (Law 1).
 """
 
 from __future__ import annotations

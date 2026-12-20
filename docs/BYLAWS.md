@@ -351,7 +351,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[evolution]` | `ceo_ops_n` | 100 | holding operations before a `ceo`-altitude review is due |
 | `[evolution]` | `ceo_cooldown_h` | 24 | minimum cooldown (hours) between `ceo` reviews (bypassed only on critical safety alarms) |
 | `[evolution]` | `staleness_days` | 7 | days since last review (with >=1 op) before a staleness review triggers |
-| `[evolution]` | `emp_every_ops`, `hod_every_ops`, `ceo_every_ops` | 0 (inherit `*_ops_n`) | Sprint-5 N-ops aliases: when >0 they override `emp_ops_n`/`hod_ops_n`/`ceo_ops_n` as the per-altitude review cadence read by `evolution_policy_kwargs` |
+| `[evolution]` | `emp_every_ops`, `hod_every_ops`, `ceo_every_ops` | 0 (inherit `*_ops_n`) | **Canonical** N-ops cadence per altitude, read by `evolution_policy_kwargs`. When >0 it overrides the legacy `*_ops_n` key; 0/absent falls back to `*_ops_n`. The legacy `emp_ops_n`/`hod_ops_n`/`ceo_ops_n` keys are **deprecated aliases**: `validate_control_config` warns (DeprecationWarning when the legacy key is the effective cadence, UserWarning when both are set and disagree — the canonical key always wins). One cadence per tier: delete the `*_ops_n` line once `*_every_ops` is set |
 | `[evolution]` | `auto_dispatch_agentic_evo` | false | when false `planes/evolution/intake.py` NEVER spawns agentic evolution work — briefs and missing-process proposals accumulate at $0; agentic dispatch is opt-in |
 | `[evolution]` | `max_agentic_evo_per_day_dept` | 2 | hard daily cap on agentic evolution dispatches per department bucket (emp/hod tiers) |
 | `[evolution]` | `max_agentic_evo_per_day_ceo` | 1 | hard daily cap on agentic evolution dispatches at ceo altitude |

@@ -155,7 +155,7 @@ def render_agents_shim(
         "## Holon Agent Cold-Start Pointer",
         "",
         f"- Altitude: `{alt}` | Scope: `{scope}` | Home: `{home_ref}`",
-        f"- Start every session with: `holon {brief_cmd} --auto-detect-cwd .`",
+        f"- Start every session with: `holon {brief_cmd} --auto-detect-cwd .` (or `holon enter <driver>` for a governed, logged harness session)",
         "- Reuse existing `scripts/`, `processes/`, and `skills/` before creating new files.",
         "- Write paths: scripts → `scripts/`, processes → `processes/`, reports → `var/reports/`, scratch → `var/tmp/`, media/DBs → `var/media/<slug>/`.",
         "- Never commit secrets, `.tmp`/`.bak` files, or edit `external_actions.contract.toml` signatures directly.",
