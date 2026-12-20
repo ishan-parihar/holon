@@ -554,7 +554,10 @@ class Phase5EvolutionEngineTests(unittest.TestCase):
         self.assertEqual(res_t["gates"]["protected_gate_tamper"]["status"], "failed")
         with self.assertRaises(ValueError):
             promote_mutation(db, "m-tamper", repo)
-        res_t_allow = run_constitutional_checks(db, "m-tamper", allow_self_amend=True)
+        # allow_self_amend alone is not enough since Sprint 4: an adr_ref naming
+        # the approving ADR is required too (test_constitutional_gate_paths).
+        res_t_allow = run_constitutional_checks(
+            db, "m-tamper", allow_self_amend=True, adr_ref="AD-TEST-SELF-AMEND")
         self.assertEqual(res_t_allow["gates"]["protected_gate_tamper"]["status"], "passed")
 
         # 3. Cyclic-import mutation REJECTED.

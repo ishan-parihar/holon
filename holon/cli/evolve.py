@@ -42,6 +42,44 @@ def _emit(args, payload: Any, fmt: str, text_lines: list[str]) -> int:
 
 
 @command(
+    "evolve intake",
+    "any",
+    "run the deterministic ($0) N-ops evolution intake: compile emp/hod/ceo "
+    "fresh-init briefs, materialize HOD missing-process PR-* proposals, and "
+    "apply the agentic-dispatch daily caps (default: briefs only, zero LLM)",
+    arg("--scope", default=None,
+        help="limit to one scope (altitude, scope_key, or scope_id; e.g. holding, hod:oss-growth)"),
+    arg("--dry-run", action="store_true",
+        help="report what would be written without touching disk or the ledger"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text",
+        help="output format"),
+    mutates=True,
+)
+def cmd_evolve_intake(args, k):
+    from holon.planes.evolution import intake as evo_intake
+    payload = evo_intake.run_intake(
+        Path(k.home.root), scope=args.scope, dry_run=bool(args.dry_run), kernel=k,
+    )
+    if args.fmt == "json":
+        text = json.dumps(payload, indent=2, sort_keys=True, default=str)
+    else:
+        lines = [
+            f"evolution intake: due={payload['due_count']} dry_run={payload['dry_run']} "
+            f"llm_calls={payload['llm_calls']}",
+        ]
+        for b in payload["briefs"]:
+            mark = "wrote" if b["brief_written"] else ("unchanged" if not b["brief_changed"] else "dry-run")
+            lines.append(f"  [{b['altitude']}] {b['scope_key']} ({b['reason']}) -> {mark} {b['brief_path']}")
+        for p in payload["process_proposals"]:
+            lines.append(f"  proposal[{p['action']}] {p.get('process_id') or p.get('file')} -> {p.get('objective_id') or p.get('repo')}")
+        for d in payload["dispatch"]:
+            lines.append(f"  dispatch[{d['action']}] {d['scope_key']}: {d.get('reason', '')}")
+        text = "\n".join(lines)
+    _out(args, payload, text)
+    return 0
+
+
+@command(
     "evolve status",
     "any",
     "show Phase 5 immune, evolution ledger, crystallization & kernel-gate summary (read-only)",
@@ -63,6 +101,9 @@ def cmd_evolve_status(args, k):
     trials = list_trials(cry_db, readonly=True)
     mutations = list_mutations(kg_db, readonly=True)
 
+    from holon.planes.evolution import intake as evo_intake
+    istat = evo_intake.intake_status(home)
+
     payload = {
         "open_incidents": len(open_inc),
         "cross_venture_clusters": len(clusters),
@@ -71,12 +112,17 @@ def cmd_evolve_status(args, k):
         "crystallization_trials": len(trials),
         "graduated_trials": sum(1 for t in trials if t.get("status") == "graduated"),
         "kernel_mutations": len(mutations),
+        "intake": istat,
     }
     lines = [
         f"immune: open_incidents={payload['open_incidents']} cross_venture_clusters={payload['cross_venture_clusters']}",
         f"evolution: tracked_scopes={payload['tracked_scopes']} due_reviews={payload['due_reviews']}",
         f"crystallization: trials={payload['crystallization_trials']} graduated={payload['graduated_trials']}",
         f"kernel_gate: mutations={payload['kernel_mutations']}",
+        f"intake: auto_dispatch={istat['evolution_config']['auto_dispatch_agentic_evo']} "
+        f"dept_cap={istat['evolution_config']['max_agentic_evo_per_day_dept']} "
+        f"ceo_cap={istat['evolution_config']['max_agentic_evo_per_day_ceo']} "
+        f"dispatch_today={istat['dispatch_today'] or '{}'}",
     ]
     return _emit(args, payload, args.fmt, lines)
 
