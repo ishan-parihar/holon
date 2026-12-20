@@ -141,6 +141,28 @@ def _emp_evolution_brief(scope_id: str, ctx: dict[str, Any]) -> str:
         f"Candidate ready: {cryst}" if cryst else "No crystallization candidate flagged yet."
     )
 
+    # Sprint 5 intake context: failure classes, guardrail breaches, process
+    # report slice, and totals — all deterministic, all optional.
+    telemetry_lines: list[str] = []
+    fclasses = [str(c) for c in (ctx.get("failure_classes") or [])]
+    if fclasses:
+        telemetry_lines.append(f"- failure_classes: {', '.join(fclasses)}")
+    if ctx.get("guardrail_breaches"):
+        telemetry_lines.append(f"- guardrail/policy breaches in window: {ctx['guardrail_breaches']}")
+    if ctx.get("total_tokens") or ctx.get("total_cost_usd"):
+        telemetry_lines.append(
+            f"- window totals: {int(ctx.get('total_tokens') or 0)} tokens / "
+            f"${float(ctx.get('total_cost_usd') or 0.0):.4f}"
+        )
+    prep = ctx.get("process_report") or {}
+    if prep:
+        telemetry_lines.append(
+            f"- process report: `{prep.get('process_id')}` mode "
+            f"{prep.get('mode_declared') or '?'}/{prep.get('mode_observed') or '?'} "
+            f"runs={prep.get('run_count')} success={prep.get('success_rate')} "
+            f"guard={prep.get('guard_status')} cryst={prep.get('crystallization_score')}"
+        )
+
     lines = [
         f"# Fresh-Init Evolution Brief — `emp:{scope_id}`",
         "",
@@ -159,6 +181,9 @@ def _emp_evolution_brief(scope_id: str, ctx: dict[str, Any]) -> str:
         "",
         "## Failure Clusters",
         _fmt_bullets(clusters, "- (no failure clusters in window)"),
+        "",
+        "## Telemetry & Guardrail Context",
+        *([ln for ln in telemetry_lines] or ["- (no intake telemetry in window)"]),
         "",
         "## Crystallization Check",
         f"- {cryst_line}",

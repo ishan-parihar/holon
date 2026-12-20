@@ -75,6 +75,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon plan reject` `--note` <ref> | chair | reject a plan with what must change |
 | `holon plan show` <ref> | any | a plan awaiting (or past) approval: by approval, plan or work id |
 | `holon approval expire-stale` `--older-than-hours` `--apply` | chair | expire DELEGATED approvals that have waited past --older-than-hours: the approve row is cancelled with a recorded reason and its work moves to needs_input for a fresh plan. Approvals waiting on the Chair are NEVER expired, and a claimed approval (a body is on it) is left alone. Dry run by default; --apply writes. The [graph] approval_stale_ttl_h sweep runs the same rule on a cadence |
+| `holon approval triage` `--scope` `--write-manifest` `--format` | any | read-only triage of the approval.starvation backlog: classifies every needs_input approval wait across holding + venture/service shards into archive_stale_candidate / policy_eligible / chair_decision / unknown_needs_review. NEVER mutates task state; --write-manifest persists the full classification under var/reports/triage/ |
 | `holon claim` `--as` `--stage` `--driver` `--task` | employee | claim the next ready stage you may do (exit 3 if none) |
 | `holon submit` `--file` <run_id> | employee | hand in a run's result (result.json, or --file) |
 | `holon run classify` | chair | classify the failed runs' logs and write the cause on their rows (the Command Center's run ledger reads it) |
@@ -379,6 +380,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon evolve crystallize` `--format` <action> | any | show crystallization trials or rank candidates (read-only) |
 | `holon evolve due` `--altitude` `--format` | any | list due N-ops, staleness, and interrupt evolution reviews (read-only) |
 | `holon evolve incidents` `--status` `--repo` `--format` | any | list fingerprinted immune_incidents and cross-venture clusters (read-only) |
+| `holon evolve intake` `--scope` `--dry-run` `--format` | any | run the deterministic ($0) N-ops evolution intake: compile emp/hod/ceo fresh-init briefs, materialize HOD missing-process PR-* proposals, and apply the agentic-dispatch daily caps (default: briefs only, zero LLM) |
 | `holon evolve kernel-gate` `--format` <action> | any | show CEO Constitutional Kernel Mutation Gate history (read-only) |
 | `holon evolve kernel-mutate` `--id` `--repo` `--patch-file` `--apply-cmd` `--test-cmd` `--allow-self-amend` `--adr-ref` `--promote` `--format` | chair | run CEO Constitutional Kernel Gate in isolated git worktree |
 | `holon evolve status` `--format` | any | show Phase 5 immune, evolution ledger, crystallization & kernel-gate summary (read-only) |
