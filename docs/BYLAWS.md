@@ -351,6 +351,10 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[evolution]` | `ceo_ops_n` | 100 | holding operations before a `ceo`-altitude review is due |
 | `[evolution]` | `ceo_cooldown_h` | 24 | minimum cooldown (hours) between `ceo` reviews (bypassed only on critical safety alarms) |
 | `[evolution]` | `staleness_days` | 7 | days since last review (with >=1 op) before a staleness review triggers |
+| `[evolution]` | `emp_every_ops`, `hod_every_ops`, `ceo_every_ops` | 0 (inherit `*_ops_n`) | Sprint-5 N-ops aliases: when >0 they override `emp_ops_n`/`hod_ops_n`/`ceo_ops_n` as the per-altitude review cadence read by `evolution_policy_kwargs` |
+| `[evolution]` | `auto_dispatch_agentic_evo` | false | when false `planes/evolution/intake.py` NEVER spawns agentic evolution work — briefs and missing-process proposals accumulate at $0; agentic dispatch is opt-in |
+| `[evolution]` | `max_agentic_evo_per_day_dept` | 2 | hard daily cap on agentic evolution dispatches per department bucket (emp/hod tiers) |
+| `[evolution]` | `max_agentic_evo_per_day_ceo` | 1 | hard daily cap on agentic evolution dispatches at ceo altitude |
 | `[janitor]` | `enabled` | true | enables manifest-enforced directory drift scanning (dry-run by default) |
 | `[janitor]` | `max_git_blob_mb` | 5.0 | max single-file size (MB) allowed inside Git repos before flagging for media offload |
 | `[janitor]` | `quarantine_retention_days` | 30 | retention target (days) for reversible janitor quarantine batches |
