@@ -1421,7 +1421,13 @@ class Supervisor:
             self.cm.stop_all(grace_s=self._remaining_s(), deadline=self._shutdown_deadline)
             self.pool.shutdown(wait=False)
             self._checkpoint_wal()
-            notify_stopping()
+            # NO notify_stopping() here: the service is not stopping — os.execv
+            # keeps the same PID under the same unit. STOPPING=1 makes systemd
+            # refuse the new image's READY=1 ("must stop after STOPPING=1") and
+            # marks the unit for stop, so every clean drift reload ended in a
+            # 90 s TimeoutStopSec SIGKILL + Restart=always (measured live on the
+            # 2026-12-20 Sprint-6 merge). If reexec raises, the finally sets
+            # _stop and run()'s own shutdown path sends STOPPING=1 there.
             # Re-check after the drain window: SIGTERM may have landed while the
             # pool/children were draining — execv now would orphan the shutdown.
             if self._stop.is_set():
