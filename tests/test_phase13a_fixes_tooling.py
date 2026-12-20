@@ -61,7 +61,9 @@ class TestPhase13AMultiRepoAuthAndDoctor(unittest.TestCase):
                 self.assertEqual(sec_auth, [], f"unexpected security.auth: {sec_auth}")
 
                 # CLI dispatch in multi_repo mode must NOT create execution/runtime/work.db stub.
-                stub = home.work_db
+                # (Sprint 1: `home.work_db` now resolves to the holding shard itself, so the
+                # ghost path is named literally — that is the file the defect grew.)
+                stub = home.root / "execution" / "runtime" / "work.db"
                 if stub.exists():
                     stub.unlink()
                 rc = cli.main(["--home", str(root), "whoami", "--json"])

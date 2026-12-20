@@ -460,10 +460,14 @@ def cmd_watchdog(args, k):
          "not survive the disk it protects; --allow-same-device overrides",
          arg("--to", required=True, metavar="DIR", path=True), arg("--with-runs", action="store_true", help="include run directories"),
          arg("--allow-same-device", action="store_true",
-             help="permit a destination inside $HOLON_HOME or on the instance's filesystem (default refuses)"))
+             help="permit a destination inside $HOLON_HOME or on the instance's filesystem (default refuses)"),
+         arg("--backup-mode", choices=("auto", "full", "incremental"), default="auto",
+             help="auto: incremental (git bundles + SQLite snapshots) on a multi_repo home, "
+                  "full tree copy otherwise; full/incremental force one shape"))
 def cmd_backup(args, k):
     from holon.integrity import backup
-    out = backup.backup(k, args.to, args.with_runs, off_device=not args.allow_same_device)
+    out = backup.backup(k, args.to, args.with_runs, off_device=not args.allow_same_device,
+                        mode=args.backup_mode)
     _out(args, out, f"backed up {out['files']} files to {out['path']}")
 
 @command("gc", "chair", "collect what [retention] says is expired: run directories of closed work "

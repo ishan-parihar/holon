@@ -38,7 +38,7 @@ from holon.bylaws import units
 from holon.core import db
 from holon.core.db import connect, migrate, now, write_txn, close as db_close
 from holon.core.ids import new_id
-from holon.core.paths import Home
+from holon.core.paths import Home, KernelCheckoutHomeError, looks_like_kernel_checkout
 from holon.core.vocab import CHAIR, EXECUTIVE, STAGES, BREAKER_BOUNDARIES
 
 
@@ -137,6 +137,19 @@ class Kernel(
         # the default, so no behaviour changes.
         self.readonly = readonly
         if not readonly:
+            # K-3 guard: a writable Kernel against a kernel SOURCE checkout writes
+            # instance state (execution/, capabilities/, var/) into the distribution
+            # itself — the 2026-11-23 live defect that planted nine stray trees at
+            # the repo root. Read-only probes may still look; nothing may create.
+            # `HOLON_ALLOW_CHECKOUT_HOME=1` exists solely for unit tests that build a
+            # tempfile copy of the checkout layout; it is never set on a real instance.
+            if looks_like_kernel_checkout(home.root) \
+                    and not os.environ.get("HOLON_ALLOW_CHECKOUT_HOME"):
+                raise KernelCheckoutHomeError(
+                    f"HOLON_HOME={home.root} is a kernel source checkout, not an instance "
+                    "home: a writable kernel would write execution/, capabilities/ and var/ "
+                    "state into the distribution. Point HOLON_HOME (or --home) at the "
+                    "instance — e.g. ~/holon — and re-run.")
             home.ensure()
             self.work_db_path.parent.mkdir(parents=True, exist_ok=True)
         self.wconn = connect(self.work_db_path, readonly=readonly)
