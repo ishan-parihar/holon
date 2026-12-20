@@ -144,6 +144,60 @@ class IncrementalBackupTests(unittest.TestCase):
             finally:
                 k.close()
 
+    def test_incremental_carries_runtime_aux_stores_and_with_runs(self):
+        """Sprint 2: the git-first copy must not lose what `full` carries.
+
+        `execution/` is a runtime tree, so incremental mode skipped it whole —
+        including the AOS aux stores (budgets / claims / commands /
+        validation_cache) the full mode snapshots by name, and `--with-runs`
+        was silently ignored. Both are parity defects, guarded here.
+        """
+        import sqlite3
+        with tempfile.TemporaryDirectory() as td:
+            src_root = Path(td) / "src"
+            home, k = _multi_repo_kernel(src_root)
+            try:
+                rt = src_root / "execution" / "runtime"
+                rt.mkdir(parents=True, exist_ok=True)
+                for name in ("budgets.sqlite3", "claims.sqlite3"):
+                    c = sqlite3.connect(rt / name)
+                    c.execute("CREATE TABLE t(x TEXT)")
+                    c.execute("INSERT INTO t VALUES ('aux')")
+                    c.commit()
+                    c.close()
+                run_dir = rt / "runs" / "run-1"
+                run_dir.mkdir(parents=True)
+                (run_dir / "result.txt").write_text("ran\n")
+                bd = Path(td) / "bk"
+                bd.mkdir()
+                out = B.backup(k, str(bd), mode="incremental", with_runs=True)
+                self.assertTrue(out["complete"], out["failures"])
+                bdir = Path(out["path"])
+                man = __import__("json").loads((bdir / "manifest.json").read_text())
+                self.assertIn("execution/runtime/budgets.sqlite3", man["dbs"])
+                self.assertIn("execution/runtime/claims.sqlite3", man["dbs"])
+                self.assertTrue((bdir / "dbs" / "execution" / "runtime"
+                                 / "budgets.sqlite3").is_file())
+                self.assertTrue((bdir / "execution" / "runtime" / "runs"
+                                 / "run-1" / "result.txt").is_file())
+            finally:
+                k.close()
+
+            dst_root = Path(td) / "dst"
+            _, k2 = _multi_repo_kernel(dst_root)
+            try:
+                r = B.restore(k2, out["path"])
+                self.assertIn("execution/runtime/budgets.sqlite3", r["dbs"])
+                c = sqlite3.connect(dst_root / "execution" / "runtime"
+                                    / "budgets.sqlite3")
+                try:
+                    self.assertEqual(c.execute("SELECT x FROM t").fetchone()[0],
+                                     "aux")
+                finally:
+                    c.close()
+            finally:
+                k2.close()
+
     def test_forced_full_still_works_on_multi_repo(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "home"
