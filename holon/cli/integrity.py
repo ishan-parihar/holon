@@ -141,7 +141,13 @@ def cmd_metrics(args, k):
     _out(args, m, "\n".join(lines))
 
 @command("lint", "any", "check the distribution and instance artifacts: schema, references, bindings, depth, "
-                        "redundancy, agnosticism, tables", arg("--pack", action="append", help="only these packs"),
+                        "redundancy, agnosticism, tables. With --scope/--dept, compile and run department "
+                        "lint for one repo (genome findings + checks.toml + ADR guards + live snapshot)",
+         arg("--pack", action="append", help="only these packs"),
+         arg("--scope", default=None,
+             help="department scope: holding|venture:<slug>|service:<slug> (dept lint mode)"),
+         arg("--dept", dest="dept_scope", default=None,
+             help="alias for --scope resolved via the topology registry"),
          arg("--strict", action="store_true",
              help="warnings fail too (an overlay's `scrub.*` findings are not: they are the "
                   "operator context AGENTS.md places here)"),
@@ -152,6 +158,29 @@ def cmd_metrics(args, k):
          mutates=False, readonly=True)
 def cmd_lint(args, k):
     from holon.integrity import lint
+    scope = getattr(args, "scope", None) or getattr(args, "dept_scope", None)
+    if scope:
+        from holon.integrity import dept_lint
+        try:
+            result = dept_lint.lint_scope(
+                k.home.root, scope,
+                runtime_snapshot=dept_lint.build_runtime_snapshot(k.home.root, scope),
+            )
+        except ValueError as e:
+            _out(args, {"error": str(e)}, f"error: {e}")
+            return 2
+        text_lines = [
+            f"scope: {result['scope']}  repo: {result['repo']}  schema_version: {result['schema_version']}",
+            f"findings: {result['counts']['errors']} error(s), "
+            f"{result['counts']['warnings']} warning(s), {result['counts']['info']} info",
+        ]
+        for f in result["findings"]:
+            text_lines.append(
+                f"  [{f['severity'].upper()}] {f['rule_id']} {f['path']}: {f['message']}"
+                + (f" — fix: {f['fix_hint']}" if f.get("fix_hint") else "")
+            )
+        _out(args, result, "\n".join(text_lines))
+        return 1 if result["counts"]["errors"] else 0
     findings = lint.run(k, args.pack)
     if args.owner:
         findings = [f for f in findings if f.get("owner") == args.owner]
