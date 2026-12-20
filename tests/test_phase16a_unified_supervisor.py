@@ -53,7 +53,7 @@ class ManifestRegistry(unittest.TestCase):
 
         self._manifest(self.adapters / "web", "service.toml", """
 id = "web-console"
-argv = ["python3", "-m", "adapters.web.holon_web", "--port", "8733"]
+argv = ["python3", "-m", "adapters.web.server", "--port", "8733"]
 cwd = "$KERNEL_ROOT"
 env_passthrough = ["HOLON_WEB_HOSTS"]
 env_static = { "HOLON_WEB_PORT" = "8733" }

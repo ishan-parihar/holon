@@ -1,6 +1,6 @@
 ---
 status: living
-date: 2026-11-26
+date: 2026-12-21
 description: "The operator's live index: where Holon sits, deployments, standing decisions (do not re-open), rules, open decisions, what is next. Update in the same commit as any change it describes."
 tags: [status, index, living]
 ---
@@ -22,7 +22,25 @@ which decisions the Chair has already made (do not re-open them), and what comes
 in the same commit as any change it describes. Hosts, ids and keys stay out of it (AGENTS.md).
 The emitted decision/regression registry is [`docs/RECORDS.md`](RECORDS.md) (`scripts/genome`).
 
-Last updated: 2026-11-26 (**the remaining-gaps outline's rows are landing.** Fifteen rows of
+Last updated: 2026-12-21 (**Holon v2.0.0 — the re-architecture is merged and live.** Sprints 0–8 of
+the `rearch/s8-v2-release` line landed on `main` and are tagged `v2.0.0`; the pre-retirement safety
+point is tag `pre-v2-legacy-web` at `fad5c18`. What changed for the operator: the web console is now
+a Svelte SPA served by `adapters/web/server.py` behind the same auth gate, with `/api/v1/*`
+projections, SSE live updates and Chair-gated `act` mutations — the legacy `holon_web.py` console is
+retired (rollback: `git checkout pre-v2-legacy-web -- adapters/web/holon_web.py` or re-tag).
+`brief`, `dept report`, `process report`, `/api/v1/deck` and `/api/v1/topology` now share one
+canonical run-stats helper, so `oss-growth` reads identically everywhere (the `1.0` vs `80%` /
+`drift 0` vs `1` divergence is closed and guarded by `tests/test_metric_parity.py`). The genome is
+at schema v3 across all 9 estate scopes with draft `OB-*`/`PR-*`/`guards/checks.toml` seeds — every
+record stays `draft`/`proposed`; promotion, EA clause signing and the 621-item triage batch remain
+Chair actions (see `/tmp/HOLON_V2_HANDOFF.md` for the operator playbook). Janitor gained an opt-in
+`safe_auto_quarantine` tier (default off; reversible batches under `var/quarantine/janitor/` with
+SHA-256 manifests) and cold `topology`/`evolution` scans are cached by genome mtime. A 16-test
+red-team soak suite (`tests/test_v2_redteam_soak.py`) guards SSE caps, act-endpoint abuse, tenant
+isolation, metric parity and janitor invariants. Verification: 27-suite pytest gate green,
+`npm run check`/`build` clean, `lint --strict` 0/0, DAG and Law 1/2 checks clean.
+
+Last updated before that: 2026-11-26 (**the remaining-gaps outline's rows are landing.** Fifteen rows of
 `docs/plans/2026-11-26-remaining-gaps-ponytail-audit.md` are executed, each tests-first with a
 guard, a ledger row and its own commit. Four corrections to that plan itself, measured rather than
 assumed: **the Eros ledger was a snapshot nothing reconciled** — the table held 582 rows from one

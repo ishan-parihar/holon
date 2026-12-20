@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,6 +80,37 @@ PROTECTED_TOP_DIRS: frozenset[str] = frozenset({
     "objectives",
     "adrs",
     "guards",
+})
+
+# ── Safe-tier auto-quarantine (opt-in via `[janitor] safe_auto_quarantine`) ──
+#
+# `auto_apply` stays False for every structural/referenced move. The safe tier
+# is a strictly narrower sub-tier: only unambiguous, zero-reference, *untracked*
+# ephemera or oversized debris, hard-refusing protected/governance paths,
+# referenced files, and anything secret-flagged. Every move lands in reversible
+# `var/quarantine/janitor/<batch>/` with a SHA-256 journal entry.
+
+_SAFE_AUTO_FILE_CATEGORIES: frozenset[str] = frozenset({
+    CAT_STRAY_TMP_OR_BAK,
+    CAT_STRAY_PROCESS,
+    CAT_BROKEN_SYMLINK,
+})
+_SAFE_AUTO_DENY_PARTS: frozenset[str] = frozenset({
+    ".git", "objectives", "adrs", "guards", "var",
+})
+_SAFE_AUTO_DENY_NAMES: frozenset[str] = frozenset({
+    "checks.toml",
+    "holon.toml",
+    "genome.toml",
+    "layout.toml",
+    "external_actions.contract.toml",
+    "venture.toml",
+    "service.toml",
+    "holding.toml",
+    "holon.plugin.toml",
+    "roster.toml",
+    "shared_registry.toml",
+    "AGENTS.md",
 })
 
 _DOC_ALLOWED_DIRS: frozenset[str] = frozenset({
@@ -616,6 +648,192 @@ def apply_janitor_plan(
         "skipped_count": len(skipped),
         "moves": moved,
         "skipped": skipped,
+        "log_path": str(log_path),
+    }
+
+
+_GIT_TOPLEVEL_CACHE: dict[str, Path | None] = {}
+
+
+def _git_worktree_root(repo_root: Path) -> Path | None:
+    """repo_root itself iff it is a git work-tree root; else None (fail closed).
+
+    `git -C <dir>` discovers *parent* repositories, so a plain directory inside
+    some unrelated checkout would otherwise report "untracked" and fail open.
+    """
+    key = str(repo_root)
+    if key in _GIT_TOPLEVEL_CACHE:
+        return _GIT_TOPLEVEL_CACHE[key]
+    root: Path | None = None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if proc.returncode == 0:
+            top = Path(proc.stdout.strip()).resolve()
+            if top == repo_root.resolve():
+                root = repo_root
+    except (OSError, subprocess.SubprocessError):
+        root = None
+    _GIT_TOPLEVEL_CACHE[key] = root
+    return root
+
+
+def _git_is_tracked(repo_root: Path, rel_posix: str) -> bool | None:
+    """True/False from `git ls-files`; None when git cannot answer (fail closed)."""
+    if _git_worktree_root(repo_root) is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "--error-unmatch", "--", rel_posix],
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode == 0:
+        return True
+    if proc.returncode == 1:
+        return False
+    return None
+
+
+def _safe_auto_is_secret(rel_posix: str, path: Path) -> bool:
+    """Secret check for safe-tier candidates — extension-agnostic.
+
+    `_looks_like_secret` only content-scans `_TEXT_SCAN_EXTS`, but ephemera like
+    `*.tmp` can hold anything; the safe tier must not auto-move credential bytes
+    regardless of suffix. Bounded to `_MAX_SECRET_SCAN_BYTES`.
+    """
+    hit, _reason = is_sensitive_path(rel_posix)
+    if hit:
+        return True
+    try:
+        with path.open("rb") as fh:
+            text = fh.read(_MAX_SECRET_SCAN_BYTES).decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    return bool(scan_text_for_secret_alerts(text))
+
+
+def _safe_auto_denied(f: JanitorFinding) -> bool:
+    parts = Path(f.rel_path).parts
+    if not parts:
+        return True
+    if parts[0] in (".git", "var") or any(p in _SAFE_AUTO_DENY_PARTS for p in parts):
+        return True
+    if parts[-1] in _SAFE_AUTO_DENY_NAMES:
+        return True
+    return _is_protected(parts)
+
+
+def safe_auto_quarantine_candidates(
+    home: Path | str,
+    plan: JanitorPlan,
+) -> list[JanitorFinding]:
+    """Filter `plan.findings` down to the opt-in safe auto-quarantine tier.
+
+    A finding qualifies only when ALL hold: `auto_movable`, not
+    `blocked_referenced`, not secret-flagged, category is unambiguous ephemera
+    (stray tmp/bak, stray process artifact, broken symlink, empty dir) or
+    oversized debris beyond `max_git_blob_mb`, not a protected/denied path, and
+    the path is *untracked* in its repo's git index (tracked content is never
+    auto-moved). Directories qualify only as `EMPTY_DIR`.
+    """
+    root = Path(home)
+    repos = TopologyPaths(root).all_repos()
+    max_blob_bytes = int(plan.max_git_blob_mb * 1024 * 1024)
+    out: list[JanitorFinding] = []
+    for f in plan.findings:
+        if not f.auto_movable or f.blocked_referenced or f.category == CAT_SECRET_IN_REPO:
+            continue
+        cat = f.category
+        if cat in _SAFE_AUTO_FILE_CATEGORIES or cat == CAT_EMPTY_DIR:
+            pass
+        elif cat == CAT_OVERSIZED_MEDIA and not f.is_dir and f.size_bytes > max_blob_bytes:
+            pass
+        else:
+            continue
+        if f.is_dir and cat != CAT_EMPTY_DIR:
+            continue
+        if _safe_auto_denied(f):
+            continue
+        repo_root = repos.get(f.repo)
+        if repo_root is None or _git_is_tracked(repo_root, f.rel_path) is not False:
+            continue
+        if not (f.is_symlink or f.is_dir):
+            if _safe_auto_is_secret(f.rel_path, Path(f.abs_path)):
+                continue
+        out.append(f)
+    return out
+
+
+def quarantine_safe_tier(
+    home: Path | str,
+    plan: JanitorPlan,
+    *,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    """Quarantine ONLY `safe_auto_quarantine_candidates` into `var/quarantine/janitor/`.
+
+    Every destination is the reversible quarantine root (never `var/media/`),
+    and every move is SHA-256 journaled for `rollback_janitor_batch`.
+    """
+    root = Path(home)
+    bid = batch_id or datetime.now(timezone.utc).strftime("SJB-%Y%m%dT%H%M%SZ")
+    qroot = _quarantine_root(root)
+    log_path = _moves_log_path(root)
+    candidates = safe_auto_quarantine_candidates(root, plan)
+    moved: list[dict[str, Any]] = []
+    for f in candidates:
+        src = Path(f.abs_path)
+        if not src.exists() and not src.is_symlink():
+            continue
+        dst = qroot / bid / _safe_ns_dir(f.repo) / f.rel_path
+        dst = _unique_dest(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+
+        sha256 = ""
+        link_target = ""
+        if f.is_symlink or src.is_symlink():
+            link_target = os.readlink(src)
+            os.symlink(link_target, dst)
+            src.unlink()
+        elif f.is_dir or src.is_dir():
+            shutil.move(str(src), str(dst))
+        else:
+            sha256 = _sha256_file(src)
+            shutil.move(str(src), str(dst))
+
+        moved.append({
+            "batch_id": bid,
+            "timestamp": _iso_now(),
+            "category": f.category,
+            "repo": f.repo,
+            "rel_path": f.rel_path,
+            "src": str(src),
+            "dst": str(dst),
+            "sha256": sha256,
+            "size_bytes": f.size_bytes,
+            "is_dir": bool(f.is_dir),
+            "is_symlink": bool(f.is_symlink),
+            "link_target": link_target,
+            "safe_tier": True,
+        })
+
+    if moved:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as fh:
+            for entry in moved:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+
+    return {
+        "batch_id": bid,
+        "safe_tier": True,
+        "candidate_count": len(candidates),
+        "moved_count": len(moved),
+        "moves": moved,
         "log_path": str(log_path),
     }
 

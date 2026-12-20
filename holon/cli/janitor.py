@@ -11,6 +11,7 @@ from typing import Any
 
 from holon.cli._core import _out, arg, command
 from holon.planes.platform import janitor
+from holon.planes.platform.control_config import load_control_config
 from holon.planes.platform.layout_manifest import LayoutDirEntry, register_dir
 
 
@@ -74,6 +75,91 @@ def cmd_janitor_apply(args, k):
         f"applied batch={res['batch_id']} moved={res['moved_count']} skipped={res['skipped_count']}",
     ]
     return _emit(args, res, args.fmt, lines)
+
+
+@command(
+    "janitor safe-scan",
+    "any",
+    "list opt-in safe-tier auto-quarantine candidates (untracked zero-ref ephemera only)",
+    arg("--repo", dest="repo", default=None, help="limit scan to one repo slug or namespace"),
+    arg("--max-blob-mb", dest="max_blob_mb", type=float, default=5.0, help="blob size threshold in MB"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
+    mutates=False,
+    readonly=True,
+)
+def cmd_janitor_safe_scan(args, k):
+    home = Path(k.home.root)
+    plan = janitor.scan_workspace(home, max_git_blob_mb=args.max_blob_mb, repo_filter=args.repo)
+    cands = janitor.safe_auto_quarantine_candidates(home, plan)
+    by_repo: dict[str, int] = {}
+    for f in cands:
+        by_repo[f.repo] = by_repo.get(f.repo, 0) + 1
+    data = {
+        "safe_auto_quarantine_enabled": _safe_auto_enabled(home),
+        "candidate_count": len(cands),
+        "by_repo": dict(sorted(by_repo.items())),
+        "candidates": [f.to_dict() for f in cands],
+    }
+    lines = [
+        f"safe-tier candidates={len(cands)} enabled={data['safe_auto_quarantine_enabled']}",
+    ]
+    for repo, n in sorted(by_repo.items()):
+        lines.append(f"  {repo}: {n}")
+    for f in cands:
+        lines.append(f"  [SAFE {f.category}] {f.repo} {f.rel_path} ({f.size_bytes} B)")
+    return _emit(args, data, args.fmt, lines)
+
+
+@command(
+    "janitor safe-apply",
+    "chair",
+    "quarantine safe-tier candidates only; requires [janitor] safe_auto_quarantine=true in holon.toml",
+    arg("--repo", dest="repo", default=None, help="limit scan/apply to one repo slug or namespace"),
+    arg("--max-blob-mb", dest="max_blob_mb", type=float, default=5.0, help="blob size threshold in MB"),
+    arg("--batch-id", dest="batch_id", default=None, help="explicit batch ID for rollback"),
+    arg("--apply", dest="apply_changes", action="store_true", help="execute reversible quarantine moves"),
+    arg("--format", dest="fmt", choices=("text", "json"), default="text", help="output format"),
+    mutates=True,
+)
+def cmd_janitor_safe_apply(args, k):
+    home = Path(k.home.root)
+    plan = janitor.scan_workspace(home, max_git_blob_mb=args.max_blob_mb, repo_filter=args.repo)
+    cands = janitor.safe_auto_quarantine_candidates(home, plan)
+    if not args.apply_changes:
+        data = {
+            "dry_run": True,
+            "safe_auto_quarantine_enabled": _safe_auto_enabled(home),
+            "candidate_count": len(cands),
+            "candidates": [f.to_dict() for f in cands],
+        }
+        lines = [
+            f"DRY-RUN: {len(cands)} safe-tier candidate(s) "
+            f"(pass --apply with [janitor] safe_auto_quarantine=true to quarantine)",
+        ]
+        return _emit(args, data, args.fmt, lines)
+    if not _safe_auto_enabled(home):
+        data = {
+            "dry_run": False,
+            "refused": True,
+            "reason": "[janitor] safe_auto_quarantine is not true in holon.toml",
+            "candidate_count": len(cands),
+        }
+        lines = [
+            "REFUSED: set `safe_auto_quarantine = true` under [janitor] in holon.toml to opt in",
+        ]
+        return _emit(args, data, args.fmt, lines)
+    res = janitor.quarantine_safe_tier(home, plan, batch_id=args.batch_id)
+    res["dry_run"] = False
+    lines = [
+        f"safe-tier applied batch={res['batch_id']} moved={res['moved_count']} "
+        f"candidates={res['candidate_count']}",
+    ]
+    return _emit(args, res, args.fmt, lines)
+
+
+def _safe_auto_enabled(home: Path) -> bool:
+    cfg, _errs = load_control_config(home / "holon.toml")
+    return bool(cfg.get("janitor", {}).get("safe_auto_quarantine"))
 
 
 @command(

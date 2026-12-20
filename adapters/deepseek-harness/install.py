@@ -464,7 +464,7 @@ def main() -> int:
     if a.operator_dsh_home:
         raise install_lib.InstallError(
             "the legacy deepseek-harness dashboard bundle was removed in Phase 0; "
-            "use the canonical Web Command Center at adapters/web/holon_web.py"
+            "use the canonical Web Command Center at adapters/web/server.py"
         )
 
     driver = _driver_text(dsh, a.profile, dsh_home, [str(adapter_home / "plugin")])

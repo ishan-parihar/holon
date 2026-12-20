@@ -3,7 +3,6 @@ tighter secret file-alert regex, and native `holon plugin` / `holon cap` discove
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import sys
@@ -52,8 +51,9 @@ class TestPhase12ATooling(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 data = json.loads("".join(chunks))
                 self.assertEqual(data["altitude"], "hod")
-                self.assertEqual(data["scope"], "trading-ops")
-                self.assertEqual(data["home"], str(home))
+                self.assertEqual(data["scope"], "venture:trading-ops")
+                self.assertEqual(data["version"], 2)
+                self.assertEqual(data["payload"]["altitude"], "hod")
 
                 # Explicit override wins even inside venture subdir.
                 with mock.patch("sys.stdout") as fake_out:
@@ -80,42 +80,6 @@ class TestPhase12ATooling(unittest.TestCase):
                 self.assertEqual(fb["scope"], "holding")
             finally:
                 os.chdir(old_cwd)
-
-    def test_02_web_console_fails_closed_by_default(self) -> None:
-        import holon_web
-        from tools import web_console as wc
-
-        with tempfile.TemporaryDirectory() as td:
-            auth = wc.WebAuth(os.path.join(td, "web_auth.json"))
-            auth.set_password("phase12a-test-password")
-            old_env = {k: os.environ.get(k) for k in ("HOLON_HOME", "HOLON_WEB_LOCKSCREEN_MODE")}
-            os.environ["HOLON_HOME"] = td
-            os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None)
-            srv = holon_web.Console(0, proof=holon_web.ChairProof()).start()
-            srv.webauth_obj = auth
-            srv.ratelimit_obj = wc.RateLimiter(login_max=5, login_window_s=300, api_per_min=0)
-            try:
-                port = srv.server_address[1]
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-                conn.request("GET", "/", headers={"Host": "127.0.0.1"})
-                r1 = conn.getresponse()
-                r1.read()
-                self.assertEqual(r1.status, 401)
-                conn.close()
-
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-                conn.request("GET", "/api/session", headers={"Host": "127.0.0.1"})
-                r2 = conn.getresponse()
-                r2.read()
-                self.assertEqual(r2.status, 401)
-                conn.close()
-            finally:
-                srv.stop()
-                for k, v in old_env.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
 
     def test_03_janitor_splits_tracked_db_and_honors_allow_small_readonly_db(self) -> None:
         with tempfile.TemporaryDirectory() as td:

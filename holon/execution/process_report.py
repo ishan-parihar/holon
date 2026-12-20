@@ -173,7 +173,7 @@ def collect_process_report(
             rep.deterministic_ratio = round(det / rep.run_count, 4)
     if rep.run_count == 0:
         rep.notes.append("run_count = 0: success_rate/avg_* honestly reported as null (N/A), not 0%")
-    if rep.mode_declared == "deterministic" and rep.mode_observed in ("agent", "agentic", "fast", "full"):
+    if process_mode_drift(rep.mode_declared, rep.mode_observed):
         rep.notes.append(f"mode drift: declared `deterministic`, observed lane `{rep.mode_observed}`")
     if tel is not None:
         rep.crystallization_score = _crystallization_score(tel, rep.mode_declared or rep.mode_observed)
@@ -333,6 +333,7 @@ def load_run_stats(conn) -> dict[str, dict]:
         dominant = max(lane_dist.items(), key=lambda kv: kv[1])[0] if lane_dist else ""
         out[pid] = {
             "runs": a["runs"],
+            "succeeded": a["succeeded"],
             "success_rate": round(a["succeeded"] / a["runs"], 4) if a["runs"] else None,
             "lane": dominant,
             "lane_distribution": lane_dist,
@@ -343,6 +344,115 @@ def load_run_stats(conn) -> dict[str, dict]:
             "last_run_at": a["last"],
         }
     return out
+
+
+# Observed agentic lanes — the same vocabulary the validator's `_AGENTIC_LANES`
+# applies to `stats["lane"]` (which `load_run_stats` has already mapped through
+# `_LANE_TO_MODE`, so "agentic" is the dominant-mode spelling that reaches here).
+_OBSERVED_AGENTIC = frozenset({"agent", "agentic", "fast", "full"})
+
+
+def process_mode_drift(mode_declared: str, observed_lane: str) -> bool:
+    """The ONE drift rule every surface shares (Sprint 8 Task 8.1):
+    a process declaring `mode: deterministic` whose dominant observed lane is
+    agentic. `brief`, `dept report`, `process report`, `/api/v1/deck` and
+    `/api/v1/topology` must all count drift through this predicate — the web
+    projection previously invented its own (and silently counted 0)."""
+    if str(mode_declared or "").strip().lower() != "deterministic":
+        return False
+    return str(observed_lane or "").strip().lower() in _OBSERVED_AGENTIC
+
+
+def _stats_for_node(node, run_stats: dict | None) -> dict | None:
+    """Best-effort run_stats lookup for a graph process node — the same key
+    set `collect_process_report` and the validator's `_run_stats_for` try."""
+    if not run_stats:
+        return None
+    keys = [node.qid, node.id,
+            str(node.fields.get("entrypoint") or ""),
+            str(node.fields.get("entry") or ""),
+            str(node.fields.get("name") or "")]
+    for key in keys:
+        key = str(key or "").strip()
+        if not key:
+            continue
+        hit = run_stats.get(key) or run_stats.get(key.lower())
+        if isinstance(hit, dict):
+            return hit
+    return None
+
+
+def drifted_processes(graph, run_stats: dict | None, *, ns: str | None = None) -> list[str]:
+    """QIDs of processes in `ns` (default: whole graph) currently in mode drift
+    — declared `deterministic`, observed dominant lane agentic."""
+    out: list[str] = []
+    for n in sorted(graph.entities.values(), key=lambda x: x.qid):
+        if n.kind != "process" or n.state in ("retired", "deprecated"):
+            continue
+        if ns and n.ns != ns:
+            continue
+        mode = str(n.fields.get("mode") or n.fields.get("lane") or "").strip()
+        stats = _stats_for_node(n, run_stats)
+        observed = str((stats or {}).get("lane") or "")
+        if process_mode_drift(mode, observed):
+            out.append(n.qid)
+    return out
+
+
+def run_rollup(stats: dict | None) -> dict:
+    """Scope/estate-level rollup aggregated FROM `load_run_stats` output, so
+    `brief`, `dept report`, `process report` and the web projections all agree
+    on `total_runs`/`success_rate`/`deterministic_ratio` by construction.
+
+    Canonical definitions (the ones `load_run_stats` already implements):
+    - `total_runs`: every ledger run attributed to a declared process
+      (plan-body `process_id`, falling back to `project_ref`).
+    - `success_rate`: `succeeded / total_runs` — `abandoned`/`running` rows
+      count in the denominator (they consumed the slot); the old web KPI
+      excluded them and reported a flattering 1.0.
+    - `deterministic_ratio`: runs whose root-task lane maps to `deterministic`
+      via `_LANE_TO_MODE`, over `total_runs`.
+    """
+    stats = stats or {}
+    total = sum(int(s.get("runs") or 0) for s in stats.values())
+    succ = sum(int(s.get("succeeded") or 0) for s in stats.values())
+    det = sum(int(s.get("deterministic_runs") or 0) for s in stats.values())
+    return {
+        "total_runs": total,
+        "succeeded": succ,
+        "success_rate": round(succ / total, 4) if total else None,
+        "deterministic_runs": det,
+        "deterministic_ratio": round(det / total, 4) if total else None,
+        "processes_with_runs": sum(1 for s in stats.values() if s.get("runs")),
+    }
+
+
+def scope_run_rollup(conn) -> dict:
+    """`run_rollup(load_run_stats(conn))` — one call for web projections."""
+    return run_rollup(load_run_stats(conn))
+
+
+def run_rollup_for_scope(home, scope: str | None) -> dict:
+    """`scope_run_rollup` over the shard `scope` names; `{}`-rollup (all zero,
+    rates None) when the shard is missing — same honesty as `run_stats_for_scope`."""
+    try:
+        from holon.core.shards import ShardRouter
+        scope = scope or "holding"
+        role, slug = "holding", None
+        if scope.startswith("venture:"):
+            role, slug = "venture", scope.split(":", 1)[1]
+        elif scope.startswith("service:"):
+            role, slug = "service", scope.split(":", 1)[1]
+        router = ShardRouter(Path(home))
+        conn = (router.venture_db(slug, readonly=True) if role == "venture"
+                else router.service_db(slug, readonly=True) if role == "service"
+                else router.holding_db(readonly=True))
+        try:
+            return scope_run_rollup(conn)
+        finally:
+            conn.close()
+    except Exception:
+        return run_rollup({})
 
 
 def run_stats_for_scope(home, scope: str | None) -> dict[str, dict]:

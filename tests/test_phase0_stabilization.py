@@ -205,7 +205,7 @@ class IncidentCooldownAndRefineSkillTests(KernelCase):
 class RepoHygieneAndLiveRepairTests(unittest.TestCase):
     def test_legacy_dashboard_removed_and_genome_ledger_updated(self):
         self.assertFalse((REPO / "adapters" / "deepseek-harness" / "dashboard").exists())
-        self.assertTrue((REPO / "adapters" / "web" / "holon_web.py").exists())
+        self.assertTrue((REPO / "adapters" / "web" / "server.py").exists())
         genome_cfg = tomllib.loads((REPO / "genome.toml").read_text())
         self.assertIn("docs/REGRESSION.md", genome_cfg["paths"]["ledger"])
 

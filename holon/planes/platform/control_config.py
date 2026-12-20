@@ -47,6 +47,7 @@ DEFAULT_CONTROL_CONFIG: dict[str, dict[str, Any]] = {
         "max_git_blob_mb": 5.0,
         "quarantine_retention_days": 30,
         "auto_apply": False,
+        "safe_auto_quarantine": False,
         "respect_layout_manifest": True,
         "auto_categorize": False,
         "auto_archive": False,
