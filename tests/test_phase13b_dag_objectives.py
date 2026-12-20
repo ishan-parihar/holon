@@ -369,6 +369,80 @@ class TestComputeAttainment(unittest.TestCase):
         self.assertEqual(res2[root]["status"], "at_risk")
 
 
+class TestAlignsToAttainmentRollup(unittest.TestCase):
+    """Phase 14 Step 1.1: holding IN-* initiatives roll up attainment from
+    cross-repo goal-kind nodes linked via `aligns_to` (either endpoint)."""
+
+    def _measured_ob(self, nid: str = "OB-001", ns: str = "venture:alpha",
+                     *, attainment_probe: float = 50.0, state: str = "active",
+                     fields: dict | None = None) -> tuple[list, list]:
+        f = {"kpi_direction": "higher_is_better", "kpi_target": "100",
+             "kpi_actual": str(attainment_probe)}
+        f.update(fields or {})
+        return (
+            [_node(nid, "objective", ns, state, fields=f),
+             _node(f"KPI-{nid}", "probe", ns, "active", fields=f)],
+            [_edge(f"{ns}:KPI-{nid}", "measures", f"{ns}:{nid}")],
+        )
+
+    def test_initiative_rolls_up_aligned_cross_repo_ob(self) -> None:
+        in_node = _node("IN-001", "initiative", "holding", "chartered")
+        ob_nodes, ob_edges = self._measured_ob()
+        # Link declared on the VENTURE side: OB aligns_to holding:IN-001
+        edges = ob_edges + [_edge("venture:alpha:OB-001", "aligns_to", "holding:IN-001", ns="venture:alpha")]
+        g = _graph([in_node] + ob_nodes, edges)
+        res = dag_engine.compute_attainment(dag_engine.build(g))
+        r = res["holding:IN-001"]
+        self.assertEqual(r["attainment"], 50.0)
+        self.assertEqual(r["aligned_total"], 1)
+        self.assertEqual(r["aligned_measured"], 1)
+        self.assertEqual(r["status"], "on_track")
+
+    def test_link_declared_on_initiative_side_also_rolls_up(self) -> None:
+        in_node = _node("IN-001", "initiative", "holding", "chartered")
+        ob_nodes, ob_edges = self._measured_ob()
+        edges = ob_edges + [_edge("holding:IN-001", "aligns_to", "venture:alpha:OB-001", ns="holding")]
+        g = _graph([in_node] + ob_nodes, edges)
+        res = dag_engine.compute_attainment(dag_engine.build(g))
+        self.assertEqual(res["holding:IN-001"]["attainment"], 50.0)
+
+    def test_zero_aligned_kpi_data_stays_na(self) -> None:
+        in_node = _node("IN-001", "initiative", "holding", "chartered")
+        ob_nodes, ob_edges = self._measured_ob(attainment_probe=0.0)
+        # Strip the probe measurement so the OB is unmeasured.
+        ob_nodes[0].fields["kpi_actual"] = ""
+        ob_nodes[1].fields["kpi_actual"] = ""
+        edges = ob_edges + [_edge("venture:alpha:OB-001", "aligns_to", "holding:IN-001", ns="venture:alpha")]
+        g = _graph([in_node] + ob_nodes, edges)
+        res = dag_engine.compute_attainment(dag_engine.build(g))
+        r = res["holding:IN-001"]
+        self.assertIsNone(r["attainment"])
+        self.assertEqual(r["label"], "N/A (no KPI data)")
+        self.assertEqual(r["aligned_total"], 1)
+        self.assertEqual(r["aligned_measured"], 0)
+
+    def test_required_blocked_aligned_child_flips_initiative(self) -> None:
+        in_node = _node("IN-001", "initiative", "holding", "chartered")
+        ob_nodes, ob_edges = self._measured_ob(state="blocked", fields={"required": "true"})
+        edges = ob_edges + [_edge("venture:alpha:OB-001", "aligns_to", "holding:IN-001", ns="venture:alpha")]
+        g = _graph([in_node] + ob_nodes, edges)
+        res = dag_engine.compute_attainment(dag_engine.build(g))
+        self.assertEqual(res["holding:IN-001"]["status"], "blocked")
+
+    def test_objective_does_not_aggregate_aligns_to_peer(self) -> None:
+        in_node = _node("IN-001", "initiative", "holding", "chartered")
+        ob1_nodes, ob1_edges = self._measured_ob("OB-001", "venture:alpha", attainment_probe=80.0)
+        ob2_nodes, ob2_edges = self._measured_ob("OB-002", "venture:beta", attainment_probe=20.0)
+        edges = (ob1_edges + ob2_edges
+                 + [_edge("venture:alpha:OB-001", "aligns_to", "venture:beta:OB-002", ns="venture:alpha")])
+        g = _graph([in_node] + ob1_nodes + ob2_nodes, edges)
+        res = dag_engine.compute_attainment(dag_engine.build(g))
+        # OB-001 must NOT roll up OB-002 via aligns_to — the OB is the measured unit.
+        self.assertEqual(res["venture:alpha:OB-001"]["attainment"], 80.0)
+        self.assertEqual(res["venture:alpha:OB-001"]["aligned_total"], 0)
+        self.assertEqual(res["venture:beta:OB-002"]["attainment"], 20.0)
+
+
 class TestCriticalPathBottlenecksImpactFrontier(unittest.TestCase):
     def test_critical_path_longest_chain(self) -> None:
         # A <- B <- C <- D (each depends_on previous)
