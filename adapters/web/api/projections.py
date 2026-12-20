@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -22,13 +23,35 @@ from holon.core.topology import TopologyPaths, layout_mode, load_registry
 from holon.ux import alerts as ux_alerts
 
 _CACHE: dict[str, tuple[float, Any]] = {}
-_CACHE_LOCK = __import__("threading").Lock()
+_CACHE_LOCK = threading.Lock()
 _INFLIGHT: dict[str, Any] = {}
 
 
+def _refresh_async(key: str, ttl_s: float, fn, gate) -> None:
+    """Daemon-thread stale-while-revalidate recompute (dies with the process,
+    so server shutdown needs no explicit join)."""
+    def _run() -> None:
+        try:
+            value = fn()
+            with _CACHE_LOCK:
+                _CACHE[key] = (time.time() + ttl_s, value)
+        except Exception:
+            pass  # keep serving stale; the next request retries the refresh
+        finally:
+            with _CACHE_LOCK:
+                _INFLIGHT.pop(key, None)
+            gate.set()
+    threading.Thread(target=_run, daemon=True, name=f"holon-cache-{key}").start()
+
+
 def _cached(key: str, ttl_s: float, fn):
-    """TTL cache with single-flight: concurrent cold misses share one compute
-    (the estate scans are 15-25s — two dashboard tabs must not double it)."""
+    """TTL cache with single-flight + stale-while-revalidate.
+
+    Cold misses compute synchronously under a per-key gate (concurrent tabs
+    share one 15-25s estate scan). Once a value exists, TTL expiry returns the
+    stale value immediately and refreshes in a daemon thread — the Sprint-7
+    cold-scan latency (janitor sweep ~18s) is paid once at boot warm-up, never
+    on a request path."""
     now_t = time.time()
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
@@ -36,11 +59,16 @@ def _cached(key: str, ttl_s: float, fn):
             return hit[1]
         gate = _INFLIGHT.get(key)
         if gate is None:
-            gate = __import__("threading").Event()
+            gate = threading.Event()
             _INFLIGHT[key] = gate
             owner = True
         else:
             owner = False
+        if hit is not None:
+            # Expired but present: serve stale, refresh in background.
+            if owner:
+                _refresh_async(key, ttl_s, fn, gate)
+            return hit[1]
     if not owner:
         gate.wait(timeout=120)
         with _CACHE_LOCK:
@@ -171,16 +199,32 @@ def _pulse_cached(home: Path) -> dict:
     return _cached("pulse", 15.0, _build)
 
 
+def _ns_for_scope(graph, scope: str) -> str | None:
+    """Graph repo namespace for a scope label (`venture:oss-growth` → the
+    `graph.repos` entry ending `:oss-growth`; `holding` → `holding`)."""
+    slug = scope.split(":", 1)[1] if ":" in scope else scope
+    for n_ in getattr(graph, "repos", []) or []:
+        if scope == "holding" and n_ == "holding":
+            return n_
+        if n_.endswith(f":{slug}") or n_ == slug:
+            return n_
+    return None
+
+
 def estate_kpis(home: Path) -> dict:
-    """Cross-shard run telemetry: active PR-*, runs, success %, deterministic
-    ratio, mode-drift count, evolution caps."""
+    """Cross-shard run telemetry — aggregated through
+    `holon.execution.process_report.run_rollup`/`drifted_processes`, the SAME
+    canonical helpers `brief`, `dept report` and `process report` use, so every
+    surface reports identical `total_runs`/`success_rate`/
+    `deterministic_ratio`/`mode_drift_count` (Sprint 8 Task 8.1)."""
     def _build() -> dict:
+        from holon.execution import process_report as pr
         active_pr = 0
         total_runs = 0
         succeeded = 0
-        finished = 0
         deterministic = 0
-        mode_drift = 0
+        per_scope_stats: dict[str, dict] = {}
+        scopes: list[str] = []
         for scope, db_path in shard_dbs(home):
             conn = _connect_ro(db_path)
             if conn is None:
@@ -189,27 +233,26 @@ def estate_kpis(home: Path) -> dict:
                 active_pr += len(_rows(conn,
                     "SELECT id FROM tasks WHERE task_class='process'"
                     " AND status IN ('open','ready','claimed','needs_input')"))
-                runs = _rows(conn,
-                    "SELECT t.lane, r.status, count(*) AS n FROM runs r"
-                    " LEFT JOIN tasks t ON t.id=r.task_id"
-                    " GROUP BY t.lane, r.status")
-                lanes: dict[str, int] = {}
-                for r in runs:
-                    n = int(r["n"] or 0)
-                    total_runs += n
-                    lanes[str(r["lane"] or "")] = lanes.get(str(r["lane"] or ""), 0) + n
-                    if str(r["status"]) in ("succeeded", "failed", "timeout"):
-                        finished += n
-                        if str(r["status"]) == "succeeded":
-                            succeeded += n
-                deterministic += lanes.get("script", 0) + lanes.get("deterministic", 0)
-                drift = _rows(conn,
-                    "SELECT project_ref, count(DISTINCT lane) AS lanes FROM runs"
-                    " WHERE project_ref IS NOT NULL AND project_ref != ''"
-                    " GROUP BY project_ref HAVING lanes > 1")
-                mode_drift += len(drift)
+                stats = pr.load_run_stats(conn)
             finally:
                 conn.close()
+            per_scope_stats[scope] = stats
+            scopes.append(scope)
+            roll = pr.run_rollup(stats)
+            total_runs += roll["total_runs"]
+            succeeded += roll["succeeded"]
+            deterministic += roll["deterministic_runs"]
+        mode_drift = 0
+        try:
+            graph, _report = graph_report(home)
+            for scope in scopes:
+                ns = _ns_for_scope(graph, scope)
+                if ns is None:
+                    continue
+                mode_drift += len(pr.drifted_processes(
+                    graph, per_scope_stats.get(scope), ns=ns))
+        except Exception:
+            mode_drift = 0
         try:
             from holon.planes.platform.control_config import load_control_config
             cfg, _ = load_control_config(home / "holon.toml")
@@ -222,7 +265,7 @@ def estate_kpis(home: Path) -> dict:
         return {
             "active_processes": active_pr,
             "total_runs": total_runs,
-            "success_rate": round(succeeded / finished, 4) if finished else None,
+            "success_rate": round(succeeded / total_runs, 4) if total_runs else None,
             "deterministic_ratio": round(deterministic / total_runs, 4) if total_runs else None,
             "mode_drift_count": mode_drift,
             "auto_dispatch_agentic_evo": auto_agentic,
@@ -366,6 +409,13 @@ def topology(home: Path) -> dict:
         health_doc = exec_views.workspace_health(home)
         lint_doc = _lint_all_cached(home)
         lint_by_scope = {r.get("scope"): r for r in lint_doc.get("scopes") or []}
+        # Federated graph (TTL-shared with objectives/evolution/estate_kpis) —
+        # needed for canonical per-scope mode-drift counts.
+        graph = None
+        try:
+            graph, _report = graph_report(home)
+        except Exception:
+            graph = None
         rows = []
         tp = TopologyPaths(home)
         for repo in health_doc.get("repos") or []:
@@ -373,7 +423,7 @@ def topology(home: Path) -> dict:
             scope = {"venture": "venture", "service": "service",
                      "plugin": "plugin"}.get(repo.get("group"), "holding")
             scope = scope if repo.get("group") == "holding" else f"{repo.get('group')}:{repo.get('name')}"
-            shard_stats = _shard_stats_for(home, scope)
+            shard_stats = _shard_stats_for(home, scope, graph=graph)
             lint_row = lint_by_scope.get(scope) or lint_by_scope.get(f"dept:{repo.get('name')}") or {}
             counts = lint_row.get("counts") or {}
             rows.append({
@@ -388,7 +438,7 @@ def topology(home: Path) -> dict:
         if not any(r["scope"] == "holding" for r in rows):
             rows.insert(0, {"scope": "holding", "group": "holding", "name": "holding",
                             "path": str(tp.holding), "is_git": True, "dirty": None,
-                            "dirty_count": 0, "shard": _shard_stats_for(home, "holding"),
+                            "dirty_count": 0, "shard": _shard_stats_for(home, "holding", graph=graph),
                             "lint": {"errors": 0, "warnings": 0}})
         return {
             "as_of": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -411,8 +461,12 @@ def _lint_all_cached(home: Path) -> dict:
     return _cached("lint_all", 60.0, _build)
 
 
-def _shard_stats_for(home: Path, scope: str) -> dict:
-    """Run telemetry for one scope's shard DB (mode=ro)."""
+def _shard_stats_for(home: Path, scope: str, graph=None) -> dict:
+    """Run telemetry for one scope's shard DB — via the canonical
+    `process_report.scope_run_rollup`/`drifted_processes` helpers so the
+    topology row agrees exactly with `brief`/`dept report`/`process report`
+    (Sprint 8 Task 8.1)."""
+    from holon.execution import process_report as pr
     db_map = dict(shard_dbs(home))
     db_path = db_map.get(scope)
     if db_path is None:
@@ -422,29 +476,27 @@ def _shard_stats_for(home: Path, scope: str) -> dict:
         return {"db": str(db_path), "runs": 0, "error": "unreadable"}
     try:
         size = db_path.stat().st_size if db_path.is_file() else 0
-        runs = _rows(conn,
-            "SELECT count(*) AS n, coalesce(sum(status='succeeded'),0) AS ok,"
-            " coalesce(sum(status IN ('failed','timeout')),0) AS bad"
-            " FROM runs")
+        stats = pr.load_run_stats(conn)
+        roll = pr.run_rollup(stats)
         procs = _rows(conn,
             "SELECT count(*) AS total,"
             " coalesce(sum(status IN ('open','ready','claimed','needs_input')),0) AS active"
             " FROM tasks WHERE task_class='process'")
-        drift = _rows(conn,
-            "SELECT count(*) AS n FROM (SELECT t.project_ref FROM runs r"
-            " JOIN tasks t ON t.id=r.task_id"
-            " WHERE t.project_ref IS NOT NULL AND t.project_ref != ''"
-            " GROUP BY t.project_ref HAVING count(DISTINCT t.lane) > 1)")
-        r = runs[0] if runs else {}
         p = procs[0] if procs else {}
+        drift_n = 0
+        if graph is not None:
+            ns = _ns_for_scope(graph, scope)
+            if ns is not None:
+                drift_n = len(pr.drifted_processes(graph, stats, ns=ns))
         return {
             "db": str(db_path), "db_bytes": size,
-            "runs": int(r.get("n") or 0),
-            "success_rate": round(int(r.get("ok") or 0) / max(1, int(r.get("ok") or 0) + int(r.get("bad") or 0)), 4)
-                            if (r.get("ok") or r.get("bad")) else None,
+            "runs": roll["total_runs"],
+            "succeeded": roll["succeeded"],
+            "success_rate": roll["success_rate"],
+            "deterministic_ratio": roll["deterministic_ratio"],
             "processes_total": int(p.get("total") or 0),
             "processes_active": int(p.get("active") or 0),
-            "mode_drift": int(((drift[0] if drift else {}) or {}).get("n") or 0),
+            "mode_drift": drift_n,
         }
     finally:
         conn.close()

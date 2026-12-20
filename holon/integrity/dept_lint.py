@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -117,6 +118,36 @@ def _extract_record_id(text: str) -> str:
     return m.group(0) if m else ""
 
 
+# Cold-scan cache: `genome lint --json` spawns a full python subprocess per
+# repo (~seconds each). Sprint-8 topology/evolution cold refreshes paid it 9×
+# per scan. Cache findings keyed by (repo_root, max input mtime_ns) so repeat
+# scans over an unchanged repo are free; any genome-relevant write invalidates.
+_GENOME_INPUT_DIRS: tuple[str, ...] = ("genome", "objectives", "processes", "guards", "adrs")
+_GENOME_INPUT_FILES: tuple[str, ...] = (
+    "genome.toml", "kb.toml", "checks.toml", "guards/checks.toml",
+)
+_GENOME_LINT_CACHE: dict[str, tuple[int, list[dict]]] = {}
+
+
+def _genome_fingerprint(repo: Path) -> int:
+    """Max st_mtime_ns across genome-lint inputs (dirs walked, files stat'ed)."""
+    fp = 0
+    candidates = [repo / name for name in _GENOME_INPUT_FILES] + [GENOME_CLI]
+    for d in _GENOME_INPUT_DIRS:
+        root = repo / d
+        if not root.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                candidates.append(Path(dirpath) / fn)
+    for p in candidates:
+        try:
+            fp = max(fp, p.stat().st_mtime_ns)
+        except OSError:
+            continue
+    return fp
+
+
 def genome_findings(repo: Path, slug: str, scope: str) -> list[dict]:
     """Run the vendored genome CLI `lint --json` read-only and wrap findings."""
     if not (repo / "genome.toml").is_file() and not (repo / "kb.toml").is_file():
@@ -126,6 +157,11 @@ def genome_findings(repo: Path, slug: str, scope: str) -> list[dict]:
             why="Without a genome config the repo is invisible to record-level lint.",
             fix_hint="Run `genome init` or scaffold the repo config.",
         )]
+    cache_key = str(repo.resolve())
+    fingerprint = _genome_fingerprint(repo)
+    cached = _GENOME_LINT_CACHE.get(cache_key)
+    if cached is not None and cached[0] == fingerprint:
+        return [dict(f) for f in cached[1]]
     try:
         r = subprocess.run(
             [sys.executable, str(GENOME_CLI), "lint", "--json"],
@@ -170,6 +206,7 @@ def genome_findings(repo: Path, slug: str, scope: str) -> list[dict]:
             adr_id=rec_id if rec_id.startswith("AD-") else "",
             context_refs=[rec_id] if rec_id else [],
         ))
+    _GENOME_LINT_CACHE[cache_key] = (fingerprint, [dict(f) for f in out])
     return out
 
 

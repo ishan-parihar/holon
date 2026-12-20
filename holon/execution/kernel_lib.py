@@ -937,7 +937,8 @@ DEFAULT_CONFIG = {
                   "staleness_days": 7},
     # Phase 6 manifest-enforced directory janitor (`control_config.py`).
     "janitor": {"enabled": True, "max_git_blob_mb": 5.0,
-                "quarantine_retention_days": 30, "auto_apply": False},
+                "quarantine_retention_days": 30, "auto_apply": False,
+                "safe_auto_quarantine": False},
     # Phase 6 Boardroom Pack sizing and freshness (`control_config.py`).
     "board": {"budget_chars": 24000, "freshness_days": 7, "default_cadence": "weekly"},
 }
