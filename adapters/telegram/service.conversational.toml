@@ -1,0 +1,22 @@
+# tg-conversational — the threads/agent-per-thread Telegram surface, as a supervised
+# child (Phase 16A). One bot token per surface lives in the instance config; this
+# manifest carries NO credential — only the argv and where its state files go
+# (`--state-dir` keeps offset/heartbeat/pending under `var/telegram/`, out of the
+# instance root). Readiness is the heartbeat file's freshness: a wedged poller stops
+# beating and the supervisor escalates instead of masking it with Restart=always.
+id = "tg-conversational"
+argv = ["python3", "$KERNEL_ROOT/adapters/telegram/holon_telegram.py",
+        "--surface", "conversational",
+        "--state-dir", "$HOLON_HOME/var/telegram/conversational", "serve"]
+cwd = "$KERNEL_ROOT"
+env_passthrough = ["TELEGRAM_BOT_TOKEN", "PYTHONPATH"]
+restart_policy = "always"
+backoff_base_s = 2
+backoff_max_s = 60
+breaker_threshold = 5
+# Per-surface state dir + glob: the heartbeat filename embeds the bot id, which the
+# manifest cannot know — newest `telegram-*-heartbeat` inside THIS surface's dir.
+readiness = "file_mtime:$HOLON_HOME/var/telegram/conversational/telegram-*-heartbeat:120"
+drain_timeout_s = 15
+order = 20
+enabled = true

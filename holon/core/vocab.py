@@ -273,6 +273,27 @@ CONFIDENCE = ("low", "medium", "high")
 # ── messages and schedules ───────────────────────────────────────────────
 MESSAGE_KINDS = ("dm", "channel", "request", "question", "answer", "proposal")
 SCHEDULE_KINDS = ("wake", "recurring")
+# What a due schedule does with the windows it slept through while the clock was down
+# (`schedules.missed`, migration 0049):
+#   skip         the pre-0049 behaviour and still the default — high-frequency probes drop the
+#                windows they missed rather than burst a backlog on the next tick.
+#   coalesce_one daily/weekly scans and digests: N missed calendar windows collapse into
+#                EXACTLY ONE catch-up firing — never a burst of back-dated runs, never a silent
+#                drop. The firing itself is the catch-up; `missed_windows` rides the due row.
+SCHEDULE_MISSED_POLICIES = ("skip", "coalesce_one")
+# Whether a slow deterministic run may stack onto its next fire:
+#   skip  the only behaviour that existed — `_fire_recurring` refuses a firing while the
+#         previous instance is still open, so a slow run never stacks.
+#   allow the Chair's explicit opt-out of that guard (a schedule whose windows may overlap).
+SCHEDULE_OVERLAP_POLICIES = ("skip", "allow")
+
+# ── supervised child services (Phase 16A service.toml manifests) ──────────
+# What a crashed/unhealthy child does next, per `service.toml` `restart_policy`:
+#   always       restart on any exit (the pre-registry behaviour for every child);
+#   on-failure   restart only when the exit was not clean — a service that finishes
+#                rc=0 stays down until `holon service restart` or the next boot;
+#   never        one shot: the first exit stops it for good (a probe, a migrator).
+SERVICE_RESTART_POLICIES = ("always", "on-failure", "never")
 
 # ── the Chair's digest ───────────────────────────────────────────────────
 # What a digest row can BE: what the Chair owes, and what the organization is telling them.

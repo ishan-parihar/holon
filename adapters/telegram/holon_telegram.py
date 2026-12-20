@@ -219,13 +219,57 @@ def bot_id_of(token: str) -> str:
     return (token or "").split(":", 1)[0].strip() if ":" in (token or "") else ""
 
 
-def state_paths(home: str, bot_id: str) -> tuple:
+# Phase 16A: the six per-surface state files (offset, heartbeat, pending cursor) moved out of
+# `$HOLON_HOME` root into `var/telegram/` so the instance root stops accumulating clutter. The
+# resolution order is: an explicit `--state-dir` (the service.toml manifests pass
+# `$HOLON_HOME/var/telegram`), then `var/telegram/` when it exists and NO state files remain at
+# the root — the root stays authoritative while old files exist, so a live cursor is never
+# stranded — and `$HOLON_HOME` itself otherwise, the pre-16A layout unchanged.
+_STATE_DIR: str | None = None
+
+
+def _is_state_file(name: str) -> bool:
+    return (name == "telegram-offset"
+            or name.endswith(("-offset", "-heartbeat", "-offset-pending")))
+
+
+def state_root(home: str, state_dir: str | None = None) -> Path:
+    """The directory a surface's offset/heartbeat/pending files live in."""
+    h = Path(home).expanduser()
+    explicit = state_dir or _STATE_DIR
+    if explicit:
+        return Path(explicit).expanduser()
+    var = h / "var" / "telegram"
+    if var.is_dir() and not any(p.name.startswith("telegram-") and _is_state_file(p.name)
+                                for p in h.iterdir() if p.is_file()):
+        return var
+    return h
+
+
+def _migrate_state_files(home: Path, root: Path) -> None:
+    """One-time tidy: move `telegram-*` state files from the home root into `root`
+    (var/telegram or an explicit --state-dir), never overwriting a file already there.
+    Config (`telegram.json`) is NOT a state file and never moves."""
+    if root == home:
+        return
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        for p in home.iterdir():
+            if p.is_file() and _is_state_file(p.name):
+                dest = root / p.name
+                if not dest.exists():
+                    os.replace(p, dest)
+    except OSError:
+        pass
+
+
+def state_paths(home: str, bot_id: str, state_dir: str | None = None) -> tuple:
     """The offset and heartbeat for ONE surface on ONE instance.
 
     Empty `bot_id` falls back to the legacy names, so a tokenless placeholder still runs and
     fails loudly rather than writing state under an empty stem.
     """
-    root = Path(home).expanduser()
+    root = state_root(home, state_dir)
     stem = f"telegram-{bot_id}" if bot_id else "telegram"
     return root / f"{stem}-offset", root / f"{stem}-heartbeat"
 
@@ -2697,6 +2741,7 @@ def main(argv: list[str] | None = None) -> int:
     # getUpdates loop on a live token -- the 409 hazard arriving through a misspelling, which is
     # the worst possible way to learn about it. A refusal here costs one line and no restart.
     surface = "dashboard"
+    state_dir: str | None = None
     rest: list[str] = []
     i = 0
     while i < len(argv):
@@ -2711,9 +2756,20 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             i += 2
             continue
+        if argv[i] == "--state-dir":
+            if i + 1 >= len(argv):
+                print("holon-telegram: --state-dir needs a value", file=sys.stderr)
+                return 2
+            state_dir = argv[i + 1]
+            i += 2
+            continue
         rest.append(argv[i])
         i += 1
     argv = rest
+    global _STATE_DIR
+    _STATE_DIR = state_dir
+    home_path = Path(home).expanduser()
+    _migrate_state_files(home_path, state_root(home, state_dir))
     cfg = _config(home, surface=surface)
     # ONE CURSOR PER SURFACE. The stem is the bot's own id, so two units on one instance cannot
     # advance each other's offset -- and the legacy cursor is carried forward once, because a

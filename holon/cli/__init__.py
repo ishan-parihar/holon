@@ -408,6 +408,15 @@ from .supervisor import (
     cmd_supervisor_status,
 )
 
+from .service import (
+    cmd_service_disable,
+    cmd_service_enable,
+    cmd_service_gc_stale,
+    cmd_service_list,
+    cmd_service_restart,
+    cmd_service_status,
+)
+
 from .observe import (
     cmd_observe,
     cmd_observe_evolution,

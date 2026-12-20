@@ -58,8 +58,10 @@ FAMILY_ORDER = [
     # adopted unit has a lifecycle row, and `lifecycle` is its only reader and writer. A command
     # group with no family is the reader's surprise this pack exists to prevent -- lint said so for
     # `lifecycle` from the round it was added.
+    # `service` sits here for the same reason: it is the reader/writer of the supervised
+    # child processes the daemon runs — "what runs here?" covers daemons AND schedules.
     ("recurring work and objectives", "schedule", "operation", "automation", "objective",
-     "lifecycle"),
+     "lifecycle", "service"),
     # the Chair's own surface: what needs you (as structure, for a channel to render), and
     # the one rule that says whether a sender is you. They sit together because they are the
     # two halves of a channel — the rows and the identity — and because the 2026-10-24 audit

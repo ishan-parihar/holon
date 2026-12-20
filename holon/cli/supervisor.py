@@ -40,12 +40,14 @@ def default_children(k, home: Path, cfg: dict) -> list:
     """The long-running background services the daemon supervises.
 
     The tick runs INLINE in the daemon (a bounded sweep that feeds the pool), so it
-    is not a child. The broker is added when the isolation boundary is configured (it
-    is the agents' only door). Channel adapters and per-department units are NOT
-    children: they are adopted automations or channel surfaces with their own doors
-    (`automation internalize`/`unadopt`, the adapter installers). Each child is a
-    `ChildSpec` with its own process group.
+    is not a child. The set is now DECLARATIVE (Phase 16A): the broker — when the
+    isolation boundary is configured — plus every enabled `service.toml` discovered
+    under `adapters/*/` and merged with `$HOLON_HOME/config/services.toml`, resolved
+    through the `services.child_specs` runtime hook so `holon/` never names an
+    adapter. Channel surfaces and per-department units are NOT children: they are
+    adopted automations or channel surfaces with their own doors.
     """
+    from holon.core import runtime_hooks
     from holon.execution.supervisor import ChildSpec
     children = []
     iso = k.isolation or {}
@@ -53,6 +55,15 @@ def default_children(k, home: Path, cfg: dict) -> list:
         children.append(ChildSpec(name="broker",
                                   argv=[sys.executable, "-m", "holon", "--home", str(home), "broker"],
                                   required=True))
+    spec_fn = runtime_hooks.get("services.child_specs")
+    if spec_fn is not None:
+        try:
+            children.extend(spec_fn(home) or [])
+        except Exception:
+            # A manifest that cannot be honoured must not keep the daemon down:
+            # the broker and the tick still run, and `holon service list` shows
+            # the validation error.
+            pass
     return children
 
 
@@ -144,7 +155,14 @@ def cmd_supervisor(args, k):
     cm = ChildManager(home,
                       backoff_base=float(cfg.get("restart_backoff_s", 1)),
                       backoff_max=float(cfg.get("restart_backoff_max_s", 60)),
-                      breaker_threshold=int(cfg.get("restart_breaker", 5)))
+                      breaker_threshold=int(cfg.get("restart_breaker", 5)),
+                      unhealthy_escalate_s=float(cfg.get("unhealthy_escalate_s", 300)),
+                      # A broken or persistently unhealthy child is an INCIDENT,
+                      # never a silent Restart=always mask: route it through the
+                      # kernel's incident path (immune plane when control-plane is on).
+                      incident_fn=lambda name, detail: k._incident(
+                          f"service {name}: {detail}",
+                          f"supervised child '{name}' needs the Chair: {detail}"))
     for spec in default_children(k, home, cfg):
         cm.add(spec)
     # under the daemon the broker is a supervised CHILD: the heal path's
@@ -155,7 +173,7 @@ def cmd_supervisor(args, k):
         k._broker_restarter = lambda: {"unit": "supervisor:broker",
                                        "active": cm.restart("broker")}
     pool = WorkerPool(max_workers=int(cfg.get("max_workers", 24)),
-                      per_dept_fairness=int(cfg.get("per_dept_fairness", 0)))
+                      per_dept_fairness=int(cfg.get("per_dept_fairness", 1)))
     # the daemon's sweep runs inline and routes each dispatch through the pool;
     # lease renewals and finishes go through the writer's own kernel — the pool
     # threads must never touch this process's sqlite connections
@@ -200,6 +218,16 @@ def cmd_supervisor(args, k):
         tick_fn = lambda: kpool.tick_all(
             global_max_slots=int(cfg.get("max_workers", 24) or 24)
         )
+    # The inline integrity probe (Phase 16A): replaces the dead `holon-watch-probe`
+    # timer — it runs on its OWN thread so it still reports while `tick_fn` is
+    # wedged. Alerts route through the kernel's incident path (`[notify]` +
+    # `immune_incidents` when the control plane is on); ZERO adapter names here.
+    probe_fn = None
+    if float(cfg.get("watch_probe_interval_s", 300) or 0) > 0:
+        def probe_fn():
+            from holon.planes.platform import watch_probe
+            watch_probe.run_once(k.home.root, config=k.config,
+                                 alert_fn=lambda title, detail: k._incident(title, detail))
     sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=tick_fn,
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
@@ -209,7 +237,10 @@ def cmd_supervisor(args, k):
                      state_fn=lambda: {"writer": writer.stats()},
                      tick_extras=k.tick_report,
                      control_plane_fn=control_plane_fn,
-                     reexec=reexec)
+                     reexec=reexec,
+                     max_tick_stale_s=float(cfg.get("max_tick_stale_s", 300)),
+                     probe_fn=probe_fn,
+                     probe_every_s=float(cfg.get("watch_probe_interval_s", 300) or 0))
     install_signal_handlers(sup, hard_stop_s=float(cfg.get("shutdown_hard_s", 75)))
     try:
         out = sup.run(max_seconds=args.max_seconds or None)

@@ -679,9 +679,38 @@ def cmd_dispatch_list(args, k):
         or "no dispatch has been recorded yet")
 
 @command("tick", "kernel", "self-healing sweep, feedback-loop triggers, due schedules (call from any timer)",
-         arg("--foreground", action="store_true"))
+         arg("--foreground", action="store_true"),
+         arg("--shard", help="multi_repo layout: tick only this shard id "
+                             "(default: every active shard, holding first)"))
 def cmd_tick(args, k):
+    # MULTI_REPO TICKS EVERY SHARD (P1-3). `k` here is bound to ONE database — the pool's
+    # holding kernel — so a plain `k.tick` on a federated home serviced 1 of N shards while
+    # every venture's schedules silently waited. `KernelPool.tick_all` is the same round-robin
+    # the supervisor's pool uses; `--shard` narrows it to one id for a targeted manual tick.
+    from holon.core.topology import layout_mode
+    from holon.execution.pool import KernelPool
+    if layout_mode(k.home.root) == "multi_repo":
+        pool = KernelPool.for_home(k.home, actor=k.actor)
+        try:
+            if args.shard:
+                ks = pool.get(args.shard)
+                if ks is None:
+                    known = ", ".join(pool.shards) or "none"
+                    raise UsageError(f"unknown shard {args.shard!r} (known: {known})")
+                out = ks.tick(foreground=args.foreground)
+                _tick_summary(args, out)
+                return
+            slots = int((k.config.get("supervisor") or {}).get("max_workers", 24) or 24)
+            out = pool.tick_all(foreground=args.foreground, global_max_slots=slots)
+            _out(args, out, _pool_tick_summary(out))
+        finally:
+            pool.close()
+        return
     out = k.tick(foreground=args.foreground)
+    _tick_summary(args, out)
+
+
+def _tick_summary(args, out) -> None:
     if out.get("busy"):
         # Another tick holds the lock: say so plainly. The next timer fires in two minutes and
         # a skipped tick is normal — silence here would read as a tick that did nothing.
@@ -706,6 +735,28 @@ def cmd_tick(args, k):
                     # This is clause 5 in the small: a refusal nobody is told about is a refusal
                     # that did not happen.
                     + _trigger_notes(out.get("triggered")))
+
+
+def _pool_tick_summary(out) -> str:
+    """The multi-shard `holon tick` summary: one clause per shard plus every error/alarm —
+    a shard that failed to tick must be as visible as one that fired schedules."""
+    parts = [f"mode {out.get('mode')}", f"ticked {out.get('ticked', 0)} shard(s)"]
+    results = out.get("results") or {}
+    fired_total = sum(len((r or {}).get("fired") or []) for r in results.values())
+    busy = [sid for sid, r in results.items() if (r or {}).get("busy")]
+    errored = {sid: (r or {}).get("error") for sid, r in results.items() if (r or {}).get("error")}
+    parts.append(f"fired {fired_total} schedule(s) across {len(results)} shard(s)")
+    if busy:
+        parts.append(f"busy: {', '.join(sorted(busy))}")
+    for sid, err in sorted(errored.items()):
+        parts.append(f"{sid} ERROR: {err}")
+    for sid, err in sorted((out.get("errors") or {}).items()):
+        if sid not in errored:
+            parts.append(f"{sid} ERROR: {err}")
+    for a in out.get("alarms") or []:
+        parts.append(f"ALARM {a.get('kind')}: {a.get('shard_id')}: {a.get('detail')}")
+    return "; ".join(parts)
+
 
 def _trigger_notes(triggered) -> str:
     """The notes carried by triggered items, as one clause of the tick summary.
