@@ -1481,22 +1481,43 @@ class Supervisor:
 def install_signal_handlers(sup: Supervisor, hard_stop_s: float = 75.0) -> None:
     """Route `SIGTERM`/`SIGINT` to a clean `request_stop()` (the graceful drain).
 
-    `hard_stop_s` arms a last-resort escape: the signal handler can only set the stop
-    event, and a `tick_fn` sweep already running cannot be interrupted -- so a stop
-    requested mid-tick used to wait out the whole sweep and then the whole drain,
-    blowing `TimeoutStopSec` into a SIGKILL (measured live 2026-12-07). The daemon
-    timer exits the process if `run()` has not finished `hard_stop_s` after the
-    signal; the WAL makes an abrupt exit durable, and `sup._run_finished` keeps a
-    stray timer in a test process from killing it after a clean stop.
+    `hard_stop_s` arms a last-resort escape via a PRE-ARMED watchdog thread:
+    the signal handler can only set the stop event, and a `tick_fn` sweep
+    already running cannot be interrupted -- so a stop requested mid-tick
+    used to wait out the whole sweep and then the whole drain, blowing
+    `TimeoutStopSec` into a SIGKILL (measured live 2026-12-07, and again
+    2026-12-20/21 when the handler's own `Thread.start()` blocked). The
+    watchdog exits the process if `run()` has not finished `hard_stop_s`
+    after the stop; the WAL makes an abrupt exit durable, and
+    `sup._run_finished` keeps a stray watchdog in a test process from
+    killing it after a clean stop.
     """
+    # The hard-stop escape CANNOT be armed inside the signal handler: on Python
+    # 3.14 `Thread.start()` waits for the new thread's first schedule, so a
+    # handler that spawns the Timer can block on the main thread itself —
+    # freezing the daemon inside `_handler` mid-`_stop.wait` until systemd's
+    # SIGKILL (measured live 2026-12-20/21: every stop that caught a tick or a
+    # busy loop timed out at TimeoutStopSec). Instead the handler only stamps
+    # the time and sets the stop event; this pre-armed daemon thread does the
+    # `os._exit` once `hard_stop_s` has elapsed without `_run_finished`.
+    stop_at: list[float | None] = [None]
+
     def _handler(signum, frame):
+        stop_at[0] = time.monotonic()
         sup.request_stop()
-        if hard_stop_s and hard_stop_s > 0:
-            def _hard():
-                if not sup._run_finished:
-                    os._exit(0)
-            t = threading.Timer(hard_stop_s, _hard)
-            t.daemon = True
-            t.start()
+
+    def _watchdog() -> None:
+        sup._stop.wait()
+        start = stop_at[0] if stop_at[0] is not None else time.monotonic()
+        deadline = start + hard_stop_s
+        while not sup._run_finished and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if not sup._run_finished:
+            os._exit(0)
+
+    if hard_stop_s and hard_stop_s > 0:
+        t = threading.Thread(target=_watchdog, name="holon-shutdown-watchdog",
+                             daemon=True)
+        t.start()
     signal.signal(signal.SIGTERM, _handler)
     signal.signal(signal.SIGINT, _handler)
