@@ -44,10 +44,15 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+try:
+    import fcntl
+except ImportError:  # non-POSIX: fencing degrades to a no-op rather than failing the daemon
+    fcntl = None
+
 from holon.execution.supervisor_units import LEGACY_UNITS, WATCHDOG_UNITS  # noqa: F401,E402
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 # ── sd_notify ─────────────────────────────────────────────────────────────────
 def sd_notify(state: str) -> bool:
@@ -125,7 +130,17 @@ class ChildSpec:
     """One supervised background service. `name` is the log/probe key; `argv` is the
     command; `health` is an optional probe returning True while the child is healthy
     (default: the process is alive). `required` children that exhaust their restarts
-    mark the supervisor degraded rather than silently absent."""
+    mark the supervisor degraded rather than silently absent.
+
+    Phase 16A fields (all optional, manifest-driven):
+      order               drain order — higher drains FIRST on shutdown (reverse order);
+      drain_timeout_s     this child's share of the shutdown budget (None → manager's);
+      lock_file           singleton flock path; None → `var/locks/service-<name>.lock`;
+                          False → no fencing (tests, exotic cases);
+      log_file            explicit capture path (None → `<log_dir>/<name>.log`);
+      restart_policy      "always" | "on-failure" (no restart after a clean exit) | "never";
+      backoff_base/_max, breaker_threshold   per-child overrides of the manager defaults.
+    """
 
     name: str
     argv: list[str]
@@ -133,6 +148,14 @@ class ChildSpec:
     cwd: str | None = None
     health: Callable[["Child"], bool] | None = None
     required: bool = True
+    order: int = 0
+    drain_timeout_s: float | None = None
+    lock_file: "str | Path | bool | None" = None
+    log_file: "str | Path | None" = None
+    restart_policy: str = "always"
+    backoff_base: float | None = None
+    backoff_max: float | None = None
+    breaker_threshold: int | None = None
 
 
 @dataclass
@@ -147,6 +170,12 @@ class Child:
     backoff_until: float = 0.0
     broken: bool = False           # circuit breaker open: do not restart
     last_health_ok: bool = True
+    lock_fd: int | None = None     # held flock on the child's singleton lock file
+    lock_wait: bool = False        # last start attempt lost the lock to another process
+    unhealthy_since: float | None = None
+    escalated: bool = False        # the persistent-unhealthy incident already fired
+    stopped_by_policy: bool = False  # restart_policy said no: stay down until restart()
+    log_thread: threading.Thread | None = None
 
     @property
     def alive(self) -> bool:
@@ -161,17 +190,34 @@ class ChildManager:
     `backoff_base`/`backoff_max` bound the exponential delay; `breaker_threshold`
     consecutive crashes (a crash before the child stayed up `breaker_window_s`)
     open the breaker and the child is left stopped with `broken=True`.
+
+    Phase 16A hardening:
+      - every child holds a singleton flock (`var/locks/service-<name>.lock` unless the
+        spec overrides it) — a second supervisor or a stray `holon broker` cannot squat
+        the child's socket/port; the loser waits, it does not crash-loop;
+      - stdout+stderr are pumped into `var/logs/services/<name>.log` (or `spec.log_file`)
+        under the same bounded rotation `runtime_log` applies everywhere;
+      - a child unhealthy past `unhealthy_escalate_s`, or a breaker that opens, calls
+        `incident_fn(name, detail)` once — a wedged service is an incident, never a
+        silent `Restart=always` mask;
+      - `stop_all` drains in REVERSE `order` inside one shared deadline, SIGTERM then
+        SIGKILL per process group, and reaps every child — zero zombies.
     """
 
     def __init__(self, home: Path, *, backoff_base: float = 1.0, backoff_max: float = 60.0,
                  breaker_threshold: int = 5, breaker_window_s: float = 30.0,
-                 log_dir: Path | None = None):
+                 log_dir: Path | None = None, incident_fn: Callable[[str, str], None] | None = None,
+                 unhealthy_escalate_s: float = 300.0):
         self.home = Path(home)
         self.backoff_base = backoff_base
         self.backoff_max = backoff_max
         self.breaker_threshold = breaker_threshold
         self.breaker_window_s = breaker_window_s
-        self.log_dir = Path(log_dir) if log_dir else self.home / "supervisor" / "logs"
+        # Phase 16A default: the unified services log dir, not the legacy
+        # `supervisor/logs/` — `holon service status` and the watch probe read one place.
+        self.log_dir = Path(log_dir) if log_dir else self.home / "var" / "logs" / "services"
+        self.incident_fn = incident_fn
+        self.unhealthy_escalate_s = unhealthy_escalate_s
         self.children: dict[str, Child] = {}
         self._lock = threading.Lock()
 
@@ -183,42 +229,210 @@ class ChildManager:
 
     def start_all(self) -> list[str]:
         started = []
-        for name in list(self.children):
+        for name in sorted(self.children, key=lambda n: self.children[n].spec.order):
             if self._start(name):
                 started.append(name)
         return started
 
-    def _log_file(self, name: str) -> Path:
+    def _log_file(self, child: Child) -> Path:
+        if child.spec.log_file:
+            return Path(child.spec.log_file)
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        return self.log_dir / f"{name}.log"
+        return self.log_dir / f"{child.spec.name}.log"
+
+    def _lock_path(self, child: Child) -> Path | None:
+        """The child's singleton lock file, or None when fencing is disabled
+        (`lock_file=False`). `None` on the spec means the conventional default."""
+        lf = child.spec.lock_file
+        if lf is False:
+            return None
+        if lf:
+            return Path(lf)
+        return self.home / "var" / "locks" / f"service-{child.spec.name}.lock"
+
+    def _acquire_lock(self, child: Child) -> bool:
+        """Take the child's singleton flock. False when another process holds it —
+        the caller leaves the child stopped (`lock_wait`) rather than crash-looping
+        against a socket someone else already bound (the `holon-broker.service`
+        squatter shape)."""
+        path = self._lock_path(child)
+        if path is None or fcntl is None or child.lock_fd is not None:
+            return True
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return True   # an unwritable lock path must not stop supervision
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            child.lock_wait = True
+            return False
+        child.lock_fd = fd
+        child.lock_wait = False
+        return True
+
+    def _release_lock(self, child: Child) -> None:
+        if child.lock_fd is not None:
+            try:
+                fcntl.flock(child.lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(child.lock_fd)
+            except OSError:
+                pass
+            child.lock_fd = None
+
+    @staticmethod
+    def _pump_log(home: Path, log: Path, proc: subprocess.Popen) -> None:
+        """Drain the child's stdout+stderr into `log` on a daemon thread, under the
+        same bounded rotation every other runtime log gets. Batched so a chatty child
+        costs one stat per ~0.5 s, not one per line; `errors="replace"` so a binary
+        byte can never kill the pump and wedge the child on a full pipe."""
+        buf: list[str] = []
+        last_flush = time.monotonic()
+
+        def flush() -> None:
+            if not buf:
+                return
+            text = "".join(buf)
+            buf.clear()
+            try:
+                from holon.execution import runtime_log
+                runtime_log.rotate(log, home)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                with open(log, "a", encoding="utf-8", errors="replace") as fh:
+                    fh.write(text)
+            except OSError:
+                pass
+
+        try:
+            for line in proc.stdout:
+                buf.append(line if line.endswith("\n") else line + "\n")
+                if len(buf) >= 64 or time.monotonic() - last_flush >= 0.5:
+                    flush()
+                    last_flush = time.monotonic()
+        except (OSError, ValueError):
+            pass
+        flush()
 
     def _start(self, name: str) -> bool:
         child = self.children[name]
         if child.broken or child.alive:
             return child.alive
-        log = self._log_file(name)
+        if not self._acquire_lock(child):
+            child.backoff_until = time.monotonic() + min(self.backoff_max, self.backoff_base)
+            return False
+        log = self._log_file(child)
         child.log_path = log
         env = {**os.environ, **child.spec.env}
         try:
-            fh = open(log, "ab")
-            child.proc = subprocess.Popen(
+            # PIPE + pump thread: the child's output lands in the rotated log AND a
+            # full pipe can never wedge it (the old `stdout=fh` path had no rotation
+            # and no bound between restarts).
+            proc = subprocess.Popen(
                 child.spec.argv, cwd=child.spec.cwd, env=env,
-                stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, text=True, errors="replace", bufsize=1,
                 start_new_session=True)
-            fh.close()
-            child.last_health_ok = True
-            child.started_at = time.monotonic()
-            child.last_exit = None
-            return True
         except (OSError, ValueError):
             child.proc = None
+            self._release_lock(child)
             return False
+        child.proc = proc
+        child.log_thread = threading.Thread(
+            target=self._pump_log, args=(self.home, log, proc),
+            name=f"holon-child-log-{name}", daemon=True)
+        child.log_thread.start()
+        child.last_health_ok = True
+        child.unhealthy_since = None
+        child.escalated = False
+        child.stopped_by_policy = False
+        child.started_at = time.monotonic()
+        child.last_exit = None
+        return True
+
+    def _incident(self, name: str, detail: str) -> None:
+        """One deduplicated-at-the-source escalation: the caller's `incident_fn`
+        (the daemon wires it to the kernel's incident path) — a broken or persistently
+        unhealthy child is never a silent restart."""
+        if self.incident_fn is None:
+            return
+        try:
+            self.incident_fn(name, detail)
+        except Exception:
+            pass
+
+    def _backoff_base(self, child: Child) -> float:
+        return float(child.spec.backoff_base if child.spec.backoff_base is not None
+                     else self.backoff_base)
+
+    def _backoff_max(self, child: Child) -> float:
+        return float(child.spec.backoff_max if child.spec.backoff_max is not None
+                     else self.backoff_max)
+
+    def _breaker_threshold(self, child: Child) -> int:
+        return int(child.spec.breaker_threshold if child.spec.breaker_threshold is not None
+                   else self.breaker_threshold)
 
     def _trip_if_needed(self, child: Child) -> None:
         """Count a crash and open the breaker past the threshold."""
         child.consecutive_crashes += 1
-        if child.consecutive_crashes >= self.breaker_threshold:
+        if child.consecutive_crashes >= self._breaker_threshold(child):
             child.broken = True
+            self._release_lock(child)   # a broken child yields its socket/lock to a manual run
+            self._incident(child.spec.name,
+                           f"child '{child.spec.name}' opened its restart breaker after "
+                           f"{child.consecutive_crashes} consecutive crashes")
+
+    def _restart_allowed(self, child: Child) -> bool:
+        """`restart_policy` gate: 'always' restarts on any exit, 'on-failure' only on a
+        non-zero one, 'never' leaves the child stopped (the exit is still recorded)."""
+        policy = child.spec.restart_policy or "always"
+        if policy == "never":
+            return False
+        if policy == "on-failure" and child.last_exit == 0:
+            return False
+        return True
+
+    @staticmethod
+    def restart_request_path(home: Path, name: str) -> Path:
+        """The cross-process restart door: `holon service restart <id>` runs in a
+        DIFFERENT process than the daemon, so it cannot call `ChildManager.restart`
+        — it drops this file and the next `poll()` honours it. One file per service,
+        consumed (unlinked) on sight."""
+        return Path(home) / "var" / "requests" / f"service-{name}.restart"
+
+    def _consume_restart_request(self, child: Child, events: list[dict]) -> bool:
+        """True when a `service restart` request file existed and was honoured: the
+        child is stopped (SIGTERM→SIGKILL→reap, sharing `stop_all`'s discipline), the
+        breaker/policy/backoff gates are cleared — an operator's explicit restart
+        overrides `restart_policy` — and the next lines of `poll` bring it back."""
+        req = self.restart_request_path(self.home, child.spec.name)
+        try:
+            if not req.exists():
+                return False
+            req.unlink()
+        except OSError:
+            return False
+        events.append({"child": child.spec.name, "event": "restart_requested"})
+        if child.broken:
+            # A manual restart is also the breaker's reset door.
+            child.broken = False
+            child.consecutive_crashes = 0
+        if child.proc is not None:
+            if child.proc.poll() is not None:
+                child.last_exit = child.proc.returncode
+                self._reap(child)
+            else:
+                self._stop_child(child, signal.SIGTERM,
+                                 min(5.0, child.spec.drain_timeout_s or 5.0))
+                # `_stop_child` already reaped and recorded last_exit.
+        child.stopped_by_policy = False
+        child.backoff_until = 0.0
+        return True
 
     def poll(self) -> list[dict]:
         """One supervision pass: reap dead children, restart with backoff, probe health.
@@ -231,6 +445,7 @@ class ChildManager:
         events: list[dict] = []
         now = time.monotonic()
         for name, child in list(self.children.items()):
+            self._consume_restart_request(child, events)
             if child.broken:
                 continue
             if child.proc is not None and child.proc.poll() is None:
@@ -240,9 +455,25 @@ class ChildManager:
                         ok = bool(child.spec.health(child))
                     except Exception:
                         ok = False
-                    if not ok and child.last_health_ok:
+                    if ok:
+                        if not child.last_health_ok or child.unhealthy_since is not None:
+                            events.append({"child": name, "event": "healthy"})
+                        child.last_health_ok = True
+                        child.unhealthy_since = None
+                        child.escalated = False
+                    elif child.last_health_ok:
                         child.last_health_ok = False
+                        child.unhealthy_since = now
+                        child.escalated = False
                         events.append({"child": name, "event": "unhealthy"})
+                    elif (child.unhealthy_since is not None
+                          and not child.escalated
+                          and now - child.unhealthy_since >= self.unhealthy_escalate_s):
+                        # PERSISTENT UNHEALTH IS AN INCIDENT, NOT A RESTART THAT HIDES IT.
+                        child.escalated = True
+                        events.append({"child": name, "event": "unhealthy_escalated"})
+                        self._incident(name, f"child '{name}' unhealthy for "
+                                       f"{int(now - child.unhealthy_since)}s")
                 continue
             # the child is not running: a fresh crash, or waiting out a backoff
             if child.proc is not None and child.last_exit is None:
@@ -254,18 +485,29 @@ class ChildManager:
                 else:
                     self._trip_if_needed(child)
                 events.append({"child": name, "event": "exited", "code": child.last_exit})
-                child.proc = None
-            if child.broken:
-                events.append({"child": name, "event": "breaker_open"})
+                self._reap(child)
+                if child.broken:
+                    events.append({"child": name, "event": "breaker_open"})
+                    continue
+                if not self._restart_allowed(child):
+                    child.stopped_by_policy = True
+                    events.append({"child": name, "event": "stopped",
+                                   "policy": child.spec.restart_policy or "always",
+                                   "code": child.last_exit})
+                    continue
+            if child.broken or child.stopped_by_policy:
                 continue
             if now < child.backoff_until:
                 continue
             if self._start(name):
                 child.restarts += 1
                 # exponential backoff until the child proves it can stay up
-                delay = min(self.backoff_max, self.backoff_base * (2 ** (child.restarts - 1)))
+                delay = min(self._backoff_max(child),
+                            self._backoff_base(child) * (2 ** (child.restarts - 1)))
                 child.backoff_until = now + delay
                 events.append({"child": name, "event": "started", "restarts": child.restarts})
+            elif child.lock_wait:
+                events.append({"child": name, "event": "lock_held"})
         return events
 
     def restart(self, name: str, grace_s: float = 5.0) -> bool:
@@ -281,50 +523,131 @@ class ChildManager:
         child = self.children.get(name)
         if child is None or child.broken or child.proc is None or not child.alive:
             return False
-        try:
-            os.killpg(os.getpgid(child.proc.pid), signal.SIGTERM)
-        except (OSError, ProcessLookupError):
-            pass
+        self._signal_child(child, signal.SIGTERM)
         deadline = time.monotonic() + grace_s
         while child.proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         if child.proc.poll() is None:
-            try:
-                os.killpg(os.getpgid(child.proc.pid), signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                pass
+            self._signal_child(child, signal.SIGKILL)
             try:
                 child.proc.wait(timeout=5)
             except subprocess.SubprocessError:
                 pass
         child.last_exit = child.proc.returncode
-        child.proc = None
+        self._reap(child)
         child.backoff_until = 0.0
+        child.stopped_by_policy = False   # a manual restart() overrides the policy gate
         return True
 
-    def stop_all(self, sig: int = signal.SIGTERM, grace_s: float = 5.0) -> None:
-        """Signal every child's process group, then `SIGKILL` the survivors."""
-        for child in self.children.values():
-            if child.alive and child.proc is not None:
-                try:
-                    os.killpg(os.getpgid(child.proc.pid), sig)
-                except (OSError, ProcessLookupError):
-                    pass
-        deadline = time.monotonic() + grace_s
-        while time.monotonic() < deadline and any(c.alive for c in self.children.values()):
-            time.sleep(0.05)
-        for child in self.children.values():
-            if child.alive and child.proc is not None:
-                try:
-                    os.killpg(os.getpgid(child.proc.pid), signal.SIGKILL)
-                except (OSError, ProcessLookupError):
-                    pass
-        # SIGKILL is prompt but not synchronous: reap the survivors so "stopped" means
-        # stopped, not "a kill was sent". Bounded -- a child in uninterruptible sleep
-        # must not hold the daemon's exit either.
+    def _reap(self, child: Child) -> None:
+        """Drop a finished child's Popen: let the log pump see EOF, then close the
+        pipes so no fd leaks (an unclosed `proc.stdout` is a ResourceWarning and,
+        over a crash-loop, a descriptor leak)."""
+        proc = child.proc
+        child.proc = None
+        if proc is None:
+            return
+        if child.log_thread is not None:
+            child.log_thread.join(timeout=2.0)
+            child.log_thread = None
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _signal_child(child: Child, sig: int) -> None:
+        if child.proc is None:
+            return
+        try:
+            os.killpg(os.getpgid(child.proc.pid), sig)
+        except (OSError, ProcessLookupError):
+            pass
+
+    def _stop_child(self, child: Child, sig: int, grace_s: float) -> None:
+        """One child's share of the drain: SIGTERM its process group, wait up to
+        `grace_s`, SIGKILL the survivor, then REAP it — 'stopped' means reaped,
+        not 'a signal was sent' (an unreaped child is a zombie)."""
+        if child.proc is None:
+            self._release_lock(child)
+            return
+        if child.alive:
+            self._signal_child(child, sig)
+            deadline = time.monotonic() + max(0.0, grace_s)
+            while child.proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+        if child.alive:
+            self._signal_child(child, signal.SIGKILL)
+        try:
+            child.proc.wait(timeout=2.0)
+        except subprocess.SubprocessError:
+            pass
+        child.last_exit = child.proc.returncode
+        self._reap(child)
+        child.lock_wait = False
+        self._release_lock(child)
+
+    def stop_all(self, sig: int = signal.SIGTERM, grace_s: float = 5.0,
+                 deadline: float | None = None) -> None:
+        """Drain every child inside ONE shared deadline, in REVERSE `order` (the
+        last-started, highest-order service stops first), each within its own
+        `drain_timeout_s` or the manager default — then a final SIGKILL + reap sweep
+        for whatever the budget did not reach."""
+        end = deadline if deadline is not None else time.monotonic() + grace_s
+        ordered = sorted(self.children.values(),
+                         key=lambda c: -(c.spec.order or 0))
+        for child in ordered:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            share = child.spec.drain_timeout_s
+            child_grace = min(float(share) if share else grace_s, remaining)
+            self._stop_child(child, sig, child_grace)
+        # Whatever the budget did not reach still gets SIGKILL + reap — bounded, so a
+        # child in uninterruptible sleep cannot hold the daemon's exit either.
         reap_deadline = time.monotonic() + 2.0
-        while time.monotonic() < reap_deadline and any(c.alive for c in self.children.values()):
-            time.sleep(0.05)
+        for child in ordered:
+            if child.proc is None:
+                continue
+            if child.alive:
+                self._signal_child(child, signal.SIGKILL)
+            try:
+                child.proc.wait(timeout=max(0.1, reap_deadline - time.monotonic()))
+            except subprocess.SubprocessError:
+                pass
+            child.last_exit = child.proc.returncode
+            self._reap(child)
+            self._release_lock(child)
+
+    def status(self) -> dict:
+        """The per-child snapshot `holon service status` and `state.json` read:
+        liveness, restart/backoff state, breaker, lock fencing and health — the
+        same facts `poll` acts on, exposed instead of inferred."""
+        out: dict[str, dict] = {}
+        now = time.monotonic()
+        for name, child in self.children.items():
+            out[name] = {
+                "alive": child.alive,
+                "pid": child.proc.pid if child.proc is not None else None,
+                "restarts": child.restarts,
+                "consecutive_crashes": child.consecutive_crashes,
+                "last_exit": child.last_exit,
+                "broken": child.broken,
+                "backoff_s": round(max(0.0, child.backoff_until - now), 1)
+                if not child.alive and not child.broken else 0.0,
+                "health_ok": child.last_health_ok,
+                "unhealthy_s": round(now - child.unhealthy_since, 1)
+                if child.unhealthy_since is not None else 0.0,
+                "lock_held": child.lock_fd is not None,
+                "lock_wait": child.lock_wait,
+                "restart_policy": child.spec.restart_policy or "always",
+                "order": child.spec.order or 0,
+                "required": bool(child.spec.required),
+                "log": str(child.log_path) if child.log_path else None,
+            }
+        return out
 
 
 # ── worker pool ────────────────────────────────────────────────────────────────
@@ -770,7 +1093,10 @@ class Supervisor:
                  watchdog_every_s: float = 0.0, state_fn: Callable[[], dict] | None = None,
                  tick_extras: Callable[[], dict] | None = None,
                  control_plane_fn: Callable[[], dict] | None = None,
-                 reexec: Callable[[], None] | None = None):
+                 reexec: Callable[[], None] | None = None,
+                 max_tick_stale_s: float = 300.0,
+                 probe_fn: Callable[[], Any] | None = None,
+                 probe_every_s: float = 0.0):
         self.home = Path(home)
         self.cm = child_manager
         self.pool = pool or WorkerPool()
@@ -803,6 +1129,18 @@ class Supervisor:
         # `reexec` performs the clean-drift self-reload (os.execv in production, a
         # recorded hook in tests). None disables self-reload: children still cycle.
         self.reexec = reexec
+        # TICK-COUPLED WATCHDOG (P0-1): `WATCHDOG=1` is sent only while a tick has
+        # COMPLETED within `max_tick_stale_s` — a wedged-but-alive supervisor stops
+        # pinging and systemd's `WatchdogSec` actually fires instead of being lied to.
+        self.max_tick_stale_s = max(0.0, float(max_tick_stale_s))
+        self._tick_completed_at: float | None = None
+        self._run_started_mono = 0.0
+        # `probe_fn` is the inline integrity probe (`planes/platform/watch_probe`)
+        # on its own thread — it must keep running while `tick_fn` is wedged, since
+        # "the clock stopped" is exactly what it exists to report.
+        self.probe_fn = probe_fn
+        self.probe_every_s = probe_every_s
+        self._supervisor_lock_fd: int | None = None
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -836,25 +1174,99 @@ class Supervisor:
         notify_status("draining")
         self.pool.drain(timeout=self._remaining_s())
 
+    def _tick_healthy(self) -> bool:
+        """Has a tick COMPLETED within `max_tick_stale_s`? The watchdog ping is gated
+        on this: before the first tick completes the run's own start is the reference,
+        so a slow first sweep does not read as a wedge; a `tick_fn` that blocks past
+        the stale bound stops the pings and systemd's watchdog fires for real."""
+        if self.tick_fn is None or self.max_tick_stale_s <= 0:
+            return True
+        ref = self._tick_completed_at if self._tick_completed_at is not None \
+            else self._run_started_mono
+        return time.monotonic() - ref <= self.max_tick_stale_s
+
     def _watchdog_loop(self) -> None:
-        """Answer systemd's watchdog on its own thread.
+        """Answer systemd's watchdog on its own thread — TICK-COUPLED (P0-1).
 
         The pings must not ride the main loop: a `tick_fn` sweep can legitimately
         run longer than `WatchdogSec`, and a ping queued behind it reads as a dead
         daemon (the shipped unit was SIGABRT'd every window on a healthy tick).
-        Work progress is the N-1 `holon-watchdog` timer's job (`.clock/last_tick`),
-        not this one's -- this ping proves the daemon's notify path is alive.
+        But an UNCONDITIONAL ping is the opposite lie: a supervisor whose tick loop
+        wedged forever kept answering `WATCHDOG=1` and systemd never restarted it.
+        So the ping now requires a completed tick within `max_tick_stale_s` — the
+        daemon proves BOTH that its notify path is alive AND that work is moving.
         """
-        notify_watchdog()
-        while not self._stop.wait(self.watchdog_every_s):
+        if self._tick_healthy():
             notify_watchdog()
+        while not self._stop.wait(self.watchdog_every_s):
+            if self._tick_healthy():
+                notify_watchdog()
+
+    def _probe_loop(self) -> None:
+        """The inline integrity probe on its own thread. It runs even while `tick_fn`
+        is wedged — a frozen tick is one of the things it reports — and a probe fault
+        is an event, never a dead thread."""
+        while not self._stop.wait(self.probe_every_s):
+            try:
+                self.probe_fn()
+            except Exception as e:
+                self.events.append({"event": "probe_fault", "error": str(e)[:300]})
+
+    # ── singleton fencing ──────────────────────────────────────────────────────
+    def _supervisor_lock_path(self) -> Path:
+        return self.home / "var" / "locks" / "supervisor.lock"
+
+    def _acquire_supervisor_lock(self) -> bool:
+        """The daemon's own singleton flock (`var/locks/supervisor.lock`). A second
+        `holon supervisor run` — or a leftover `holon-tick` oneshot that grew a
+        supervisor — must REFUSE, not run a parallel tick loop against the same
+        children (the dual-supervisor split-brain the audit named)."""
+        if fcntl is None:
+            return True
+        path = self._supervisor_lock_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return True   # an unwritable lock path must not stop the daemon
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        self._supervisor_lock_fd = fd
+        return True
+
+    def _release_supervisor_lock(self) -> None:
+        fd, self._supervisor_lock_fd = self._supervisor_lock_fd, None
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     def run(self, max_seconds: float | None = None) -> dict:
         """The supervision loop. Runs until `request_stop()` (SIGTERM/SIGINT) or, when
         `max_seconds` is set, that long -- the bounded form the tests drive."""
+        if not self._acquire_supervisor_lock():
+            self.events.append({"event": "supervisor_lock_held"})
+            return {"refused": "another supervisor holds var/locks/supervisor.lock",
+                    "children": [], "events": self.events, "reloads": self.reloads,
+                    "dispatched": 0, "broken": []}
+        try:
+            return self._run_loop(max_seconds)
+        finally:
+            self._release_supervisor_lock()
+
+    def _run_loop(self, max_seconds: float | None) -> dict:
         started = self.cm.start_all()
         self._shutdown_deadline = None
         self._run_finished = False
+        self._run_started_mono = time.monotonic()
         self.events.append({"event": "started_children", "children": started})
         # No liveness stamp here: `.clock/last_tick` means "a tick COMPLETED", and none has —
         # stamping at boot is the same lie the pre-sweep stamp told (observability phase 1).
@@ -864,6 +1276,9 @@ class Supervisor:
         if self.watchdog_every_s:
             threading.Thread(target=self._watchdog_loop,
                              name="holon-watchdog-ping", daemon=True).start()
+        if self.probe_fn is not None and self.probe_every_s:
+            threading.Thread(target=self._probe_loop,
+                             name="holon-integrity-probe", daemon=True).start()
         deadline = (time.monotonic() + max_seconds) if max_seconds else None
         try:
             while not self._stop.is_set():
@@ -880,6 +1295,7 @@ class Supervisor:
                         _t0 = time.monotonic()
                         self.tick_fn()
                         self._stamp_clock()
+                        self._tick_completed_at = time.monotonic()
                         try:
                             from holon.execution import runtime_log
                             fields: dict = {"ok": True,
@@ -893,6 +1309,11 @@ class Supervisor:
                         except Exception:
                             pass
                     except Exception as e:  # a tick fault must not kill the daemon
+                        # A faulting tick still COMPLETED a pass — the loop is not
+                        # wedged, it is failing loudly (tick_state + events carry that).
+                        # Only a tick_fn that never returns goes stale and stops the
+                        # watchdog pings.
+                        self._tick_completed_at = time.monotonic()
                         try:
                             from holon.execution import tick_state, runtime_log
                             tick_state.mark_failed(self.home, e)
@@ -935,7 +1356,7 @@ class Supervisor:
             # `TimeoutStopSec` -- the live SIGKILL of 2026-12-07.
             self._shutdown_deadline = time.monotonic() + self.drain_timeout_s
             self._drain_active()
-            self.cm.stop_all(grace_s=self._remaining_s())
+            self.cm.stop_all(grace_s=self._remaining_s(), deadline=self._shutdown_deadline)
             self.pool.shutdown(wait=False)
             self._checkpoint_wal()
             notify_stopping()
@@ -950,7 +1371,7 @@ class Supervisor:
         process can also read. Best-effort — a snapshot must never fault the loop."""
         try:
             from holon.execution import runtime_log
-            extra: dict = {"pool": self.pool.stats()}
+            extra: dict = {"pool": self.pool.stats(), "services": self.cm.status()}
             if self.state_fn is not None:
                 try:
                     got = self.state_fn() or {}
@@ -991,7 +1412,7 @@ class Supervisor:
             # on a drained pool.
             self.events.append({"event": "drift_self_reload"})
             self._shutdown_deadline = time.monotonic() + self.drain_timeout_s
-            self.cm.stop_all(grace_s=self._remaining_s())
+            self.cm.stop_all(grace_s=self._remaining_s(), deadline=self._shutdown_deadline)
             self.pool.shutdown(wait=False)
             self._checkpoint_wal()
             notify_stopping()
@@ -1006,23 +1427,42 @@ class Supervisor:
             child.consecutive_crashes = 0
             child.backoff_until = 0.0
             if child.alive and child.proc is not None:
-                try:
-                    os.killpg(os.getpgid(child.proc.pid), signal.SIGTERM)
-                except (OSError, ProcessLookupError):
-                    pass
-            child.proc = None
+                self._stop_child(child, signal.SIGTERM,
+                                 min(5.0, child.spec.drain_timeout_s or 5.0))
+            elif child.proc is not None:
+                # Exited but unreaped: close its pipes without a second signal.
+                child.last_exit = child.proc.returncode
+                self._reap(child)
         self.cm.start_all()
         # No stamp on reload either: children restarting is not a completed tick.
 
     def _checkpoint_wal(self) -> None:
-        """Checkpoint the work.db WAL back into the main file on shutdown."""
+        """Checkpoint the WAL back into the main file on shutdown — EVERY shard, not
+        just the legacy `work.db` husk: in `multi_repo` the live databases are
+        `var/db/holding.db` + `var/db/{ventures,services}/*.db`, and checkpointing only
+        the husk left every real shard's WAL un-checkpointed at exit."""
         try:
             from holon.core import db as _db
-            conn = _db.connect(self.home / "execution" / "runtime" / "work.db")
-            try:
-                _db.wal_checkpoint(conn)
-            finally:
-                _db.close(conn)
+            from holon.core.topology import TopologyPaths, layout_mode
+            roots = [self.home / "execution" / "runtime" / "work.db"]
+            if layout_mode(self.home) == "multi_repo":
+                tp = TopologyPaths(self.home)
+                roots = [tp.holding_db]
+                for sub in ("ventures", "services"):
+                    d = tp.db_dir / sub
+                    if d.is_dir():
+                        roots.extend(sorted(d.glob("*.db")))
+            for db_path in roots:
+                if not Path(db_path).is_file():
+                    continue
+                try:
+                    conn = _db.connect(Path(db_path))
+                    try:
+                        _db.wal_checkpoint(conn)
+                    finally:
+                        _db.close(conn)
+                except Exception:
+                    pass
         except Exception:
             pass
 

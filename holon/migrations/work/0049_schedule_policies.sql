@@ -1,0 +1,26 @@
+-- Per-schedule missed-window and overlap policy (Phase 16A, unified scheduler).
+--
+-- `missed` (0029) records how many windows the heartbeat slept through and never
+-- replays them. Two operators need two different answers to the same fact:
+--
+--   missed_policy = 'skip'         the default, and what every row meant before
+--                                  this column: high-frequency probes drop the
+--                                  windows they missed rather than burst.
+--   missed_policy = 'coalesce_one' daily/weekly scans and digests: N missed
+--                                  calendar windows collapse into EXACTLY ONE
+--                                  catch-up firing on the next tick — never a
+--                                  burst of back-dated runs, never a silent drop.
+--
+--   overlap_policy = 'skip'        the default and the only behaviour that
+--                                  existed: `_fire_recurring` already refuses a
+--                                  firing while the previous instance is still
+--                                  open, so a slow run never stacks onto the next
+--                                  window. The column makes the guarantee
+--                                  explicit and gives a future 'allow' a name.
+--
+-- Both are additive with defaults that reproduce the pre-migration behaviour
+-- byte-for-byte: existing rows read 'skip'/'skip' and take the same path they
+-- always took. No CHECK constraint — ALTER TABLE cannot add one, and the
+-- writers (`Schedules.insert`, `set_policies`) validate against the vocabulary.
+ALTER TABLE schedules ADD COLUMN missed_policy TEXT NOT NULL DEFAULT 'skip';
+ALTER TABLE schedules ADD COLUMN overlap_policy TEXT NOT NULL DEFAULT 'skip';

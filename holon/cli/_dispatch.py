@@ -117,7 +117,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "bylaws", "variation", "dream", "recall", "memory", "manifest",
         "census", "lifecycle")),
     ("Supervisor & Automations", (
-        "supervisor", "automation", "adapter", "broker", "isolation",
+        "supervisor", "service", "automation", "adapter", "broker", "isolation",
         "watchdog")),
     ("Integrity, Doctor & Merge Audit", (
         "doctor", "lint", "admit", "audit", "merge-audit", "queues", "events",
