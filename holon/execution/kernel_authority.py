@@ -234,7 +234,20 @@ class AuthorityMixin:
 
     def identity(self, employee_id: str) -> str:
         e = self.org.employee(employee_id)
-        mgr = self.org.employee(e["reports_to"]) if e.get("reports_to") else None
+        mgr = None
+        if e.get("reports_to"):
+            try:
+                mgr = self.org.employee(e["reports_to"])
+            except LookupError:
+                # `reports_to` may name an employee on ANOTHER shard — a venture
+                # department head legitimately reports to the holding exec, and
+                # this kernel only sees its own shard's employees table. Measured
+                # live 2026-12-20 on venture:oss-growth: Iris's reports_to pointed
+                # at a holding employee id, and every claim that built her
+                # identity card died on LookupError. The card degrades to
+                # "reporting to the Chair", which is the truthful reading from
+                # inside this shard.
+                mgr = None
         auth = [r for r in self.org.authority_table() if r["approver"] == approver_ref(e["id"])]
         return identity_card(e, mgr, auth, self.org.review(e["id"]), self.org.predecessors(e["id"]))
 

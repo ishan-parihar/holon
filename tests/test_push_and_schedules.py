@@ -1274,6 +1274,25 @@ class UnreadMessagesReachTheBrief(LaneCase):
         self.assertIn("msg inbox", card, "the identity card names the pull surface")
         self.assertIn("unread", card.lower(), "and says unread messages reach the brief")
 
+    def test_a_cross_shard_reports_to_does_not_crash_the_claim(self):
+        """`reports_to` may name an employee on ANOTHER shard: a venture department head
+        reports to the holding exec, and this kernel only reads its own shard's
+        employees table. Measured live 2026-12-20 on venture:oss-growth — Iris's
+        reports_to pointed at a holding employee id and every claim that built her
+        identity card died on LookupError. The card degrades to 'reporting to the
+        Chair', the truthful reading from inside the shard."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1, writes=[])
+        # FK off to simulate the cross-shard reference the live venture shard carries:
+        # reports_to names an employee id that exists only on the holding shard.
+        self.k.wconn.execute("PRAGMA foreign_keys=OFF")
+        self.k.wconn.execute("UPDATE employees SET reports_to='emp_on_another_shard' WHERE id=?",
+                             (self.dev1,))
+        self.k.wconn.execute("PRAGMA foreign_keys=ON")
+        claimed = self.k.claim("execute", self.dev1, task_id=t["id"])
+        self.assertIsNotNone(claimed, "a dangling cross-shard reports_to must not refuse the claim")
+        self.assertIn("reporting to the Chair", self.k.identity(self.dev1))
+
 class AClockCanBeMoved(KernelCase):
     """A schedule's clock is movable, and the next fire is recomputed."""
 
