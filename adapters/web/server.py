@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import secrets
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +32,9 @@ from adapters.web.api import evolution as evo_proj  # noqa: E402
 from adapters.web.http_auth import AuthMixin, _State  # noqa: E402
 
 _DIST = Path(__file__).resolve().parent / "dist"
+# Inline <script> tags (no src=) inside served HTML — the SvelteKit bootstrap.
+_INLINE_SCRIPT_RE = re.compile(r'<script\b(?![^>]*\bsrc=)([^>]*)>', re.IGNORECASE)
+
 _MIME = {
     ".html": "text/html; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
@@ -67,12 +72,16 @@ class Handler(AuthMixin, BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, body: bytes, ctype: str,
-              extra: list | None = None) -> None:
+              extra: list | None = None, csp: str | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         for k, v in wc.SECURITY_HEADERS:
+            if csp is not None and k.lower() == "content-security-policy":
+                continue
             self.send_header(k, v)
+        if csp is not None:
+            self.send_header("Content-Security-Policy", csp)
         for k, v in (extra or []):
             self.send_header(k, v)
         self.end_headers()
@@ -238,10 +247,22 @@ class Handler(AuthMixin, BaseHTTPRequestHandler):
             return False
         ctype = _MIME.get(candidate.suffix.lower(), "application/octet-stream")
         data = candidate.read_bytes()
+        csp = None
+        if candidate.name == "index.html":
+            # SvelteKit's SPA fallback bootstraps via an inline <script>; the
+            # stock `script-src 'self'` CSP refuses it and the page renders
+            # blank. Mint a per-request nonce, stamp it on every inline
+            # script tag, and admit exactly that nonce — 'unsafe-inline'
+            # stays out of script-src.
+            nonce = secrets.token_urlsafe(16)
+            data = _INLINE_SCRIPT_RE.sub(
+                lambda m: f'<script nonce="{nonce}"{m.group(1)}>',
+                data.decode("utf-8")).encode("utf-8")
+            csp = wc.html_csp(nonce)
         immutable = "/_app/" in rel and not is_index
         extra = [("Cache-Control",
                   "public, max-age=31536000, immutable" if immutable else "no-store")]
-        self._send(200, data, ctype, extra)
+        self._send(200, data, ctype, extra, csp=csp)
         return True
 
     # -- verbs ---------------------------------------------------------------

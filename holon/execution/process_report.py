@@ -70,8 +70,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _find_process(graph: WorkspaceGraph, process_id: str):
+def _find_process(graph: WorkspaceGraph, process_id: str, ns: str | None = None):
     want = process_id.strip()
+    # Scoped callers (dept reports) must resolve within their own namespace:
+    # bare ids like `PR-003` exist in every repo, and the unscoped suffix
+    # match below used to return the alphabetically-first repo's node —
+    # attributing another scope's process (and its mode drift) to this row.
+    if ns:
+        for n in graph.entities.values():
+            if (n.kind == "process" and n.ns == ns
+                    and (n.id == want or n.qid == want)):
+                return n
     for n in graph.entities.values():
         if n.kind != "process":
             continue
@@ -127,11 +136,12 @@ def collect_process_report(
     telemetry: Iterable[ProcessTelemetry] | None = None,
     run_stats: dict | None = None,
     findings: Iterable[GapFinding] | None = None,
+    ns: str | None = None,
 ) -> ProcessReport:
     """Assemble one ProcessReport. `run_stats` keys: runs, lane (str) or
     lane_distribution (dict), success_rate, failure_classes, avg_duration_s,
     avg_tokens, last_run_at, attainment_delta, deterministic_runs."""
-    node = _find_process(graph, process_id)
+    node = _find_process(graph, process_id, ns=ns)
     rep = ProcessReport(
         process_id=process_id,
         scope=scope,
@@ -203,7 +213,7 @@ def scope_process_reports(
             continue
         reports.append(collect_process_report(
             graph, n.id, scope=scope, telemetry=telemetry,
-            run_stats=run_stats, findings=findings,
+            run_stats=run_stats, findings=findings, ns=n.ns,
         ))
     return reports
 
