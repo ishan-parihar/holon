@@ -250,6 +250,19 @@ class Lint(KernelCase):
         self.assertEqual(doc.read_text(), commands.render(),
                          "docs/COMMANDS.md is not what `python3 -m holon.tools.commands` produces")
 
+    def test_help_text_pipes_are_escaped_in_the_reference(self):
+        """A `|` inside a command's one-line help (e.g. `--format md|json`) is prose, not a
+        table cell boundary: render() must escape it or `tables.ragged` fails lint."""
+        from holon.tools import commands
+        for family, rows in commands.by_family():
+            for c in rows:
+                if "|" in str(c["help"]):
+                    self.assertIn("\\|", commands.render(),
+                                  f"{c['command']} help carries a raw pipe")
+                    return
+        # the guard is vacuous only if NO help carries a pipe; brief's `md|json` does
+        self.fail("no command help contains a pipe — the escape path is untested")
+
     def test_bylaws_names_every_operation_skill_the_library_carries(self):
         """BYLAWS §4 enumerates the standard library's non-role skills, and one that the doc does
         not name is a capability that exists with no reader. The two sets must agree exactly, in

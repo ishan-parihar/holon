@@ -12,3 +12,10 @@ read_only = "-t file,terminal,skills,web,clarify"
 act_args = "-t file,terminal,skills,web,clarify,code_execution --yolo"
 read_only_enforced = false
 boardroom_capable = true
+
+# `holon enter hermes` — governed interactive session. `hermes chat -q` on a real
+# TTY seeds an interactive session with the query as its first turn; --query-file
+# carries the compiled brief verbatim (no shell interpretation of its text).
+[interactive]
+command = "hermes chat --query-file {brief_path}"
+brief_mode = "file"

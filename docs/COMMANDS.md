@@ -87,6 +87,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon verify` `--note` <task_id> <verdict> | chair | verify a result yourself |
 | `holon dispatch` `--as` `--stage` `--task` `--schedule` `--dispatch-id` `--prepare` `--runs-as-agent-user` | kernel | claim a stage for an employee and run its harness driver |
 | `holon process report` `--scope` `--format` `--write` <process_id> | any | standardized process-level report for one PR-*/P-* process (read-only; --write persists JSON+Markdown under var/reports/processes/<scope>/) |
+| `holon enter` `--altitude` `--dept` `--process` `--scope` `--budget` `--workdir` `--cwd` `--dry-run` `--print-brief` <driver> <extra> | any | launch a governed, logged interactive session in a harness driver (brief + policy.json + HOLON_* env + guardrail wall; spec lives in adapters/<driver>/driver.toml [interactive]) |
 | `holon dispatches` `--limit` `--dept` | any | the dispatch ledger: what every dispatch did, and why it refused |
 | `holon post-execute` <work_id> | kernel | run a handed-in result's machine checks and rubric judge (the heartbeat spawns this) |
 | `holon audit attest` `--note` | chair | sign, with the Chair key, that the chain's break at seq N has been seen and the rows that follow are accepted (G2): the honest act for a chain that cannot be healed, recorded as a hash-chained event so it cannot be denied later |
@@ -332,7 +333,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon board promote-objective` `--to` `--format` <objective_ref> | chair | promote a draft OB-* objective to approved or active after the SMART/first-principles/inversion gate passes; writes board_approval_ref + a History ledger entry and emits a hash-chained event (Chair ONLY — employee/hod/ceo principals get exit 4) |
 | `holon board prompt` `--minutes-tail` <pack_id> | any | render the cold-start Boardroom session prompt for one pack (read-only) |
 | `holon board show` `--format` <pack_id> | any | show one immutable Boardroom Pack (read-only) |
-| `holon brief` `--auto-detect-cwd` `--altitude` `--scope` `--budget` `--task-hint` `--format` | any | compile a budgeted cold-start context brief for board, ceo, hod, or emp (read-only) |
+| `holon brief` `--auto-detect-cwd` `--altitude` `--scope` `--dept` `--process` `--budget` `--task-hint` `--format` | any | compile a budgeted cold-start brief v2 for ceo, hod (--dept), or employee (--process) (read-only; --format md\|json) |
 
 ## communication
 
@@ -401,7 +402,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon isolation apply` `--force` | chair | apply the isolation ACLs (agents reach only their trees, run directories and binaries; every other entry on the way is denied to them) |
 | `holon isolation plan` `--write` | chair | the one-time setup that runs agents as [isolation] agent_user: a script for root and the ACLs this user applies |
 | `holon broker` | kernel | serve the organization to agents running as [isolation] agent_user (a user service) |
-| `holon mcp` | any | serve the organization as MCP tools over stdio (for MCP-capable harnesses) |
+| `holon mcp` `--all-tools` | any | serve the organization as MCP tools over stdio (for MCP-capable harnesses); default publishes the core tier, --all-tools the full agent surface |
 | `holon adapter test` `--workdir` `--clauses` `--timeout` `--supervisor` <driver> | chair | run the harness conformance suite against a driver, or the supervisor conformance suite against a supervisor command (CONTRACT §12) |
 | `holon permit audit` `--venture` `--all` `--key-file` `--format` `--strict` | any | cross-audit active processes against external_actions.contract.toml (read-only) |
 | `holon permit queue` `--status` `--format` | any | list deduplicated Board gate requests (read-only) |
@@ -443,4 +444,4 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon guide` | any | a compact cold-start orientation: what Holon is, the task groups, and the common workflows -- the fewest tokens to become useful (--json for the structured form) |
-| `holon help` | any | this command registry: the default answer is the family index a caller composing one call reads (--full: every command's full schema and help) |
+| `holon help` `--all` | any | this command registry: the default answer is the CORE family index (--all adds every tier; --full: every command's full schema and help) |

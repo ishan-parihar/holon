@@ -1384,14 +1384,22 @@ def cmd_isolation_apply(args, k):
          + "".join(f"\nUNGUARDED {f[len('UNGUARDED: '):]}" for f in ungranted))
     return 1 if ungranted else 0
 
-@command("mcp", "any", "serve the organization as MCP tools over stdio (for MCP-capable harnesses)", mutates=False)
+@command("mcp", "any", "serve the organization as MCP tools over stdio (for MCP-capable harnesses); "
+         "default publishes the core tier, --all-tools the full agent surface",
+         arg("--all-tools", dest="all_tools", action="store_true",
+             help="publish every agent-reachable command, not just the core tier"),
+         mutates=False)
 def cmd_mcp(args, k):
     from holon import mcp
+    if getattr(args, "all_tools", False):
+        os.environ["HOLON_MCP_ALL_TOOLS"] = "1"
     k.close()  # each tool call opens its own kernel, authenticated per call
     mcp.serve()
 
-@command("help", "any", "this command registry: the default answer is the family index "
-         "a caller composing one call reads (--full: every command's full schema and help)",
+@command("help", "any", "this command registry: the default answer is the CORE family index "
+         "(--all adds every tier; --full: every command's full schema and help)",
+         arg("--all", dest="all_", action="store_true",
+             help="include ops/admin/legacy tiers, not just core"),
          mutates=False, readonly=True)
 def cmd_help(args, k):
     # `include_globals`: this is the one surface whose reader is composing a call rather than
@@ -1403,14 +1411,22 @@ def cmd_help(args, k):
     # compact index is 8,590 B. The full form stays one flag away for the caller that really wants
     # every argument's help, which is a form builder, not a run.
     if not getattr(args, "full", False):
-        # the registry's own compact shape: one line per family, the subcommands behind it, and
-        # the pointer that keeps this honest -- nothing a reader of the full manifest can ask is
-        # lost, only deferred to the one flag that fetches it.
-        c = _compact_manifest(m)
+        # Sprint 6 tiers: the human DEFAULT is the `core` tier — the ~20 families a daily driver
+        # or a cold-start agent actually reaches for — with a pointer to the rest. `--all`
+        # keeps the pre-tier answer (every family). `--json` is never tier-filtered: a machine
+        # reader asking for the registry gets all of it, each row carrying its `tier`. A tier
+        # is a view, never a fence: every command stays runnable exactly as before.
+        if not getattr(args, "all_", False) and not getattr(args, "json", False):
+            core = [r for r in m if r.get("tier") == "core" or r["command"] == "_globals"]
+            c = _compact_manifest(core)
+            c["note"] = (f"core tier only — {len(core) - 1} of {len(m) - 1} commands; "
+                         "run 'holon help --all' for every tier")
+        else:
+            c = _compact_manifest(m)
         from holon.cli._core import _compact_text
         _out(args, c, _compact_text(c))
         return
-    _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] {c['help']}" for c in m)
+    _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] [{c.get('tier','ops'):<6}] {c['help']}" for c in m)
                            + "\n\nexit codes:\n"
                            + "\n".join(f"  {c:>2}  {means}" for c, means in EXIT_CODES))
 
