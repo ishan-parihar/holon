@@ -139,6 +139,24 @@ def _make_spawn_override(k, pool, writer):
     return override
 
 
+def _raw_config_file(k) -> dict | None:
+    """The operator's `holon.toml` as written — NOT `k.config`.
+
+    `k.config` is `DEFAULT_CONFIG` merged over the file, so its `[evolution]`
+    table always carries the deprecated `*_ops_n` keys as defaults;
+    `validate_control_config`'s dedup warning cannot tell a default from an
+    operator's line and fired a false divergence warning every control-plane
+    cycle on the live instance (measured 2026-12-20). `validate_control_config`
+    re-merges its own defaults, so the raw file is the honest input; a missing
+    or unparseable file answers None and the cycle falls back to loading it.
+    """
+    import tomllib
+    try:
+        return tomllib.loads(k.home.config_file.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
 @command("supervisor run", "kernel", "run the single long-lived daemon that supervises the kernel's "
          "background services and a bounded dispatch pool (the one host unit that replaces the "
          "per-tick oneshots and the per-automation units); SIGTERM/SIGINT drains and stops cleanly",
@@ -203,7 +221,7 @@ def cmd_supervisor(args, k):
             from holon.planes.evolution.cycle import run_control_plane_cycle
             return run_control_plane_cycle(
                 k.home.root,
-                config_raw=k.config,
+                config_raw=_raw_config_file(k),
                 readonly=not enqueue_evo,
                 enqueue_evolution=enqueue_evo,
                 enqueue_kernel=k if enqueue_evo else None,
