@@ -63,12 +63,27 @@ AGENT_BLOCKLIST = ("mcp", "lint", "skill check", "contract schemas")
 AGENT_ALWAYS = ("whoami", "submit", "help")
 
 
+def _cli_hooks_ready() -> None:
+    """Populate the `cli.*` runtime hooks if `holon.cli` was never imported.
+
+    `agent_commands()`/`tools()`/`call()` read hooks that `holon.cli.__init__` registers as an
+    import side effect. A process that reaches `holon.mcp` without importing `holon.cli` (the
+    MCP stdio server, a test that imports `holon.mcp` directly) would otherwise see an empty
+    registry and publish only the two hand-written tools — safe, and useless. Importing the CLI
+    package here is idempotent and cycle-free: `holon.cli` only reaches `holon.mcp` lazily.
+    """
+    from holon.core import runtime_hooks
+    if runtime_hooks.get("cli.REGISTRY") is None:
+        import holon.cli  # noqa: F401 — registers cli.REGISTRY / cli._arg_schema
+
+
 def agent_commands() -> list[tuple[str]]:
     """Every registry command an employee may call, derived from its actor class.
 
     One derivation, consumed by both gates (the MCP fence and the broker's), so an agent's reach
     does not depend on which transport it arrived on. `AGENT_ALWAYS` names commands the fence
     restores over `AGENT_BLOCKLIST`: reach is decided here and nowhere else."""
+    _cli_hooks_ready()
     from holon.core import runtime_hooks
     REGISTRY = runtime_hooks.get("cli.REGISTRY") or []
     always = set(AGENT_ALWAYS)
@@ -138,6 +153,7 @@ ROLE_COMMANDS = {role: FLOOR_COMMANDS | set(core) for role, core in ROLE_CORE_CO
 # (`task add` is actor `intake`, outside `AGENT_ACTORS`) but a second copy is a second place to
 # forget it. `cli`'s returns a flat dict, so the tuple form is derived here at the two call sites.
 def _arg_schema(a: tuple, kw: dict) -> tuple[str, dict, bool, bool] | None:
+    _cli_hooks_ready()
     from holon.core import runtime_hooks
     fn = runtime_hooks.get("cli._arg_schema")
     if fn is None:
@@ -346,6 +362,7 @@ def tools(stage: str | None = None, role: str | None = None) -> list[dict]:
     A family's subcommands are ONE tool, chosen by `action`. The registry stays the source of
     every path and argument; this is a view, never a second registry.
     """
+    _cli_hooks_ready()
     from holon.core import runtime_hooks
     REGISTRY = runtime_hooks.get("cli.REGISTRY") or []
     if stage is None:
@@ -495,6 +512,7 @@ def _run_cli(argv: list[str], readonly: bool = False) -> tuple[int, str, str]:
 
 def call(name: str, arguments: dict) -> tuple[bool, str]:
     """Run one tool; returns (is_error, text)."""
+    _cli_hooks_ready()
     from holon.core import runtime_hooks
     REGISTRY = runtime_hooks.get("cli.REGISTRY") or []
     if name == "holon_whoami":
