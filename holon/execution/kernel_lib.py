@@ -23,6 +23,10 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from holon.execution.service import Kernel
 
+# `del` keeps the typing-only name off the module surface: test_kernel_split asserts every
+# public name kernel_lib defines is reachable on service, and service never had TYPE_CHECKING.
+del TYPE_CHECKING
+
 from holon.capabilities import decisions
 from holon.capabilities import memory as mem
 from holon.capabilities.context import DEFAULT_BUDGET_CHARS

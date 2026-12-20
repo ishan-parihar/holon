@@ -530,22 +530,6 @@ def critical_path(idx: DagIndex) -> dict[str, Any]:
     }
 
 
-def _descendant_masks(idx: DagIndex) -> dict[int, int]:
-    """Exact downstream node-set bitmask per component (int bitsets over node ids)."""
-    nodes_sorted = sorted(idx.graph.entities)
-    bit = {q: 1 << i for i, q in enumerate(nodes_sorted)}
-    order = _comp_topo(idx)
-    comp_mask: dict[int, int] = {}
-    for c in reversed(order):
-        mask = 0
-        for m in idx.comp_members.get(c, ()):
-            mask |= bit[m]
-        for d in idx.comp_children.get(c, ()):
-            mask |= comp_mask.get(d, 0)
-        comp_mask[c] = mask
-    return comp_mask
-
-
 def top_bottlenecks(idx: DagIndex, limit: int = 10) -> list[dict[str, Any]]:
     """Nodes ranked by exact downstream transitive fan-out (bitset DP, iterative)."""
     nodes_sorted = sorted(idx.graph.entities)

@@ -1315,9 +1315,12 @@ class AClockCanBeMoved(KernelCase):
         self.assertEqual(moved["cron"], "37 4 * * *")
         self.assertNotEqual(moved["next_run_at"], before["next_run_at"],
                           "a moved clock must not carry the old clock's next fire")
-        # and the next fire is the 10:07 IST the operator asked for
-        from zoneinfo import ZoneInfo
-        nxt = datetime.fromisoformat(moved["next_run_at"]).astimezone(ZoneInfo("Asia/Calcutta"))
+        # and the next fire is the 10:07 IST the operator asked for. IST is a fixed +05:30
+        # offset, so a timezone() -- not ZoneInfo -- keeps the check free of the tz database,
+        # which CI runners do not all carry (measured: `No time zone found with key
+        # Asia/Calcutta` plus a missing `tzdata` package on ubuntu-latest).
+        ist = timezone(timedelta(hours=5, minutes=30))
+        nxt = datetime.fromisoformat(moved["next_run_at"]).astimezone(ist)
         self.assertEqual((nxt.hour, nxt.minute), (10, 7))
 
     def test_an_event_trigger_has_no_clock_to_move(self):

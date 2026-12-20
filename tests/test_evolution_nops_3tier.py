@@ -91,7 +91,8 @@ class FakeKernel:
 class EvolutionNops3TierTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="holon-s5-evo-")
-        self.home = Path(self._tmp.name)
+        root = self._tmp.name
+        self.home = Path(root)
         # multi_repo layout so TopologyPaths resolves venture/service dirs.
         (self.home / "holding").mkdir()
         (self.home / "ventures" / "demo").mkdir(parents=True)

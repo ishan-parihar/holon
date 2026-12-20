@@ -11230,7 +11230,14 @@ def cmd_show(args) -> None:
         for f, v in e["fields"].items():
             print(f"  {f}: {v}")
         for r, tos in e["rels"].items():
-            print(f"  {r} → {', '.join(f'{t} ({ents[t]['title'] or ents[t]['kind']})' if t in ents else t + ' (missing)' for t in tos)}")
+            # LOCAL PATCH (vendored_cli_patch): the upstream one-liner nests a same-quote f-string
+            # (`f'...{ents[t]['title']}...'`), which is a SyntaxError before Python 3.12 (PEP 701).
+            # The distribution's CI matrix runs 3.11, so the join is spelled out here; the printed
+            # output is byte-identical.
+            names = ", ".join(
+                f"{t} ({ents[t]['title'] or ents[t]['kind']})" if t in ents else t + " (missing)"
+                for t in tos)
+            print(f"  {r} → {names}")
         for r, sid in inv:
             print(f"  {r} ← {sid} ({ents[sid]['title'] or ents[sid]['kind']})")
         if e["body"]:

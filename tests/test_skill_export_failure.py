@@ -43,13 +43,16 @@ def _routed(k, address):
     import contextlib
     import unittest.mock as _m
     from holon.execution.service import Kernel
-    import holon.execution.service as _svc
+    import holon.execution.kernel_skills as _ks
     k.__dict__["_iso_forced"] = True
     iso_patch = _m.patch.object(Kernel, "isolation",
                                 property(lambda self: {"runner": address, "agent_user": "holon-agent-test"}))
     # and make the destination read as NOT the kernel's, which is the condition the routing exists
-    # for: a harness home the agent owns (ACLs give the kernel r-x, never write)
-    owns_patch = _m.patch.object(_svc, "_kernel_owns", lambda p: False)
+    # for: a harness home the agent owns (ACLs give the kernel r-x, never write). The lookup lives
+    # in kernel_skills since the F6 split -- patching service._kernel_owns patches a name the
+    # writer never reads, and the export silently takes the plain-write path (measured: the routed
+    # write never ran and no exception was raised).
+    owns_patch = _m.patch.object(_ks, "_kernel_owns", lambda p: False)
     return _Combined(iso_patch, owns_patch)
 
 

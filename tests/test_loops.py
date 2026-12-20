@@ -1272,12 +1272,13 @@ class TheLoopCountInTheDocsMatchesTheLoops(unittest.TestCase):
         src = inspect.getsource(Kernel.triggers)
         registered = re.findall(r'\("([^"]+)",', src)
         self.assertGreaterEqual(len(registered), 10, f"the parse found only {registered}")
-        m = re.search(r"bare chain of (\w+) calls", src)
+        m = re.search(r"bare chain of ([\w-]+) calls", src)
         self.assertIsNotNone(m, "the sentence the count lives in has been reworded; re-derive it")
         words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
                  "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
                  "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
-                 "nineteen": 19, "twenty": 20}
+                 "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22,
+                 "twenty-three": 23, "twenty-four": 24, "twenty-five": 25}
         said = words.get(m.group(1).lower())
         self.assertIsNotNone(said, f"the docstring says {m.group(1)!r}, which is not a number")
         self.assertEqual(len(registered), said,

@@ -128,9 +128,12 @@ class ChunkBudgetsAreHeld(unittest.TestCase):
     def test_a_long_message_splits_into_pieces_that_all_fit(self):
         n = 45
         rows = _rows_of(decisions=n)
-        text = "\n".join(f"• {R.subject('approve? Operation: a-very-long-subject-' + str(i) * 40
-                                         + ' (holon plan show tsk_01M5Q00A7BX9C2D3E4F5G6H7J8K9L0)')}"
-                         for i in range(1, n + 1))
+        # the subject is built first: a newline inside an f-string expression is a SyntaxError
+        # before Python 3.12 (PEP 701), and the CI matrix runs 3.11
+        subjects = ["approve? Operation: a-very-long-subject-" + str(i) * 40
+                    + " (holon plan show tsk_01M5Q00A7BX9C2D3E4F5G6H7J8K9L0)"
+                    for i in range(1, n + 1)]
+        text = "\n".join(f"• {R.subject(s)}" for s in subjects)
         nav = [[{"text": "Status", "callback_data": "nav:home"},
                  {"text": "Inbox", "callback_data": "nav:inbox"}]]
         pieces = R.fit(text, _key_rows(rows, buttons_per_row=2) + nav)

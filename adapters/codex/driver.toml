@@ -2,7 +2,7 @@
 # Thin instruction shim: reads `AGENTS.md` (which points to `holon brief --auto-detect-cwd .`).
 name = "codex"
 binary = "codex"
-command = "codex exec {briefing}"
+command = "codex exec {read_only}{act_args} {briefing}"
 cwd = "{workdir}"
 timeout_s = 3600
 result = "stdout-json"
