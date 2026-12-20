@@ -446,7 +446,12 @@ def runtime_findings(repo: Path, slug: str, scope: str,
                         live.add(_norm(str(item[k])))
     known = _process_names(repo)
     for name in sorted(live):
-        if name and name not in known:
+        # Cron-syntax fragments ("2", "@reboot", "*/5") leak in from crontab
+        # backend rows; they are schedule fields, not automation names.
+        if not name or len(name) < 3 or name.isdigit() or name.startswith("@") \
+                or any(c in name for c in "* /"):
+            continue
+        if name not in known:
             out.append(_finding(
                 "warning", f"dept.{slug}.runtime.orphan-automation", scope,
                 message=f"live automation `{name}` matches no process/script in `{slug}`",
