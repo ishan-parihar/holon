@@ -683,6 +683,14 @@ class DispatchMixin:
             dispatch_id = self.begin_dispatch(None, employee_id, stage)
         try:
             return self._dispatch(emp, employee_id, stage, task_id, dispatch_id)
+        except TransitionError as e:
+            # A REFUSAL IS NOT A CRASH. `claim` raises TransitionError for a role the employee
+            # does not hold (and for gates it enforces) — the dispatch was refused before any
+            # body ran, and recording it "crashed" makes `dispatch.crashed` count refusals as
+            # deaths. Found by the Sprint-5 first-live-run: a role-mismatched dispatch read
+            # `crashed` in the ledger.
+            self.record_dispatch(dispatch_id, "refused", f"{type(e).__name__}: {e}")
+            raise
         except Exception as e:
             # A dispatch that DIES is a row whose outcome says so, whatever path it took: the
             # heartbeat's own crash handler writes it for the background path, and this is the

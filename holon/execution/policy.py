@@ -419,7 +419,12 @@ def enforce_guardrail_snapshot(run_id: str, altitude: str | None,
     restored, moved = [], []
     for path, kind in sorted(changes.items()):
         rel = _rel_to_roots(path, scan_roots)
-        if rel is None:
+        if rel is None or rel in ("", "."):
+            # The scan ROOT's own timestamp is container metadata: `_snapshot`
+            # records it deliberately (the only trace a create+delete pair
+            # leaves), and it changes whenever anything inside does. It is not
+            # a write — the same exclusion `_writes_between` makes for its
+            # roots. Without this every dispatch breached on `deny:empty`.
             continue
         ok, rule, reason = check_write_access(alt, rel, repo_root=wd, change_kind=kind)
         if ok:
