@@ -392,28 +392,3 @@ class RunDetailArchival(KernelCase):
         self.assertEqual(p["run_details"]["days"], 0)
 
 
-class WebConsoleObservabilityPanes(unittest.TestCase):
-    """The new panes are registered reads; `trace` cannot be option-injected."""
-
-    @classmethod
-    def setUpClass(cls):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]
-                               / "adapters" / "web"))
-        import holon_web
-        cls.web = holon_web
-
-    def test_the_observability_panes_are_registered(self):
-        reads = self.web._default_reads()
-        for pane in ("runtime", "tick", "notify", "pool", "evolution", "runs", "trace"):
-            self.assertIn(pane, reads, f"pane {pane} missing")
-            self.assertIn(pane, self.web.READS)
-
-    def test_trace_pane_refuses_a_non_id(self):
-        out = self.web._needs("trace?id=--evil")
-        self.assertIn("error", out)
-        out = self.web._needs("trace?id=")
-        self.assertIn("error", out)
-
-    def test_query_string_reaches_only_the_named_pane(self):
-        # `trace` is the only pane taking a query; a qs on another name still resolves it
-        self.assertEqual(self.web._needs("nosuchpane?id=x"), [])

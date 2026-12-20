@@ -31,6 +31,7 @@ from holon.graph import loader, validator
 from holon.planes.platform.topology_scaffold import init_workspace, scaffold_venture
 
 from adapters.web.api import projections
+from adapters.web.api import proj_topology
 
 
 def _w(path: Path, text: str) -> None:
@@ -200,7 +201,7 @@ class MetricParity(unittest.TestCase):
 
     def test_web_topology_row_and_scope_match(self):
         graph, _ = projections.graph_report(self.home)
-        row = projections._shard_stats_for(self.home, "venture:oss-growth",
+        row = proj_topology._shard_stats_for(self.home, "venture:oss-growth",
                                            graph=graph)
         self.assertEqual(row["runs"], self.EXPECTED["total_runs"])
         self.assertEqual(row["success_rate"], self.EXPECTED["success_rate"])
