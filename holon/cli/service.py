@@ -111,9 +111,6 @@ def cmd_service_status(args, k):
             _out(args, {"error": "unknown service", "service": want},
                  f"no service manifest or live child named {want!r}")
             return 1
-    if not args.json_full:
-        for r in data["services"]:
-            r.pop("live", None)
     lines = []
     for r in data["services"]:
         live = r.get("live") or {}
@@ -121,6 +118,8 @@ def cmd_service_status(args, k):
                      f"alive={live.get('alive')} pid={live.get('pid')} "
                      f"restarts={live.get('restarts')} broken={live.get('broken')} "
                      f"health_ok={live.get('health_ok')} lock={live.get('lock_held')}")
+        if not args.json_full:
+            r.pop("live", None)
     return _emit(args, data, lines or ["no services"])
 
 
