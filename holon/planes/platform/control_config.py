@@ -58,6 +58,13 @@ DEFAULT_CONTROL_CONFIG: dict[str, dict[str, Any]] = {
         "freshness_days": 7,
         "default_cadence": "weekly",
     },
+    # Phase 17A: opt-in live KPI-* probe runner inside the control-plane cycle.
+    # OFF by default — probes execute repo scripts/SQL read-only, so an operator
+    # arms it deliberately; `kpi_probe_interval_s` gates how often it may run.
+    "graph": {
+        "auto_probe_kpis": False,
+        "kpi_probe_interval_s": 3600,
+    },
 }
 
 
@@ -160,6 +167,13 @@ def validate_control_config(raw: dict[str, Any] | None = None) -> tuple[dict[str
             errors.append("[board] freshness_days must be >= 1")
     except (TypeError, ValueError):
         errors.append("[board] numeric settings are invalid")
+
+    graph = cfg["graph"]
+    try:
+        if int(graph["kpi_probe_interval_s"]) < 1:
+            errors.append("[graph] kpi_probe_interval_s must be >= 1")
+    except (TypeError, ValueError):
+        errors.append("[graph] kpi_probe_interval_s must be an integer >= 1")
 
     return cfg, errors
 

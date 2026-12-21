@@ -131,6 +131,38 @@ def _enqueue_due_evolutions(
     return enqueued
 
 
+def _kpi_probe_due(root: Path, now: datetime, interval_s: int) -> bool:
+    """True when the KPI probe sweep may run: never run, or `interval_s` elapsed."""
+    from holon.graph import kpi_runner
+    last = kpi_runner.last_probe_run_at(root)
+    if last is None:
+        return True
+    return (now - last).total_seconds() >= float(interval_s)
+
+
+def _maybe_run_kpi_probes(root: Path, dt: datetime, graph_cfg: dict[str, Any],
+                         readonly: bool) -> dict[str, Any] | None:
+    """Phase 17A: opt-in `[graph] auto_probe_kpis` sweep, interval-gated.
+
+    Runs only on a writable cycle (`readonly=False`), only when armed in
+    `holon.toml`, and at most once per `kpi_probe_interval_s`. Probe failures
+    are reported inside the result — they must never break the control cycle.
+    """
+    if readonly or not graph_cfg.get("auto_probe_kpis"):
+        return None
+    interval = int(graph_cfg.get("kpi_probe_interval_s") or 3600)
+    if not _kpi_probe_due(root, dt, interval):
+        return {"skipped": "interval", "interval_s": interval}
+    from holon.core import runtime_hooks
+    runner = runtime_hooks.get("graph.run_kpi_probes")
+    if runner is None:
+        from holon.graph.kpi_runner import run_kpi_probes as runner
+    try:
+        return runner(root, apply=True)
+    except Exception as exc:  # a probe sweep must never break the cycle
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 def run_control_plane_cycle(
     home: Path | str,
     *,
@@ -209,6 +241,10 @@ def run_control_plane_cycle(
     if not readonly and enqueue_evolution and enqueue_kernel is not None and due:
         enqueued = _enqueue_due_evolutions(enqueue_kernel, due, clusters=clusters)
 
+    # 7. Phase 17A: opt-in live KPI-* probe sweep (`[graph] auto_probe_kpis`,
+    #    interval-gated; never runs on a readonly cycle).
+    kpi_probe = _maybe_run_kpi_probes(root, dt, cfg.get("graph") or {}, readonly)
+
     return {
         "home": str(root),
         "evaluated_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -240,6 +276,7 @@ def run_control_plane_cycle(
             "rolled_back_mutations": len(rolled_back),
         },
         "board_pack": freshness,
+        "kpi_probe": kpi_probe,
         "ok": len(cfg_errors) == 0,
     }
 
