@@ -284,6 +284,50 @@ def cmd_approval_triage(args, k):
     return 0
 
 
+@command("approval close-moot", "any",
+         "dry-run by default: classify every starved approval wait into "
+         "moot_terminal_parent / moot_stale_lint / moot_aged_routine / "
+         "kept_for_chair / unknown. --apply (CHAIR ONLY) cancels the provably-moot "
+         "rows with hash-chained moot:<category> events and writes the reversal "
+         "manifest under var/reports/triage/ — kept_for_chair and unknown are "
+         "NEVER touched",
+         arg("--scope", default="all",
+             help="holding | venture:<slug> | service:<slug> | all (comma-sep allowed)"),
+         arg("--max-age-days", type=float, default=14.0,
+             help="age_expired_non_governance horizon (default 14)"),
+         arg("--apply", action="store_true",
+             help="cancel the moot rows (chair only; default is a dry-run)"),
+         arg("--format", dest="fmt", choices=("text", "json"), default="text",
+             help="output format"),
+         mutates=True)
+def cmd_approval_close_moot(args, k):
+    from holon.integrity import approval_triage as at
+    if args.apply and args.principal.kind != "chair":
+        raise PermissionError("`approval close-moot --apply` is a chair command")
+    lint_rules: set[str] | None = None
+    try:
+        from holon.integrity import lint as lint_mod
+        lint_rules = {
+            str(f.get("rule")) for f in lint_mod.run(k)
+            if f.get("severity") == "error" and f.get("rule")
+        }
+    except Exception:
+        lint_rules = None
+    scopes = [s.strip() for s in str(args.scope or "all").split(",") if s.strip()]
+    actor = args.principal.actor or "chair"
+    result = at.close_moot(k.home.root, scopes=scopes, lint_error_rules=lint_rules,
+                           stale_days=args.max_age_days, apply=args.apply,
+                           actor=actor)
+    mpath = at.write_moot_manifest(result, at.moot_manifest_path(k.home.root))
+    result["manifest_path"] = str(mpath)
+    if args.fmt == "json":
+        text = json.dumps(result, indent=2, sort_keys=True, default=str)
+    else:
+        text = at.render_moot_text(result) + f"\nmanifest: {mpath}"
+    _out(args, result, text)
+    return 0
+
+
 @command("claim", "employee", "claim the next ready stage you may do (exit 3 if none)",
          AS, arg("--stage", choices=list(vocab.STAGES), help="only this stage (default: any of your roles' stages)"),
          arg("--driver", help="the harness driver to run the stage with; `holon drivers` lists them"),
