@@ -2146,6 +2146,33 @@ def secrets(k) -> list[str]:
                   and not any(str(p) == d or str(p).startswith(d + "/") for d in declared))
 
 
+def kernel_only_dirs(k) -> set[Path]:
+    """The directories that ARE the secret boundary: a kernel secret's own
+    directory (`secrets()`) or the credential store itself (`_cred_dirs()`).
+
+    The plan refuses recursive grants on exactly these trees
+    (`ISOLATION_REFUSED_SECRET_ROOT` — "a tree containing kernel secrets"), so a
+    reach finding against one is `intentional_kernel_only`, not a fault:
+    `capabilities/memory` is the live case — kernel/broker-only, deliberately
+    sealed `---`, and doctor's `_capability_reach` sweep must not page on the
+    seal working as designed. Everything NOT in this set keeps reporting
+    unreachable paths loudly.
+    """
+    out = set(_cred_dirs(k))
+    for s in _secret_files(k):
+        out.add(s.parent)
+    # `secrets()` keeps only paths that `exists()` — and a sealed `---` dir makes
+    # its own contents un-stat-able, which would drop the boundary exactly when
+    # it matters. The kernel's own stores are kernel-only by construction, so
+    # their parents are named whether or not the stat succeeds.
+    for p in (k.home.memory_db, k.home.work_db, k.home.config_file):
+        try:
+            out.add(Path(p).expanduser().resolve().parent)
+        except OSError:
+            pass
+    return out
+
+
 def diagnose_workdir_access(cwd: str | Path, agent_user: str | None = None) -> dict:
     """Read-only diagnostic explaining why `cwd` cannot be entered/accessed.
 
