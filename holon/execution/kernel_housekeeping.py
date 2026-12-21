@@ -608,17 +608,59 @@ class HousekeepingMixin:
         # twenty-four hours of pairs before that. The prefix is a routing label, so the dedupe key
         # was right and the TRANSACTION was too narrow.
         out = []
+        # The immune-ledger half of this sweep: every error check's incident is
+        # recorded under `source="doctor"`, and its cause_hash joins the seen set
+        # BEFORE `_incident` runs — a check that still fails keeps its row, a
+        # check that reads clean (or was auto-healed out of `findings`) loses it
+        # to `reconcile_resolved_incidents` below. The hash comes from the SAME
+        # kwargs builder the write uses (`plane_bridge.kernel_incident_*`), so
+        # "seen" can never drift from "recorded".
+        from holon.execution import plane_bridge as _pb
+        cp_enabled = _pb.is_control_plane_enabled(self.config)
+        seen_immune: set[str] = set()
         with write_txn(self.wconn):
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('doctor_ts', ?)", (now(),))
             for check, msgs in errors.items():
-                r = self._incident(f"Incident: doctor reports {check}",
-                                   self._doctor_incident_intent(check, msgs))
+                title = f"Incident: doctor reports {check}"
+                intent = self._doctor_incident_intent(check, msgs)
+                if cp_enabled:
+                    h = _pb.kernel_incident_hash(getattr(self, "shard_id", None), title, intent)
+                    if h:
+                        seen_immune.add(h)
+                r = self._incident(title, intent, source="doctor")
                 if r:
                     out.append(r)
         out.extend(self._resolve_incidents(set(errors)))
         out.extend(self._waive_unguarded_closes())
         out.extend(healed)
+        # This point is only reached after `doctor.run` returned EVERY check —
+        # a raised sweep never gets here, so `sweep_complete` is honestly True
+        # and skipped/partial runs resolve nothing.
+        rec = self._reconcile_immune("doctor", seen_immune)
+        if rec:
+            out.append({"immune_reconcile": rec})
         return out
+
+    def _reconcile_immune(self, source: str, seen_hashes: set) -> dict | None:
+        """Close this sweep-source's `immune_incidents` rows it no longer sees.
+
+        Guarded twice: the control-plane flag (no ledger, no reconcile — a
+        disabled plane must not mass-resolve rows it never saw recorded) and
+        the hook's own `sweep_complete` contract. Any failure is swallowed:
+        incident hygiene must never take the tick down with it."""
+        from holon.core import runtime_hooks
+        from holon.execution import plane_bridge as _pb
+        if not _pb.is_control_plane_enabled(self.config):
+            return None
+        rec = runtime_hooks.get("immune.reconcile")
+        if rec is None:
+            return None
+        try:
+            return rec(_pb.immune_db_path(self.home.root), source=source,
+                       repo=str(getattr(self, "shard_id", None) or ""),
+                       seen_cause_hashes=set(seen_hashes), sweep_complete=True)
+        except Exception:
+            return None
 
     def _heal(self, findings: list[dict]) -> list[dict]:
         """Turn findings into the smallest act that removes them (the plan is `integrity.heal`).
@@ -1508,23 +1550,15 @@ class HousekeepingMixin:
                 return True
         return False
 
-    def _incident(self, title: str, intent: str) -> dict | None:
+    def _incident(self, title: str, intent: str, source: str = "") -> dict | None:
         # Phase 8B: when control_plane is enabled, route failures into the fingerprinted
         # `immune_incidents` ledger and suppress raw work.db Incident: spam unless escalated to ceo.
-        from holon.core import runtime_hooks
         from holon.execution import plane_bridge as _pb
         if _pb.is_control_plane_enabled(self.config):
-            _rec = runtime_hooks.get("immune.record_failure")
-            if _rec is not None:
-                _inc = _rec(
-                    _pb.immune_db_path(self.home.root),
-                    repo=str(getattr(self, "shard_id", None) or ""),
-                    process_id="",
-                    failure_class="incident",
-                    error_text=f"{title}\n{intent}",
-                    title=title,
-                    evidence=intent[:500],
-                )
+            _inc = _pb.record_kernel_incident(
+                getattr(self, "shard_id", None), title, intent,
+                _pb.immune_db_path(self.home.root), source=source)
+            if _inc is not None:
                 if _inc.get("owner_altitude") != "ceo":
                     return {
                         "immune_incident": _inc["id"],
