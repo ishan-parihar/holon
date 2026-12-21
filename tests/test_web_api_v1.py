@@ -310,6 +310,18 @@ class ActEndpointTest(unittest.TestCase):
         self.assertIn("kpis", doc)
         self.assertIn("needs_judgment", doc)
 
+    def test_topology_scope_url_is_percent_decoded(self):
+        # The SPA sends `/api/v1/topology/${encodeURIComponent(scope)}`, so a
+        # `plugin:lifeos` scope arrives as `plugin%3Alifeos`; the router must
+        # decode it before the scope lookup or every colon scope 404s.
+        port = self._serve()
+        cookie = self._login(port)
+        status, _, body = self._req(
+            port, "GET", "/api/v1/topology/venture%3Aoss-growth",
+            headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["scope"], "venture:oss-growth")
+
     def test_act_rejects_unknown_and_unconfirmed(self):
         port = self._serve()
         cookie = self._login(port)
