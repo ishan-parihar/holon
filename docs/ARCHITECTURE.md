@@ -1,5 +1,5 @@
 ---
-verified: "ea71efc"
+verified: "269cd00"
 covers: "holon/**,tools/**,bin/**,goal-pipeline/**"
 ---
 
