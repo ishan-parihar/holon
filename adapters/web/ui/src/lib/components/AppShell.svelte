@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, type Snippet } from 'svelte';
   import { page } from '$app/state';
-  import { api, ApiError } from '../api/client';
-  import { bus, toastsStore } from '../api/sse';
+  import { bus, authVerdict, toastsStore } from '../api/sse';
   import Sidebar from './Sidebar.svelte';
   import LoginGate from './LoginGate.svelte';
   import StatusBadge from './StatusBadge.svelte';
@@ -17,16 +16,13 @@
   onMount(() => {
     window.addEventListener('holon:unauth', onUnauth);
     (async () => {
-      try {
-        await api.health();
-        // Probe an authed endpoint; 401 → LoginGate.
-        await api.deck();
-        authed = true;
-        bus.connect();
-      } catch (e) {
-        authed = e instanceof ApiError && e.status === 401 ? false : true;
-        if (authed) bus.connect();
-      }
+      // /api/auth/status is the single source of truth: it distinguishes
+      // "lockscreen off, origin already vouched" from "JWT session required",
+      // and never produces the pre-auth EventSource 403 storm the old
+      // probe-then-connect flow caused on non-401 errors.
+      const verdict = await authVerdict();
+      authed = verdict === 'yes';
+      if (authed) void bus.connect();
     })();
   });
 
@@ -39,7 +35,7 @@
 {#if authed === null}
   <div class="flex h-screen items-center justify-center text-sm text-slate-400">Loading…</div>
 {:else if authed === false}
-  <LoginGate onauthed={() => { authed = true; bus.connect(); }} />
+  <LoginGate onauthed={() => { authed = true; void bus.connect(); }} />
 {:else}
   <div class="flex h-screen overflow-hidden">
     <!-- Desktop sidebar -->

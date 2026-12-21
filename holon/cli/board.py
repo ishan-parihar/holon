@@ -127,83 +127,21 @@ def cmd_board_decide(args, k):
 
 
 # ── Board promotion of genome v3 objectives (Sprint 4, Task 4.4) ────────────
-_OBJECTIVE_REQUIRED_FIELDS = ("metric", "target", "baseline", "deadline",
-                              "assumptions", "failure_modes")
+# The verb itself lives in `holon.ux.board_ops.promote_objective` — ONE
+# canonical implementation shared with the web `/api/v1/act` token
+# `board.promote_objective` (C-08). The names below stay importable for
+# compatibility; `_parse_objective_ref` keeps its UsageError (exit 2) shape.
+from holon.ux.board_ops import (  # noqa: E402,F401
+    ObjectivePromoteError, _objective_gate, _rewrite_objective_state,
+    parse_objective_ref, promote_objective,
+)
 
 
 def _parse_objective_ref(ref: str) -> tuple[str, str]:
-    """`holding:OB-001`, `venture:oss-growth:OB-001`, `oss-growth:OB-001` -> (ns, OB-id)."""
-    parts = [p for p in str(ref).split(":") if p]
-    if len(parts) < 2:
-        raise UsageError("pass <scope>:<OB-id>, e.g. holding:OB-001 or venture:oss-growth:OB-001")
-    obj_id, scope = parts[-1], ":".join(parts[:-1])
-    # normalize: `oss-growth:OB-001` -> `venture:oss-growth`; explicit prefixes pass through
-    if ":" not in scope:
-        scope = f"venture:{scope}"
-    return scope, obj_id
-
-
-def _objective_gate(graph, node) -> tuple[list[str], list[str]]:
-    """(blockers, warnings) for promoting `node` past draft. Fail-closed on
-    SMART/first-principles/inversion gaps and decomposes_from cycles; warns on
-    bootstrap gaps (no active bound process yet) without blocking `approved`."""
-    from holon.graph import validator as gvalidator
-    blockers: list[str] = []
-    warnings: list[str] = []
-    f = node.fields or {}
-    for name in _OBJECTIVE_REQUIRED_FIELDS:
-        val = f.get(name)
-        empty = val is None or val == "" or val == [] or val == {}
-        if empty:
-            blockers.append(f"missing required v3 field `{name}`")
-    target = str(f.get("target") or "")
-    if target and not any(ch.isdigit() for ch in target):
-        blockers.append(f"`target` has no number ({target!r}); SMART needs a measurable target")
-    for cyc in gvalidator._find_decomposition_cycles(graph):
-        if node.qid in cyc:
-            blockers.append("decomposes_from cycle: " + " -> ".join(cyc))
-            break
-    # The validator's own v3 checks, scoped to this record: anything it would
-    # flag at approved/active state is a blocker here too.
-    report = gvalidator.validate_workspace(graph)
-    for fnd in getattr(report, "findings", []) or []:
-        if getattr(fnd, "entity_id", "") != node.qid:
-            continue
-        if getattr(fnd, "severity", "") == "error":
-            blockers.append(f"{fnd.code}/{fnd.category}: {fnd.message}")
-    if node.kind == "objective":
-        has_active_proc = False
-        try:
-            for e in graph.outgoing(node.qid, "bound_processes"):
-                tgt = graph.entities.get(e.dst)
-                if tgt is not None and tgt.state in ("active", "approved"):
-                    has_active_proc = True
-        except Exception:
-            pass
-        if not has_active_proc:
-            warnings.append("no active bound PR-* process yet — bootstrap warning only; "
-                            "wire `bound_processes:` before relying on execution coverage")
-    return blockers, warnings
-
-
-def _rewrite_objective_state(path: Path, to_state: str, approval_ref: str,
-                             note_line: str) -> None:
-    """Surgical frontmatter + History-ledger edit of one OB-*.md record."""
-    import re as _re
-    text = path.read_text(encoding="utf-8")
-    new = _re.sub(r'(?m)^(state:\s*)"[^"]*"', lambda m: m.group(1) + f'"{to_state}"', text, count=1)
-    if new == text:
-        new = _re.sub(r"(?m)^(state:\s*)'[^']*'", lambda m: m.group(1) + f'"{to_state}"',
-                      new, count=1)
-    if new == text:
-        raise ValueError(f"no `state:` frontmatter field in {path}")
-    new = _re.sub(r'(?m)^(board_approval_ref:\s*)"[^"]*"',
-                  lambda m: m.group(1) + f'"{approval_ref}"', new, count=1)
-    if "## History" in new:
-        new = new.rstrip() + "\n" + note_line + "\n"
-    else:
-        new = new.rstrip() + "\n\n## History\n\n" + note_line + "\n"
-    path.write_text(new, encoding="utf-8")
+    try:
+        return parse_objective_ref(ref)
+    except ObjectivePromoteError as e:
+        raise UsageError(str(e)) from e
 
 
 @command(
@@ -211,8 +149,8 @@ def _rewrite_objective_state(path: Path, to_state: str, approval_ref: str,
     "chair",
     "promote a draft OB-* objective to approved or active after the SMART/"
     "first-principles/inversion gate passes; writes board_approval_ref + a "
-    "History ledger entry and emits a hash-chained event (Chair ONLY — "
-    "employee/hod/ceo principals get exit 4)",
+    "History ledger entry, commits the record and emits a hash-chained event "
+    "(Chair ONLY — employee/hod/ceo principals get exit 4)",
     arg("objective_ref", help="<scope>:<OB-id>, e.g. holding:OB-001 or venture:oss-growth:OB-001"),
     arg("--to", dest="to_state", choices=("approved", "active"), default="approved",
         help="target state (default approved)"),
@@ -220,45 +158,33 @@ def _rewrite_objective_state(path: Path, to_state: str, approval_ref: str,
     mutates=True,
 )
 def cmd_board_promote_objective(args, k):
-    from holon.core.db import now as _now
-    from holon.graph import loader as gloader
     home = Path(k.home.root)
-    scope, obj_id = _parse_objective_ref(args.objective_ref)
-    graph = gloader.load_workspace_graph(home, scope=scope)
-    node = None
-    for n in graph.entities.values():
-        if n.kind == "objective" and (n.id == obj_id or n.qid.endswith(":" + obj_id)):
-            node = n
-            break
-    if node is None:
-        raise KeyError(f"no objective {obj_id!r} found in scope {scope!r}")
-    if node.state not in ("draft", "proposed"):
-        raise ValueError(f"{node.qid} is already '{node.state}' — promotion is draft -> approved|active only")
-    blockers, warnings = _objective_gate(graph, node)
-    if blockers:
-        payload = {"objective": node.qid, "to": args.to_state, "promoted": False,
-                   "blockers": blockers, "warnings": warnings}
-        _out(args, payload, "promotion REFUSED (fail-closed):\n" + "\n".join(
+    try:
+        result = promote_objective(
+            home, args.objective_ref, args.to_state,
+            kernel=k, surface="cli board promote-objective")
+    except ObjectivePromoteError as e:
+        if e.kind == "usage":
+            raise UsageError(str(e)) from e
+        raise
+    if not result.get("promoted"):
+        blockers = result.get("blockers") or []
+        warnings = result.get("warnings") or []
+        _out(args, result, "promotion REFUSED (fail-closed):\n" + "\n".join(
             f"  - {b}" for b in blockers) + ("\n  warnings:\n" + "\n".join(
                 f"    ! {w}" for w in warnings) if warnings else ""))
         return 1
-    repo_root = graph.repos.get(node.ns)
-    path = (repo_root / node.path) if repo_root else None
-    if path is None or not path.is_file():
-        raise ValueError(f"objective record not found on disk: {node.ns}:{node.path}")
-    approval_ref = f"BOARD-{_now()[:10].replace('-', '')}-{obj_id}"
-    stamp = _now()
-    note = (f"- {stamp} — chair promoted `{node.id}` {node.state} -> {args.to_state} "
-            f"({approval_ref})")
-    _rewrite_objective_state(path, args.to_state, approval_ref, note)
-    try:
-        k.work._event("objective", node.id, node.state, args.to_state,
-                      f"board promote-objective {approval_ref}: {path}", actor="chair")
-    except Exception:
-        pass
-    payload = {"objective": node.qid, "path": str(path), "from": node.state,
-               "to": args.to_state, "board_approval_ref": approval_ref,
-               "promoted": True, "warnings": warnings}
-    lines = [f"{node.qid}: {node.state} -> {args.to_state}  ref={approval_ref}",
-             f"  {path}"] + [f"  ! {w}" for w in warnings]
+    payload = {"objective": result["objective"], "path": result["path"],
+               "from": result["from"], "to": result["to"],
+               "board_approval_ref": result["board_approval_ref"],
+               "promoted": True, "warnings": result["warnings"],
+               "git": result.get("git")}
+    approval_ref = result["board_approval_ref"]
+    lines = [f"{result['objective']}: {result['from']} -> {result['to']}  ref={approval_ref}",
+             f"  {result['path']}"] + [f"  ! {w}" for w in result["warnings"]]
+    git = result.get("git") or {}
+    if git.get("committed"):
+        lines.append(f"  commit {str(git.get('sha'))[:12]}")
+    elif git.get("reason") == "not_a_git_repo":
+        lines.append("  ! record repo is not a git worktree — no commit made")
     return _emit(args, payload, args.fmt, lines)
