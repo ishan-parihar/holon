@@ -21,6 +21,7 @@ Both listen on Linux abstract Unix sockets (no file to squat or chmod) and check
 from __future__ import annotations
 
 import errno
+import fnmatch
 import io
 import json
 import os
@@ -1307,6 +1308,274 @@ def proposed_agent_user(instance_id: str) -> str:
     return f"{_AGENT_USER_PREFIX}{tail}"
 
 
+# ── Phase 20A: the secret-root guard ─────────────────────────────────────────
+#
+# Measured live: `[scope.dept.community-loo] roots` named `~/.config/holon` —
+# the department needed `loo.env`, so it named the whole directory — and a scope
+# root is a WRITE root, granted RECURSIVELY (`setfacl -R -m u:<agent>:rwX`, a
+# recursive DEFAULT acl, and the owner's `m::rwx` mask repair). That handed the
+# sandboxed agent user read AND write on `chair.key`, `keys/`, `telegram*.json`,
+# `*.key`, `*.token` and every credential beside them. The deny tail could not
+# save it: it names the files that exist TODAY, while the recursive DEFAULT acl
+# hands `rwX` to every secret created TOMORROW.
+#
+# The rules below are constitutional, not advisory:
+#   * a recursive grant that would descend into a credential is REFUSED BY NAME
+#     (`ISOLATION_REFUSED_SECRET_ROOT`) — never widened, never silently dropped;
+#   * the refused tree is scrubbed back to `---` (access AND default ACL), so a
+#     stale grant laid by an older plan cannot survive the fix — and a declared
+#     single-file read inside it (`loo.env`) is re-asserted by its own command
+#     further down the list;
+#   * `assert_plan_safe` re-checks EVERY command `setup_plan` and `apply` emit,
+#     and aborts before a single `setfacl` runs if one still reaches a secret.
+
+
+def _secret_files(k) -> set[Path]:
+    """Every file `secrets()` names, resolved."""
+    return {Path(s).expanduser().resolve() for s in secrets(k)}
+
+
+def _cred_dirs(k) -> set[Path]:
+    """The directories that ARE the credential store: the Chair key's own
+    directory (`~/.config/holon/keys`) and its parent (`~/.config/holon`). A
+    candidate that contains the instance home is not the store — it is an
+    ancestor of it (a test fixture pointing the key at `<tmp>/keys` must not
+    turn `<tmp>` itself into a refused root)."""
+    key = Path(k.auth.chair_key_path()).expanduser().resolve()
+    home_root = Path(k.home.root).expanduser().resolve()
+    return {d for d in (key.parent, key.parent.parent)
+            if d.is_dir() and not (home_root == d or home_root.is_relative_to(d))}
+
+
+def _sensitive_leaf(path: Path) -> bool:
+    """The path itself is credential-shaped, independent of instance state: the
+    unified sensitive-file rules (`holon.core.secrets`), a `secrets/` or `keys/`
+    segment anywhere on it, `.web-bootstrap-pw`, `*.chair`, `*.session`."""
+    from holon.core.secrets import is_sensitive_path
+    # `cacert.pem` is certifi's public CA bundle — `*.pem` catches it, but a
+    # bundle of public roots is not a credential and refusing it would strip
+    # the agent's read of every virtualenv that vendors certifi.
+    hit, _ = is_sensitive_path(str(path), extra_exempt=("cacert.pem",))
+    if hit:
+        return True
+    name = path.name.casefold()
+    if name in {".web-bootstrap-pw"} or fnmatch.fnmatch(name, "*.chair") \
+            or fnmatch.fnmatch(name, "*.session"):
+        return True
+    return any(part.casefold() in {"secrets", "keys"} for part in path.parts)
+
+
+def _contains_sensitive(path: Path, budget: int = 250_000) -> bool:
+    """True when the tree holds a credential-shaped name — a sensitive-file
+    rule hit or a `secrets/`/`keys/` directory. Bounded, symlink-free walk;
+    exceeding the budget answers True, because an unscanned tree is not proven
+    clean and the plan fails closed."""
+    seen = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            for d in dirnames:
+                if d.casefold() in {"secrets", "keys"}:
+                    return True
+            for name in filenames:
+                seen += 1
+                if seen > budget:
+                    return True
+                if _sensitive_leaf(Path(dirpath) / name):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _screen_secret_targets(k, agent: str, targets: list) -> dict:
+    """Split the deduped target list into grants the plan may emit and grants it
+    must refuse. A directory target is recursive exactly when its mode is
+    `rwX`/`rX` (those are the `-R` grants; `x` is traverse-only); a file target
+    is never recursive. Refusal is BY NAME — the plan says which config line
+    caused it — and the refused tree is scrubbed back to `---` so an older
+    plan's grant cannot survive."""
+    secret_files = _secret_files(k)
+    cred_dirs = _cred_dirs(k)
+    kept: list = []
+    refusals: list[dict] = []
+    scrub: list[list[str]] = []
+    for p, mode in targets:
+        sp = Path(p)
+        try:
+            is_dir = sp.is_dir()
+        except OSError:
+            is_dir = False
+        recursive = is_dir and mode in ("rwX", "rX")
+        reason = ""
+        if not is_dir and (sp in secret_files or _sensitive_leaf(sp)):
+            reason = "the path itself is a credential"
+        elif recursive:
+            if any(sp == d or sp.is_relative_to(d) for d in cred_dirs):
+                reason = "the credential store itself"
+            elif any(s.is_relative_to(sp) for s in secret_files):
+                reason = "a tree containing kernel secrets"
+            elif _sensitive_leaf(sp) or _contains_sensitive(sp):
+                reason = "a tree containing credential-shaped files"
+        if not reason:
+            kept.append((p, mode))
+            continue
+        refusals.append({"code": "ISOLATION_REFUSED_SECRET_ROOT", "path": str(sp),
+                         "mode": mode, "reason": reason})
+        # `---` on everything beneath AND as the default for whatever is created
+        # later; the chain walk and the declared single-file reads inside are
+        # re-asserted by their own commands further down the list (last wins).
+        if is_dir:
+            scrub.append(["setfacl", "-R", "-m", f"u:{agent}:---", str(sp)])
+            scrub.append(["setfacl", "-R", "-d", "-m", f"u:{agent}:---", str(sp)])
+        else:
+            scrub.append(["setfacl", "-m", f"u:{agent}:---", str(sp)])
+    return {"kept": kept, "refusals": refusals, "scrub": scrub,
+            "files": secret_files, "dirs": cred_dirs}
+
+
+def _grant_perms(spec: str) -> set:
+    """The permission letters a `setfacl -m` spec GRANTS. `---` entries and pure
+    denies contribute nothing; mask entries count — `m::rwx` is exactly the
+    mask-widening this guard exists to stop."""
+    out: set = set()
+    for entry in str(spec).split(","):
+        parts = entry.split(":")
+        if len(parts) < 3:
+            continue
+        out |= {c for c in parts[-1] if c in "rwxX"}
+    return out
+
+
+def _parse_acl_cmd(cmd) -> dict | None:
+    """One plan command as `{tool, paths, perms, recursive, default, removal}`.
+    Only the shapes the plan emits are understood; anything else parses to
+    `paths: []` and is skipped by the caller."""
+    if not cmd:
+        return None
+    if cmd[0] == "chmod":
+        return {"tool": "chmod", "mode": str(cmd[1]) if len(cmd) > 1 else "",
+                "paths": [str(x) for x in cmd[2:]], "perms": set(),
+                "recursive": False, "default": False, "removal": False}
+    if cmd[0] != "setfacl":
+        return None
+    args = [str(x) for x in cmd[1:]]
+    info = {"tool": "setfacl", "paths": [], "perms": set(),
+            "recursive": "-R" in args, "default": "-d" in args,
+            "removal": False}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-m" and i + 1 < len(args):
+            info["perms"] |= _grant_perms(args[i + 1])
+            info["paths"].extend(x for x in args[i + 2:] if not x.startswith("-"))
+            break
+        if a in ("-b", "-k", "-x"):
+            info["removal"] = True
+            # `-x` takes a spec argument like `-m` does; `-b`/`-k` take none.
+            skip = 2 if a == "-x" and i + 2 < len(args) else 1
+            info["paths"].extend(x for x in args[i + skip:] if not x.startswith("-"))
+            break
+        i += 1
+    return info
+
+
+def _secret_kind(path: str, files: set, dirs: set) -> str | None:
+    """`'file'` | `'dir'` | `'above'` | `None` — where one command path sits
+    relative to the credential zone. `above` is a directory that CONTAINS a
+    credential beneath it (the recursive grant would descend into it)."""
+    pf = Path(path)
+    try:
+        is_dir = pf.is_dir()
+    except OSError:
+        is_dir = False
+    zone = Path("~/.config/holon").expanduser()
+    if is_dir:
+        if pf in dirs or _sensitive_leaf(pf) or pf == zone or zone in pf.parents:
+            return "dir"
+        if any(s != pf and s.is_relative_to(pf) for s in files | dirs):
+            return "above"
+        return None
+    if pf in files or _sensitive_leaf(pf):
+        return "file"
+    return None
+
+
+def _chmod_unsafe(mode: str) -> bool:
+    """A `chmod` on a credential may only ever narrow it: group/other never get
+    write, `other` gets nothing at all. Unparsable modes are unsafe — the plan
+    emits octal only, so anything else is not a plan this guard vouches for."""
+    try:
+        m = int(str(mode), 8)
+    except ValueError:
+        return True
+    return bool(m & 0o027)
+
+
+def assert_plan_safe(plan: dict) -> None:
+    """CONSTITUTIONAL CHECK, not a lint: abort BEFORE any `setfacl` runs if the
+    plan would grant the agent read, write or mask-widening on a credential.
+
+    Called by `setup_plan` (a plan that fails its own guard is never returned)
+    and by `apply` (a tampered or stale plan dict cannot slip a grant through).
+    Denies (`---`), ACL strips (`-b`/`-k`/`-x`) and traverse-only `x` grants are
+    always allowed — they can only narrow the boundary.
+    """
+    files: set = set()
+    dirs: set = set()
+    for s in (plan.get("secret_paths") or {}).get("files") or []:
+        files.add(Path(s))
+    for s in (plan.get("secret_paths") or {}).get("dirs") or []:
+        dirs.add(Path(s))
+    cmds = [c for c in (plan.get("acl") or [])]
+    cmds += [c for c in (plan.get("agent_repairs") or [])]
+    cmds += [shlex.split(l) for l in (plan.get("root_grants") or []) if str(l).strip()]
+    cmds += [shlex.split(l) for l in str(plan.get("root_script") or "").splitlines()
+             if l.startswith(("setfacl ", "chmod "))]
+    for cmd in cmds:
+        info = _parse_acl_cmd(cmd)
+        if info is None:
+            continue
+        if info["tool"] == "chmod":
+            for raw in info["paths"]:
+                if _secret_kind(raw, files, dirs) in ("file", "dir") \
+                        and _chmod_unsafe(info["mode"]):
+                    raise IsolationError(
+                        f"ISOLATION_REFUSED_SECRET_ROOT: `chmod {info['mode']}` on "
+                        f"{raw} would widen a credential's mode")
+            continue
+        if info["removal"] or not info["perms"]:
+            continue
+        perms = "".join(sorted(info["perms"]))
+        for raw in info["paths"]:
+            kind = _secret_kind(raw, files, dirs)
+            if kind is None:
+                continue
+            if kind == "file":
+                raise IsolationError(
+                    f"ISOLATION_REFUSED_SECRET_ROOT: grant `{perms}` on credential "
+                    f"file {raw}")
+            if kind == "dir":
+                if info["recursive"] or (info["perms"] - {"x"}):
+                    raise IsolationError(
+                        f"ISOLATION_REFUSED_SECRET_ROOT: grant `{perms}` on "
+                        f"credential directory {raw}"
+                        f"{' recursively' if info['recursive'] else ''}")
+            elif kind == "above":
+                if "w" in info["perms"]:
+                    raise IsolationError(
+                        f"ISOLATION_REFUSED_SECRET_ROOT: write grant `{perms}` on "
+                        f"{raw} — an ancestor of the credential zone")
+                if info["recursive"] and (info["perms"] & {"r", "X"}):
+                    raise IsolationError(
+                        f"ISOLATION_REFUSED_SECRET_ROOT: recursive grant `{perms}` "
+                        f"on {raw} descends into the credential zone")
+                if info["default"] and (info["perms"] & {"r", "w", "X"}):
+                    raise IsolationError(
+                        f"ISOLATION_REFUSED_SECRET_ROOT: default ACL grant `{perms}` "
+                        f"on {raw} would hand files created beneath it to the agent")
+
+
 def setup_plan(k) -> dict:
     """The one-time setup: a script for root (the agent user and its runner service) and the ACLs the
     kernel's user applies (`holon isolation apply`). Inside the kernel user's home, which agents must
@@ -1383,6 +1652,16 @@ def setup_plan(k) -> dict:
         if key not in _by_path or _STRONGEST[mode] > _STRONGEST[_by_path[key]]:
             _by_path[key] = mode
     targets = sorted(_by_path.items())
+    # PHASE 20A: a target whose recursive grant would descend into a credential
+    # is refused BY NAME — never widened, never silently dropped. The refused
+    # tree is scrubbed back to `---` (access and default ACL) so a stale grant
+    # from an older plan cannot survive the fix; declared single-file reads
+    # inside it (`loo.env`) are re-asserted by their own commands further down.
+    screened = _screen_secret_targets(k, agent, targets)
+    targets = screened["kept"]
+    secret_scrub = screened["scrub"]
+    secret_refusals = screened["refusals"]
+    secret_files, cred_dirs = screened["files"], screened["dirs"]
     chains: set[Path] = set()
     for p, _ in targets:
         if p.is_relative_to(top):
@@ -1600,7 +1879,22 @@ def setup_plan(k) -> dict:
                 # agent's own write on its own state store.
                 acl.append(["setfacl", "-R", "-m", f"u:{me.pw_name}:{owner_mode},m::rwx", str(p)])
         else:
-            acl.append(["setfacl", "-m", f"u:{agent}:{mode.replace('X', 'x')}", str(p)])
+            # A FILE grant is never recursive and never wider than the mode
+            # says: `r` stays `r` — execute is added only when the file really
+            # is executable — so a single-file read inside a credential store
+            # (`loo.env`) cannot pick up `x` it does not need, and `rwX` on a
+            # file is `rw`, not `rwx`.
+            bits = ""
+            if "r" in mode:
+                bits += "r"
+            if "w" in mode:
+                bits += "w"
+            try:
+                if p.stat().st_mode & 0o111:
+                    bits += "x"
+            except OSError:
+                pass
+            acl.append(["setfacl", "-m", f"u:{agent}:{bits or '-'}", str(p)])
     # ONE UNIT, AND THE ADDRESS IS READ AT START.
     #
     # Measured 2026-11-12: the unit's NAME and its ADDRESS both carried the instance id, so
@@ -1762,6 +2056,13 @@ systemctl restart {unit}
     # command to touch each path. `secrets(k)` is the kernel's own statement of what an agent must
     # never read, and no reach grant may override it -- a root that CONTAINS a secret is a root the
     # agent may write and traverse, not a licence to read the secret inside it.
+    #
+    # PHASE 20A: the secret scrub goes FIRST — before the chain walk re-grants
+    # traverse on a credential-store directory a declared file read needs, and
+    # before every legitimate target grant. `---` beneath plus `---` as default
+    # removes both the stale access grant AND the stale default grant an older
+    # plan laid; the secrets deny tail below still gets the last word on files.
+    acl = secret_scrub + acl
     for _s in secrets(k):
         acl.append(["setfacl", "-m", f"u:{agent}:---", _s])
     # AND THE KEY DIRECTORY ITSELF, NOT ONLY THE FILES IN IT. The recursive grant above descends
@@ -1782,8 +2083,13 @@ systemctl restart {unit}
         acl.append(["setfacl", "-b", str(_f)])
         acl.append(["chmod", "0600", str(_f)])
 
-    return {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
+    plan = {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
             "root_script": root, "acl": acl, "runner_unit": unit,
+            # PHASE 20A: the grants the secret-root guard refused, BY NAME, and
+            # the credential sets `assert_plan_safe` enforces on every command.
+            "refusals": secret_refusals,
+            "secret_paths": {"files": sorted(str(x) for x in secret_files),
+                             "dirs": sorted(str(x) for x in cred_dirs)},
             # the paths root owns, which this plan does not fence: named, so the plan says
             # its own limit instead of emitting commands it cannot run
             "root_owned_skipped": sorted(root_owned_skipped),
@@ -1795,6 +2101,8 @@ systemctl restart {unit}
             **{k_: [str(x) for x in v] for k_, v in (("writes", r["writes"]), ("reads", r["reads"]),
                                                      ("chains", sorted(chains)))},
             "runs": str(r["runs"])}
+    assert_plan_safe(plan)
+    return plan
 
 
 def secrets(k) -> list[str]:
@@ -1817,7 +2125,23 @@ def secrets(k) -> list[str]:
     for d in {key.parent, key.parent.parent}:
         if d.is_dir():
             out |= {p for p in d.iterdir() if p.is_file()}
-    declared = [str(x).rstrip("/") for x in (k.config.get("isolation", {}).get("reads") or [])]
+    # PHASE 20A: only a declared FILE exempts its path — and never a
+    # credential-shaped one. A declared DIRECTORY used to exempt every secret
+    # beneath it from the deny tail, which is how naming `~/.config/holon` as a
+    # read root would have stripped the deny from `chair.key` itself. Directory
+    # declarations still get the plan's recursive grant screened by
+    # `_screen_secret_targets`; the deny list keeps naming what is inside.
+    declared = []
+    for x in (k.config.get("isolation", {}).get("reads") or []):
+        raw = str(x).rstrip("/")
+        try:
+            if Path(raw).expanduser().is_dir():
+                continue
+        except OSError:
+            pass
+        if _sensitive_leaf(Path(raw).expanduser()):
+            continue
+        declared.append(raw)
     return sorted(str(p) for p in out if p.exists()
                   and not any(str(p) == d or str(p).startswith(d + "/") for d in declared))
 
@@ -2258,6 +2582,10 @@ def apply(plan: dict) -> list[str]:
     the harness creates its session directories 0700, which rewrites an ACL's mask and leaves
     every named entry on them `#effective:---`. Measured 2026-11-12: 190 files denied in one
     `holon backup`, every one a body session or its projection."""
+    # PHASE 20A: the constitutional check runs here too — a plan dict that did
+    # not come from `setup_plan` (a stale file, a hand edit, a tampered object)
+    # cannot slip a credential-reaching grant past the guard.
+    assert_plan_safe(plan)
     failed = []
     skipped = 0
     for cmd in plan["acl"]:
