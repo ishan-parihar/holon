@@ -380,8 +380,8 @@ def sandbox_wrap(driver: "Driver", cmd: str, cwd: str, brief: dict, *,
     if backend != "bwrap":
         return cmd, {"backend": backend, "applied": False,
                      "detail": f"unknown sandbox_backend {driver.sandbox_backend!r}"}
-    from holon.execution import isolation as iso_mod
-    st = iso_mod.sandbox_backend()
+    from holon.execution import policy as run_policy
+    st = run_policy.sandbox_backend()
     if st.get("backend") != "bwrap":
         return cmd, {**st, "applied": False}
     run_dir = str(Path(brief["brief_md"]).parent)
@@ -393,8 +393,8 @@ def sandbox_wrap(driver: "Driver", cmd: str, cwd: str, brief: dict, *,
         denied = _denied_overlay_paths(
             [str(brief.get("workdir") or cwd)] + [str(r) for r in scope.get("roots") or []],
             altitude)
-    return iso_mod.wrap_readonly_sandbox(cmd, cwd, writable_paths=writable,
-                                         denied_paths=denied, status=st)
+    return run_policy.wrap_readonly_sandbox(cmd, cwd, writable_paths=writable,
+                                            denied_paths=denied, status=st)
 
 
 def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive=None,
