@@ -642,7 +642,31 @@ def _emit_immune(home: Path, row: ProbeRow) -> None:
             title=f"KPI {row.kpi_id} {row.status}",
             evidence=(row.error or f"actual={row.actual}")[:500],
             owner_altitude="hod",
+            source="kpi_runner",
         )
+    except Exception:
+        pass  # telemetry must never crash the batch
+
+
+def _resolve_immune_ok(home: Path, rows: list[ProbeRow]) -> None:
+    """A KPI that evaluated `ok` on a complete scope run resolves its own
+    `kpi_miss`/`kpi_error`/`kpi_stale` incident — the miss→ok transition had no
+    resolve path, so every recovered KPI left a permanent open row. Per-process
+    granularity (`repo`, `kpi_id`), never a sweep-wide sweep: only positive
+    evidence for THAT probe closes ITS rows."""
+    ok = [r for r in rows if r.status == "ok"]
+    if not ok:
+        return
+    rec = runtime_hooks.get("immune.resolve_process")
+    if rec is None:
+        return
+    try:
+        from holon.planes.immune.incidents import default_immune_db_path  # lazy L3 reach
+        db = default_immune_db_path(home)
+        for r in ok:
+            rec(db, repo=r.repo, process_id=r.kpi_id,
+                failure_classes=("kpi_miss", "kpi_error", "kpi_stale"),
+                reason="check_passed")
     except Exception:
         pass  # telemetry must never crash the batch
 
@@ -728,6 +752,14 @@ def run_kpi_probes(
                 write_history=write_history, write_frontmatter=write_frontmatter,
                 include_paused=include_paused, epsilon=epsilon,
                 hist_path=hist_path))
+
+    # Reaching this line means EVERY probe in scope evaluated — a raise inside
+    # `_run_one`/`evaluate` propagates and nothing resolves. A KPI back at `ok`
+    # closes its own kpi_* incident rows; a `miss`/`error`/`stale`/`paused`/
+    # `unconfigured` row resolves nothing (fail-safe: only positive evidence
+    # closes an incident). dry_run wrote nothing, so it resolves nothing.
+    if not dry_run:
+        _resolve_immune_ok(root, rows)
 
     counts: dict[str, int] = {}
     for r in rows:

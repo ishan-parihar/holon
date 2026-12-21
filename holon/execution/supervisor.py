@@ -271,6 +271,14 @@ class ChildManager:
             return False
         child.lock_fd = fd
         child.lock_wait = False
+        try:
+            # Stamp the holder's pid where a contended `holon broker` can read it:
+            # `isolation.claim_broker_lock` names this pid in its refusal and uses
+            # it (with the /proc fd scan) to recognise the supervised child.
+            os.ftruncate(fd, 0)
+            os.write(fd, f"{os.getpid()} {child.spec.name}\n".encode())
+        except OSError:
+            pass
         return True
 
     def _release_lock(self, child: Child) -> None:

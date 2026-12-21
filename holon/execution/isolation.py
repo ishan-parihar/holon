@@ -36,6 +36,11 @@ import shlex
 import shutil
 import threading
 import time
+
+try:
+    import fcntl
+except ImportError:  # non-POSIX: lock fencing degrades to a no-op, like ChildManager's
+    fcntl = None
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -244,6 +249,173 @@ def claim_broker_socket(address: str, *, probe_timeout: float = 8.0,
         f"{address} is still bound after reaping pid {pid}; another squatter holds it")
 
 
+# ── the broker's singleton flock ────────────────────────────────────────
+def broker_lock_path(home) -> Path:
+    """The SAME flock `ChildManager` holds for the supervised broker child —
+    `var/locks/service-<name>.lock` (supervisor.py `_lock_path`). A standalone
+    `holon broker` must take it too: without it a manual launch squats
+    `@holon-broker-*` outside `holon.service` — the orphaned PID 431811 shape
+    of 2026-12-20, where the socket claim could not tell a stray from a child."""
+    return Path(home) / "var" / "locks" / "service-broker.lock"
+
+
+def _ancestor_pids() -> set[int]:
+    """This process's ppid chain via /proc — empty where /proc is absent."""
+    out: set[int] = set()
+    pid = os.getpid()
+    for _ in range(64):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        if ppid <= 1 or ppid in out:
+            break
+        out.add(ppid)
+        pid = ppid
+    return out
+
+
+def _fd_holders(path: Path) -> set[int]:
+    """Pids with ANY fd open on `path`. A superset of the flock holder — the
+    holder must keep its fd open for the lock to live — and the only /proc
+    evidence a flock leaves, since the lock itself has no filesystem trace."""
+    try:
+        want = os.path.realpath(path)
+    except OSError:
+        want = str(path)
+    out: set[int] = set()
+    try:
+        pid_dirs = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return out
+    for d in pid_dirs:
+        fd_dir = f"/proc/{d}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.path.realpath(f"{fd_dir}/{fd}") == want:
+                    out.add(int(d))
+                    break
+            except OSError:
+                continue
+    return out
+
+
+def _lock_holder_pid(path: Path) -> int | None:
+    """Best-effort holder pid for the refusal message: the owner stamp when it
+    names a live process, else any process holding the file open."""
+    try:
+        pid = int(path.read_text().split()[0])
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError, IndexError):
+        pass
+    holders = _fd_holders(path)
+    return min(holders) if holders else None
+
+
+def _lock_held_by_ancestor(path: Path) -> bool:
+    """True when THIS process's supervisor holds the lock — the ChildManager
+    takes `service-broker.lock` in the daemon and the broker child must not
+    reject its own parent (no double-lock, no self-deadlock). Only
+    ChildManager and `claim_broker_lock` ever open that path, so an ancestor
+    with the file open IS the flock's holder."""
+    try:
+        ancestors = _ancestor_pids()
+    except Exception:
+        return False
+    if not ancestors:
+        return False
+    try:
+        pid = int(path.read_text().split()[0])
+        if pid in ancestors:
+            return True
+    except (OSError, ValueError, IndexError):
+        pass
+    return bool(_fd_holders(path) & ancestors)
+
+
+def _socket_already_served(address: str) -> IsolationError | None:
+    """When the lock is contended, the socket's own refusal is the more precise
+    answer IF a live broker already serves there — keeps `claim_broker_socket`'s
+    wording so the second-broker tests keep their contract. None when the
+    socket is free or held by an orphan (the lock refusal then stands, and no
+    reap happens on a broker that is already refusing)."""
+    try:
+        probe = listen(address)
+    except OSError as e:
+        if getattr(e, "errno", None) != errno.EADDRINUSE:
+            return None
+    else:
+        probe.close()
+        return None
+    pid = _socket_owner_pid(address)
+    if pid is None or _holder_is_orphaned(pid):
+        return None
+    return IsolationError(
+        f"{address} is already served by pid {pid}: it has a live parent, so "
+        "its owner manages it — stop that broker first (`holon service status`)")
+
+
+def claim_broker_lock(home, *, address: str | None = None) -> int | None:
+    """Take `var/locks/service-broker.lock` — the same non-blocking flock the
+    supervisor holds for the broker child.
+
+    Returns the fd to hold for the process lifetime, or None when an ANCESTOR
+    holds it: this process IS the supervised child, the daemon locked on its
+    behalf, and proceeding unlocked is correct — the parent's lock still fences
+    out every other broker. Raises IsolationError naming the holder when anyone
+    else has it. `address`, when given, lets a contended lock defer to the
+    socket's own refusal when a live broker is already serving there."""
+    if fcntl is None:
+        return None
+    path = broker_lock_path(home)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError:
+        return None   # an unwritable lock path must not stop the broker (ChildManager's rule)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        if _lock_held_by_ancestor(path):
+            return None   # the supervised child: the daemon locked on its behalf
+        if address is not None:
+            served = _socket_already_served(address)
+            if served is not None:
+                raise served
+        pid = _lock_holder_pid(path)
+        who = f"pid {pid}" if pid is not None else "an unidentified process"
+        raise IsolationError(
+            f"{path} is held by {who} — a broker is already running or "
+            "supervised; a standalone `holon broker` must not squat the "
+            "socket (`holon service status` shows who owns it)")
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass
+    return fd
+
+
+def _release_lock_fd(fd: int | None) -> None:
+    if fd is None or fcntl is None:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
 def connect(address: str, timeout: float | None = 30) -> socket.socket:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
@@ -425,7 +597,18 @@ def serve_broker(home: str, address: str, allowed_uids: set[int], stop: threadin
     # no file-based check can see it — the crash-loop of 2026-12-20. The claim
     # reaps orphans and yields to a live parent's broker; a test passing `server`
     # keeps the old bind-it-yourself contract.
-    srv = server or claim_broker_socket(address)
+    #
+    # `claim_broker_lock` first, and only on the real bind path: the SAME flock
+    # the supervisor holds for this child. A standalone `holon broker` that
+    # cannot take it is a squatter and exits before it can bind; the supervised
+    # child sees its daemon ANCESTOR holding it and proceeds (the parent fences
+    # for it — no double-lock, no self-rejection).
+    lock_fd = claim_broker_lock(home, address=address) if server is None else None
+    try:
+        srv = server or claim_broker_socket(address)
+    except Exception:
+        _release_lock_fd(lock_fd)
+        raise
     srv.settimeout(0.5)
     with srv:
         while not (stop and stop.is_set()):
@@ -453,6 +636,7 @@ def serve_broker(home: str, address: str, allowed_uids: set[int], stop: threadin
                 # end: the broker is the only door an isolated body has, and it must outlive the
                 # requests it answers.
                 continue
+    _release_lock_fd(lock_fd)
 
 
 def _client_files(argv: list[str]) -> dict[str, str]:
