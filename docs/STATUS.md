@@ -230,7 +230,9 @@ whose inputs changed (AGENTS.md).
 ## 5. Open decisions for the Chair
 
 - Redeploy the VPS with everything since the morning of 2026-10-13.
-- Turn on the workstation heartbeat (`holon-tick.timer`).
+- Turn on the workstation heartbeat (`holon-tick.timer`). **Done differently:** the heartbeat
+  now runs inside `holon.service` (the supervisor daemon's in-process sweep, `[supervisor]
+  tick_every_s`); there is no `holon-tick.timer` unit.
 - Run the one-time isolation setup on the workstation (root creates the agent user and its
   runner unit; `docs/design/2026-10-13-trust-boundary.md` §3). Until then `holon doctor` reports
   `isolation.off`. **As of 2026-10-23 the boundary is an error, not a warning, so the heartbeat

@@ -43,7 +43,7 @@ agent is at the end.
 | `holon/mcp.py` | the organization as MCP tools (stdio), for harnesses that mount MCP servers |
 | `holon/cli/` | the command registry and its actor classes (W1-3 split the old cli.py module into a package: a core holds the registry and plumbing, a dispatch module the parser, one module per domain; includes `board`, `permit`, `evolve`, `janitor`, `brief`, `harness`, `graph`, `workspace`) |
 | `adapters/<harness>/` | everything harness-specific: driver, installer, identity and skills sync |
-| `adapters/systemd/` | the heartbeat timer (`holon tick` every 2 minutes) |
+| `adapters/systemd/` | deprecated host units (Phase 16A): the heartbeat runs inside `holon.service`'s tick loop, not a `holon-tick.timer` |
 | `install.py` | cold start or upgrade of a machine: instance (SQLite + Chair key), launcher, user units; `tests/test_install.py` |
 | `docs/` | INTENT, BYLAWS, CONTRACT: the kernel's reference and law docs |
 | `docs/design/` | scrubbed design records and audits; an audit's work list separates defects fixable now from changes that wait on the Chair |
