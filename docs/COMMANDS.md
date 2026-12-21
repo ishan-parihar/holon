@@ -332,7 +332,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon board decide` `--format` <pack_id> <item_id> <decision> <note> | chair | record a Chair/Board decision on a pack decision item (approve, defer, reject, or amend) |
 | `holon board list` `--format` | any | list generated Boardroom Packs (newest first, read-only) |
 | `holon board pack` `--pack-id` `--budget` `--format` | any | compile an immutable Boardroom Pack snapshot under holding/board/packs/<BP-YYYY-WNN>/ |
-| `holon board promote-objective` `--to` `--format` <objective_ref> | chair | promote a draft OB-* objective to approved or active after the SMART/first-principles/inversion gate passes; writes board_approval_ref + a History ledger entry and emits a hash-chained event (Chair ONLY — employee/hod/ceo principals get exit 4) |
+| `holon board promote-objective` `--to` `--format` <objective_ref> | chair | promote a draft OB-* objective to approved or active after the SMART/first-principles/inversion gate passes; writes board_approval_ref + a History ledger entry, commits the record and emits a hash-chained event (Chair ONLY — employee/hod/ceo principals get exit 4) |
 | `holon board prompt` `--minutes-tail` <pack_id> | any | render the cold-start Boardroom session prompt for one pack (read-only) |
 | `holon board show` `--format` <pack_id> | any | show one immutable Boardroom Pack (read-only) |
 | `holon brief` `--auto-detect-cwd` `--altitude` `--scope` `--dept` `--process` `--budget` `--task-hint` `--format` | any | compile a budgeted cold-start brief v2 for ceo, hod (--dept), or employee (--process) (read-only; --format md\|json) |
