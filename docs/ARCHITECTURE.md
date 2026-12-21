@@ -272,3 +272,26 @@ The three common changes, and the exact seams:
 
 All three are checked by `holon lint --strict`, so the change is incomplete until the tooling
 agrees.
+
+<!-- genome:begin structure_map -->
+### Top-level layout
+
+- `adapters/` (17 item(s))
+- `bin/` (1 item(s))
+- `docs/` (31 item(s))
+- `eval/` (1 item(s))
+- `genome/` (2 item(s))
+- `goal-pipeline/` (6 item(s))
+- `holon/` (17 item(s))
+- `research/` (4 item(s))
+- `schemas/` (9 item(s))
+- `scripts/` (10 item(s))
+- `tests/` (259 item(s))
+- `tools/` (26 item(s))
+
+### Code budget summary
+
+- Scanned: 631 file(s)
+- Exceeding budget (800L / 32000B): 80
+- Archive root: `archive/`
+<!-- genome:end structure_map -->
