@@ -578,6 +578,7 @@ class PathClaimRegistry:
                     PRIMARY KEY (repo_identity, path)
                 )
             """)
+            db.ensure_schema_version(conn, "aux:claims", 1)
 
     @contextlib.contextmanager
     def _tx(self):

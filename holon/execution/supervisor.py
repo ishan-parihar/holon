@@ -662,7 +662,9 @@ class RunOutcome:
     output: dict | None = None      # drivers.collect_output's record: envelope, usage, tails
 
 
-def _spawn_body(prepared: dict) -> tuple[int, str, str, bool, int]:
+def _spawn_body(prepared: dict, *, alive: Callable[[], bool] | None = None,
+                track: Callable | None = None,
+                untrack: Callable | None = None) -> tuple[int, str, str, bool, int]:
     """Run the prepared body to completion and return (exit_code, stdout, stderr,
     timed_out, pid).
 
@@ -686,7 +688,7 @@ def _spawn_body(prepared: dict) -> tuple[int, str, str, bool, int]:
         from holon.execution import isolation as iso_mod
         try:
             code, out, err = iso_mod.run(runner, command, cwd, env,
-                                         timeout_s or 3600.0)
+                                         timeout_s or 3600.0, alive=alive)
         except (iso_mod.IsolationError, OSError) as e:
             # A runner that does not answer is a failed body, not a crashed pool thread:
             # the run still finishes and the ledger says why.
@@ -701,6 +703,8 @@ def _spawn_body(prepared: dict) -> tuple[int, str, str, bool, int]:
     except OSError as e:
         return 127, "", f"{type(e).__name__}: {e}", False, 0
     pid = proc.pid
+    if track is not None:
+        track(proc)
     timed_out = False
     try:
         out, err = proc.communicate(timeout=timeout_s)
@@ -714,11 +718,17 @@ def _spawn_body(prepared: dict) -> tuple[int, str, str, bool, int]:
         out, err = proc.communicate()
         code = 124
         err = (err or "") + f"\ndriver timed out after {timeout_s}s"
+    finally:
+        if untrack is not None:
+            untrack(proc)
     return code, out, err, timed_out, pid
 
 
 def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
-                 heartbeat_s: float = 5.0) -> RunOutcome:
+                 heartbeat_s: float = 5.0,
+                 alive: Callable[[], bool] | None = None,
+                 track: Callable | None = None,
+                 untrack: Callable | None = None) -> RunOutcome:
     """Run one prepared dispatch body to completion, renewing the lease via `heartbeat`
     on a thread while it runs (CONTRACT §12 lease clause).
 
@@ -751,7 +761,8 @@ def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
     ticker = threading.Thread(target=_beat, daemon=True)
     ticker.start()
     try:
-        exit_code, stdout, stderr, timed_out, pid = _spawn_body(prepared)
+        exit_code, stdout, stderr, timed_out, pid = _spawn_body(
+            prepared, alive=alive, track=track, untrack=untrack)
     finally:
         stop.set()
     output = None
@@ -817,6 +828,24 @@ class WorkerPool:
         self._active = 0
         self._stats = {"submitted": 0, "completed": 0, "failed": 0, "timed_out": 0,
                        "max_active": 0}
+        # Shutdown must stop the BODIES, not just stop waiting for them: the
+        # executor's worker threads are non-daemon and interpreter exit joins
+        # them, so a body blocked in `isolation.run` (runner-side timeout up to
+        # `timeout_s or 3600`) held `holon.service` past `TimeoutStopSec` into
+        # SIGKILL — 56 measured `stop-sigterm` timeouts. `_stop_bodies` is the
+        # `alive()` the runner path polls; `_bodies` tracks spawn-direct pgids
+        # for the SIGKILL sweep in `shutdown`.
+        self._stop_bodies = threading.Event()
+        self._bodies: dict[int, subprocess.Popen] = {}
+        self._bodies_lock = threading.Lock()
+
+    def _track_body(self, proc: subprocess.Popen) -> None:
+        with self._bodies_lock:
+            self._bodies[proc.pid] = proc
+
+    def _untrack_body(self, proc: subprocess.Popen) -> None:
+        with self._bodies_lock:
+            self._bodies.pop(proc.pid, None)
 
     def _dept_sem(self, dept: str) -> threading.Semaphore | None:
         if not self.per_dept_fairness:
@@ -845,9 +874,15 @@ class WorkerPool:
             try:
                 if sem is not None:
                     with sem:
-                        outcome = run_prepared(prepared, heartbeat=heartbeat)
+                        outcome = run_prepared(
+                            prepared, heartbeat=heartbeat,
+                            alive=lambda: not self._stop_bodies.is_set(),
+                            track=self._track_body, untrack=self._untrack_body)
                 else:
-                    outcome = run_prepared(prepared, heartbeat=heartbeat)
+                    outcome = run_prepared(
+                        prepared, heartbeat=heartbeat,
+                        alive=lambda: not self._stop_bodies.is_set(),
+                        track=self._track_body, untrack=self._untrack_body)
                 with self._stats_lock:
                     self._stats["completed"] += 1
                     self._stats["timed_out"] += 1 if outcome.timed_out else 0
@@ -883,6 +918,29 @@ class WorkerPool:
         return out
 
     def shutdown(self, wait: bool = False) -> None:
+        """Stop accepting work AND stop the bodies still running.
+
+        `wait=False` alone changes nothing for a body already inside
+        `run_prepared`: the executor's threads are non-daemon, interpreter exit
+        joins them, and `isolation.run`'s runner-side timeout is `timeout_s or
+        3600` — so one in-flight body held `holon.service` past `TimeoutStopSec`
+        into SIGKILL (56 measured `stop-sigterm` timeouts). Setting
+        `_stop_bodies` makes the runner path's `alive()` answer False (the
+        runner kills the body and returns), tracked spawn-direct process groups
+        get SIGKILL, and not-yet-started futures are cancelled so the exit join
+        has nothing left to wait on."""
+        self._stop_bodies.set()
+        with self._inflight_lock:
+            pending = list(self._inflight)
+        for f in pending:
+            f.cancel()
+        with self._bodies_lock:
+            procs = list(self._bodies.values())
+        for proc in procs:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
         self._ex.shutdown(wait=wait)
 
 

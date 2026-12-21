@@ -90,6 +90,7 @@ class CommandLedger:
                            superseded_by TEXT
                        )"""
                 )
+                db.ensure_schema_version(conn, "aux:commands", 1)
         finally:
             db.close(conn)
 

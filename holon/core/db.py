@@ -547,6 +547,44 @@ def _migrate_locked(conn: sqlite3.Connection, db_name: str) -> list[str]:
     return applied
 
 
+def ensure_schema_version(conn: sqlite3.Connection, store: str, version: int = 1) -> None:
+    """Version-stamp one of the small runtime aux stores (circuit, rate_limits,
+    budgets, validation_cache, commands, claims).
+
+    These stores are created lazily by their owners with `CREATE TABLE IF NOT
+    EXISTS` and historically carried NO version marker at all — C-10: the day
+    one of them needs a shape change there is nowhere to record which shape a
+    given file already has. This stamps `PRAGMA user_version` and records the
+    applied generation in a `schema_migrations` row, in the same table shape
+    `migrate` uses for the work schema. Idempotent and non-destructive: an
+    existing file keeps every row; only the markers are added.
+
+    READS BEFORE WRITES: these stores are opened on read-only paths too (doctor,
+    `--mode ro`), where the guarantee is "opens change nothing". An unconditional
+    `PRAGMA user_version=` still dirties the file header, so the stamp is only
+    written when it is actually missing or behind — a second open is pure SELECTs.
+    """
+    version = int(version)
+    name = f"{store}.v{version}"
+    try:
+        current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    except (sqlite3.Error, TypeError, ValueError):
+        current = 0
+    try:
+        stamped = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE name=?", (name,)).fetchone() is not None
+    except sqlite3.Error:
+        stamped = False  # the table itself does not exist yet
+    if current >= version and stamped:
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT)")
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",
+        (name, now()))
+    conn.execute(f"PRAGMA user_version={version}")
+
+
 def log_event(conn: sqlite3.Connection, entity: str, entity_id: str, frm: str | None, to: str | None,
               actor: str | None, note: str | None = None, trace_id: str | None = None) -> None:
     """Append to the audit trail. Each event carries the hash of the previous one, so any edit or
