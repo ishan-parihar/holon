@@ -173,12 +173,15 @@ class Handler(AuthMixin, BaseHTTPRequestHandler):
                        or [None])[0]
         # EventSource cannot set headers/cookies cross-origin reliably; the
         # JWT cookie IS sent same-origin, and `?st=` carries the session token
-        # for clients that mint one via /api/session.
+        # for clients that mint one via /api/session. The upstream auth gate
+        # already ran for this path — `_authenticated()` covers the
+        # lockscreen-off loopback case where no cookie exists at all (the old
+        # jwt/st/holds-only check 403'd the console's own SSE on loopback).
         st = (qs.get("st") or [None])[0]
-        jwt_ok = self._jwt_authed()
         st_ok = bool(st) and st in (_STATE.proof.token,
                                    getattr(_STATE, "jwt_session_token", None))
-        if not (jwt_ok or st_ok or _STATE.proof.holds(self.headers)):
+        if not (self._authenticated() or st_ok
+                or _STATE.proof.holds(self.headers)):
             return self._err(403, "forbidden", "no session proof")
         if _STATE.sse_clients >= events.MAX_CLIENTS:
             return self._err(429, "too_many_clients",

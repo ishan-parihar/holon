@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -127,6 +128,8 @@ _GENOME_INPUT_FILES: tuple[str, ...] = (
     "genome.toml", "kb.toml", "checks.toml", "guards/checks.toml",
 )
 _GENOME_LINT_CACHE: dict[str, tuple[int, list[dict]]] = {}
+_GENOME_CACHE_LOCK = threading.Lock()
+_GENOME_REFRESHING: set[str] = set()
 
 
 def _genome_fingerprint(repo: Path) -> int:
@@ -148,41 +151,37 @@ def _genome_fingerprint(repo: Path) -> int:
     return fp
 
 
-def genome_findings(repo: Path, slug: str, scope: str) -> list[dict]:
-    """Run the vendored genome CLI `lint --json` read-only and wrap findings."""
-    if not (repo / "genome.toml").is_file() and not (repo / "kb.toml").is_file():
-        return [_finding(
-            "warning", f"dept.{slug}.genome.absent", scope,
-            message=f"`{repo}` has no genome.toml/kb.toml — department lint cannot compile",
-            why="Without a genome config the repo is invisible to record-level lint.",
-            fix_hint="Run `genome init` or scaffold the repo config.",
-        )]
-    cache_key = str(repo.resolve())
-    fingerprint = _genome_fingerprint(repo)
-    cached = _GENOME_LINT_CACHE.get(cache_key)
-    if cached is not None and cached[0] == fingerprint:
-        return [dict(f) for f in cached[1]]
+def _genome_lint_compute(repo: Path, slug: str, scope: str,
+                         fingerprint: int, cache_key: str) -> list[dict]:
+    """The expensive half of `genome_findings`: spawn `genome lint --json`,
+    wrap findings into dept envelopes, and store them under `fingerprint`."""
     try:
         r = subprocess.run(
             [sys.executable, str(GENOME_CLI), "lint", "--json"],
             cwd=str(repo), capture_output=True, text=True, timeout=120,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return [_finding(
+        out = [_finding(
             "warning", f"dept.{slug}.genome.unavailable", scope,
             message=f"genome lint could not run in `{repo}`: {exc}",
             why="Record-level lint is a required input to dept lint.",
             fix_hint="Check `holon/vendor/genome.py` is present and python3 runs it.",
         )]
+        with _GENOME_CACHE_LOCK:
+            _GENOME_LINT_CACHE[cache_key] = (fingerprint, out)
+        return out
     try:
         doc = json.loads(r.stdout or "{}")
     except json.JSONDecodeError:
-        return [_finding(
+        out = [_finding(
             "warning", f"dept.{slug}.genome.unparseable", scope,
             message=f"genome lint emitted non-JSON output (exit {r.returncode})",
             why="dept_lint consumes `lint --json`; a broken contract hides all record findings.",
             fix_hint="Run `python3 holon/vendor/genome.py lint` in the repo to see the raw error.",
         )]
+        with _GENOME_CACHE_LOCK:
+            _GENOME_LINT_CACHE[cache_key] = (fingerprint, out)
+        return out
     out: list[dict] = []
     structured = {s.get("code"): s for s in doc.get("structured") or [] if isinstance(s, dict)}
     for f in doc.get("findings") or []:
@@ -206,8 +205,59 @@ def genome_findings(repo: Path, slug: str, scope: str) -> list[dict]:
             adr_id=rec_id if rec_id.startswith("AD-") else "",
             context_refs=[rec_id] if rec_id else [],
         ))
-    _GENOME_LINT_CACHE[cache_key] = (fingerprint, [dict(f) for f in out])
+    with _GENOME_CACHE_LOCK:
+        _GENOME_LINT_CACHE[cache_key] = (fingerprint, [dict(f) for f in out])
     return out
+
+
+def _refresh_genome_lint_async(repo: Path, cache_key: str, slug: str,
+                               scope: str) -> None:
+    """Stale-while-revalidate: one daemon thread per repo recomputes the lint
+    after inputs changed, so the NEXT request is fresh while THIS one served
+    the last-known findings instead of paying a multi-second subprocess."""
+    with _GENOME_CACHE_LOCK:
+        if cache_key in _GENOME_REFRESHING:
+            return
+        _GENOME_REFRESHING.add(cache_key)
+
+    def _run() -> None:
+        try:
+            fp = _genome_fingerprint(repo)
+            _genome_lint_compute(repo, slug, scope, fp, cache_key)
+        except Exception:
+            pass
+        finally:
+            with _GENOME_CACHE_LOCK:
+                _GENOME_REFRESHING.discard(cache_key)
+
+    threading.Thread(target=_run, name=f"genome-lint-{slug}",
+                     daemon=True).start()
+
+
+def genome_findings(repo: Path, slug: str, scope: str) -> list[dict]:
+    """Run the vendored genome CLI `lint --json` read-only and wrap findings.
+
+    Cache policy: exact fingerprint → free; fingerprint moved but a previous
+    scan exists → serve the stale findings NOW and revalidate in the
+    background (cold web hits stay snappy); never scanned → compute inline.
+    """
+    if not (repo / "genome.toml").is_file() and not (repo / "kb.toml").is_file():
+        return [_finding(
+            "warning", f"dept.{slug}.genome.absent", scope,
+            message=f"`{repo}` has no genome.toml/kb.toml — department lint cannot compile",
+            why="Without a genome config the repo is invisible to record-level lint.",
+            fix_hint="Run `genome init` or scaffold the repo config.",
+        )]
+    cache_key = str(repo.resolve())
+    fingerprint = _genome_fingerprint(repo)
+    with _GENOME_CACHE_LOCK:
+        cached = _GENOME_LINT_CACHE.get(cache_key)
+    if cached is not None and cached[0] == fingerprint:
+        return [dict(f) for f in cached[1]]
+    if cached is not None:
+        _refresh_genome_lint_async(repo, cache_key, slug, scope)
+        return [dict(f) for f in cached[1]]
+    return _genome_lint_compute(repo, slug, scope, fingerprint, cache_key)
 
 
 # ---------------------------------------------------------------------------
@@ -536,17 +586,30 @@ def runtime_findings(repo: Path, slug: str, scope: str,
                 fix_hint=f"Register `{name}` in `processes/` or retire the automation.",
                 context_refs=[name],
             ))
+    # C-11: one rollup finding, never a per-task wall. The old shape emitted a
+    # warning PER unlinked task (the snapshot capped at 200, so a 500-task
+    # backlog drowned every real error under 200 identical rows). Now: exact
+    # count for this scope + a 5-id sample; `orphan-automation` stays per-item.
+    unlinked_ids: list[str] = []
     for t in runtime_snapshot.get("unlinked_tasks") or ():
-        if isinstance(t, dict) and t.get("owner_scope") \
-                and _scope_key(str(t["owner_scope"])) != _scope_key(scope):
-            continue
-        tid = str(t.get("id") if isinstance(t, dict) else t)
+        if isinstance(t, dict):
+            owner = t.get("owner_scope")
+            if owner and _scope_key(str(owner)) != _scope_key(scope):
+                continue
+            tid = str(t.get("id") or "")
+        else:
+            tid = str(t)
+        if tid:
+            unlinked_ids.append(tid)
+    if unlinked_ids:
+        sample = unlinked_ids[:5]
         out.append(_finding(
-            "warning", f"dept.{slug}.runtime.unlinked-task", scope,
-            message=f"active task `{tid}` has no objective binding",
+            "warning", f"dept.{slug}.runtime.unlinked-task-summary", scope,
+            message=(f"{len(unlinked_ids)} active task(s) have no objective "
+                     f"binding (sample: {', '.join(sample)})"),
             why="Work without an objective cannot be prioritized against the goal stack.",
-            fix_hint=f"Bind task `{tid}` to an OB-*/IN-* via `holon work`.",
-            context_refs=[tid],
+            fix_hint="Bind tasks to an OB-*/IN-* via `holon work`.",
+            context_refs=sample,
         ))
     return out
 
@@ -633,12 +696,14 @@ def build_runtime_snapshot(home: Path | str, scope: str | None = None) -> dict[s
             if "objective_id" in tcols:
                 has_dept_col = "dept_id" in tcols
                 sel = "id" + (", dept_id" if has_dept_col else "")
+                # No LIMIT: the rollup finding reports the EXACT count, so a
+                # truncated sample would under-report the backlog (C-11).
                 snap["unlinked_tasks"] = [
                     {"id": row[0],
                      "owner_scope": _scope_of(row[1] if has_dept_col else None)}
                     for row in conn.execute(
                         "SELECT " + sel + " FROM tasks WHERE objective_id IS NULL "
-                        "AND status NOT IN ('done','failed','cancelled') LIMIT 200")
+                        "AND status NOT IN ('done','failed','cancelled')")
                 ]
     except Exception:
         pass

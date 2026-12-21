@@ -163,5 +163,148 @@ class BoardObjectiveGate(unittest.TestCase):
         self.assertNotEqual(code2, 0, "a second promotion must refuse")
 
 
+class CanonicalPromoteVerb(unittest.TestCase):
+    """C-08: ONE verb in `holon.ux.board_ops` shared by CLI and web act."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.home = Path(self._td.name)
+        init_workspace(self.home, init_git=False)
+        holding = self.home / "holding"
+        _write(holding / "genome.toml",
+               '[genome]\nschema_version = 3\nmodules = ["core", "records", "objective", "dept"]\n')
+        _write(holding / "objectives" / "OB-001.md", _OB_DRAFT)
+        (self.home / "holon.toml").write_text(
+            "[pipeline]\nresearch = \"never\"\nshape = \"never\"\nretro = \"never\"\n")
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_cli_and_module_share_one_function(self):
+        from holon.cli import board as cli_board
+        from holon.ux import board_ops
+        self.assertIs(cli_board.promote_objective, board_ops.promote_objective)
+
+    def test_web_act_delegates_to_same_verb(self):
+        """The /api/v1/act handler contains no promote logic of its own —
+        it calls `board_ops.promote_objective` and maps the result."""
+        import inspect
+        from adapters.web.api import actions
+        src = inspect.getsource(actions._act_board_promote)
+        self.assertIn("board_ops.promote_objective", src)
+        self.assertNotIn("_rewrite_objective_state", src)
+        self.assertNotIn("_objective_gate", src)
+
+    def test_promote_calls_notify_for_cache_invalidation(self):
+        from holon.ux import board_ops
+        seen = []
+        out = board_ops.promote_objective(
+            self.home, "holding:OB-001", "approved",
+            notify=lambda p: seen.append(p))
+        self.assertTrue(out["promoted"])
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["board_approval_ref"], out["board_approval_ref"])
+
+    def test_genome_lock_refuses_cleanly(self):
+        """A held `.genome-lock` on the OB record refuses the promotion with a
+        clear message — no half-written state, no swallowed error."""
+        import fcntl
+        from holon.ux import board_ops
+        ob = self.home / "holding" / "objectives" / "OB-001.md"
+        lock = ob.with_name(ob.name + ".genome-lock")
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            with self.assertRaises(board_ops.ObjectivePromoteError) as cm:
+                board_ops.promote_objective(self.home, "holding:OB-001")
+            self.assertIn("locked", str(cm.exception))
+            self.assertIn("genome-lock", str(cm.exception))
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        # and the record is untouched
+        self.assertIn('state: "draft"', ob.read_text())
+
+    def test_event_failure_is_loud_and_rolls_back(self):
+        """A hash-chained `_event` failure must NOT be swallowed: the promote
+        raises and the record bytes are restored."""
+        from holon.ux import board_ops
+
+        class _BadWork:
+            @staticmethod
+            def _event(*a, **kw):
+                raise RuntimeError("audit chain is down")
+
+        class _BadKernel:
+            work = _BadWork()
+
+        ob = self.home / "holding" / "objectives" / "OB-001.md"
+        before = ob.read_bytes()
+        with self.assertRaises(board_ops.ObjectivePromoteError) as cm:
+            board_ops.promote_objective(self.home, "holding:OB-001",
+                                        kernel=_BadKernel())
+        self.assertIn("audit chain", str(cm.exception))
+        self.assertEqual(ob.read_bytes(), before,
+                         "record bytes must roll back when the event fails")
+
+    def test_git_commit_contains_only_the_ob_file(self):
+        """In a git repo the promotion commits ONLY OB-*.md with the board
+        message — unrelated staged work stays staged and uncommitted."""
+        import subprocess
+        holding = self.home / "holding"
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        subprocess.run(["git", "init", "-q"], cwd=holding, env=env, check=True)
+        (holding / "objectives" / "OB-001.md").write_text(_OB_DRAFT)
+        (holding / "unrelated.txt").write_text("keep me staged\n")
+        subprocess.run(["git", "add", "unrelated.txt"], cwd=holding,
+                       env=env, check=True)
+        from holon.ux import board_ops
+        out = board_ops.promote_objective(self.home, "holding:OB-001")
+        self.assertTrue(out["promoted"])
+        git = out["git"]
+        self.assertTrue(git["committed"], git)
+        self.assertIn("board(objective): promote", git["message"])
+        self.assertIn("holding:OB-001", git["message"])
+        self.assertIn("approved", git["message"])
+        self.assertIn("BOARD-", git["message"])
+        # the commit touched exactly one file
+        names = subprocess.run(
+            ["git", "show", "--name-only", "--format=", "HEAD"],
+            cwd=holding, env=env, capture_output=True, text=True).stdout.split()
+        self.assertEqual(names, ["objectives/OB-001.md"])
+        # unrelated staged work was NOT swept into the commit — it is still
+        # sitting in the index, and the OB file is clean.
+        staged = subprocess.run(["git", "diff", "--cached", "--name-only"],
+                                cwd=holding, env=env,
+                                capture_output=True, text=True).stdout.split()
+        self.assertIn("unrelated.txt", staged)
+        self.assertNotIn("objectives/OB-001.md", staged)
+        dirty = subprocess.run(["git", "status", "--porcelain", "--",
+                                "objectives/OB-001.md"],
+                               cwd=holding, env=env,
+                               capture_output=True, text=True).stdout.strip()
+        self.assertEqual(dirty, "", f"OB file should be committed clean: {dirty}")
+
+    def test_commit_failure_rolls_back_file_bytes(self):
+        """A failing git commit restores the original OB bytes and raises —
+        never a promoted file with no commit and no error."""
+        import subprocess
+        from holon.ux import board_ops
+        holding = self.home / "holding"
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        subprocess.run(["git", "init", "-q"], cwd=holding, env=env, check=True)
+        hook = holding / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        ob = holding / "objectives" / "OB-001.md"
+        before = ob.read_bytes()
+        with self.assertRaises(board_ops.ObjectivePromoteError) as cm:
+            board_ops.promote_objective(self.home, "holding:OB-001")
+        self.assertIn("git commit failed", str(cm.exception))
+        self.assertEqual(ob.read_bytes(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

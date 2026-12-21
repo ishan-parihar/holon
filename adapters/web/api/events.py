@@ -38,6 +38,28 @@ def invalidate() -> None:
         _alert_cache["items"] = []
 
 
+# One-shot typed events queued by mutations (e.g. `board.promote_objective`)
+# and drained into every open SSE stream on its next poll — an explicit push
+# channel on top of the poll-derived `pulse`/`alert` events.
+_pending_events: list[tuple[str, dict]] = []
+_pending_lock = threading.Lock()
+_PENDING_MAX = 64
+
+
+def emit_typed(event: str, data: dict) -> None:
+    """Queue a named SSE event for all connected clients (best-effort, bounded)."""
+    with _pending_lock:
+        _pending_events.append((str(event), dict(data)))
+        del _pending_events[:-_PENDING_MAX]
+
+
+def _drain_pending() -> list[tuple[str, dict]]:
+    with _pending_lock:
+        out = list(_pending_events)
+        _pending_events.clear()
+    return out
+
+
 # Shared alert snapshot: every SSE client polls the same estate, so one
 # `collect_alerts` per ~2.5s serves all of them (the per-client full-shard
 # scan at 3s × 16 clients would be the hot path the redesign exists to kill).
@@ -221,6 +243,9 @@ def _stream_body(home: Path, wfile, *, last_event_id, poll_s, heartbeat_s,
             if seq != last_events_seq:
                 last_events_seq = seq
                 wfile.write(_fmt_sse("pulse", {"events_seq": seq}))
+            # Mutation-pushed typed events (promotions, revokes, ...).
+            for ev_name, ev_data in _drain_pending():
+                wfile.write(_fmt_sse(ev_name, ev_data))
             # Heartbeat comment keeps proxies from idling the stream out.
             if time.time() >= next_ping:
                 wfile.write(b": heartbeat\n\n")

@@ -180,6 +180,17 @@ class SseStreamTest(unittest.TestCase):
         events.stream(self.home, Dead(), poll_s=0.01, heartbeat_s=0.02,
                       max_s=5.0)
 
+    def test_emit_typed_reaches_open_stream(self):
+        """Mutations push a typed event (`objective` on promote) that every
+        connected client drains on its next poll — not at TTL expiry."""
+        events.emit_typed("objective", {"id": "holding:OB-001", "to": "approved"})
+        out = self._run_stream().decode()
+        self.assertIn("event: objective", out)
+        self.assertIn("OB-001", out)
+        # one-shot: a second stream must not replay it
+        out2 = self._run_stream().decode()
+        self.assertNotIn("event: objective", out2)
+
     def test_client_cap_state(self):
         web_server._STATE.sse_clients = events.MAX_CLIENTS
         try:
@@ -229,6 +240,37 @@ class SseAuthGateTest(unittest.TestCase):
         self.assertIn(resp.status, (401, 403))
         self.assertNotIn("text/event-stream", resp.getheader("Content-Type") or "")
         self.assertNotIn(b"event: hello", body)
+
+    def test_events_streams_on_lockscreen_off_loopback(self):
+        """Regression (blank-console SSE 403): with the lockscreen off, the
+        origin gate has already vouched for loopback — `/api/v1/events` must
+        stream like every other `/api/v1/*` read instead of demanding a JWT
+        the browser's EventSource cannot be relied on to present."""
+        import http.client
+        import threading
+        from http.server import ThreadingHTTPServer
+        old = os.environ.get("HOLON_WEB_LOCKSCREEN_MODE")
+        os.environ["HOLON_WEB_LOCKSCREEN_MODE"] = "off"
+        self.addCleanup(
+            lambda: os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None)
+            if old is None else os.environ.__setitem__(
+                "HOLON_WEB_LOCKSCREEN_MODE", old))
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_server.Handler)
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.shutdown)
+        self.addCleanup(httpd.server_close)
+        port = httpd.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/api/v1/events")
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 200)
+        self.assertIn("text/event-stream",
+                      resp.getheader("Content-Type") or "")
+        # read the hello frame, then hang up — the server exits cleanly.
+        chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(4096)
+        conn.close()
+        self.assertIn(b"event: hello", chunk)
 
 
 if __name__ == "__main__":

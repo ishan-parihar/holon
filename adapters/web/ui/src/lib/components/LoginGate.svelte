@@ -9,9 +9,14 @@
   async function check() {
     try {
       const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+      // 503 = lockscreen required but the instance has no password configured.
+      if (res.status === 503) { configured = false; return; }
       const doc = await res.json();
-      configured = !!doc.configured;
-      if (doc.authed) onauthed();
+      // The endpoint reports {authenticated, lockscreen} — there is no
+      // `authed`/`configured` field (reading them left the form hidden behind
+      // the "no password" banner on every lockscreen instance).
+      configured = true;
+      if (doc.authenticated) onauthed();
     } catch {
       configured = true;
     }
