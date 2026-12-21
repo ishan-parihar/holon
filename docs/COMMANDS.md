@@ -228,6 +228,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon graph dag` `--venture` `--all` `--format` | any | cross-repo DAG view: cycles, depth, critical path, bottlenecks, frontier, attainment (read-only) |
 | `holon graph decompose` `--id` `--title` `--model` `--priority` `--weight` `--dry-run` <repo> | hod | scaffold a draft child objective under a parent OB (always state=draft) |
 | `holon graph impact` `--venture` `--all` `--format` <id> | any | reverse-BFS blast radius of a node change across the federated DAG (read-only) |
+| `holon graph probe` `--scope` `--apply` `--record` `--dry-run` `--include-paused` | any | evaluate live KPI-* probes (dry-run by default; --record appends telemetry, --apply also rewrites probe frontmatter) |
 | `holon graph qa` `--venture` `--all` `--format` | any | generate deterministic QA Audit & Process-Level Report (read-only) |
 | `holon graph scaffold-objective` `--venture` `--title` `--level` `--horizon` `--dry-run` | hod | scaffold a new draft SMART objective markdown file (never auto-approved) |
 | `holon graph tree` `--venture` `--all` | any | render the holding/venture objective hierarchy (IN/OB -> P -> {AD, G, KPI, RK}) read-only |

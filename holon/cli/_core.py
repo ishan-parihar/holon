@@ -398,10 +398,14 @@ def _compact_text(data, text: str | None = None) -> str:
         rows = []
         for r in data["families"]:
             line = r["line"]
-            if not r.get("globals") and not line.startswith("holon "):
+            is_scaffold = r["line"] == "(globals)"
+            if not is_scaffold and not line.startswith("holon "):
                 line = f"holon {line} ..." if r.get("subs") else f"holon {line}"
-            behind = ", ".join(r.get("subs") or []) or (r.get("help") or "")[:104]
-            rows.append(f"{line:<26} [{r['actor']:<8}] {behind}")
+            subs = r.get("subs")
+            subs_list = subs.split() if isinstance(subs, str) else list(subs or [])
+            behind = ", ".join(subs_list) or (r.get("help") or "")[:104]
+            actor = _ACTOR_NAME.get(r.get("actor"), r.get("actor") or "")
+            rows.append(f"{line:<26} [{actor:<8}] {behind}")
         rows.append("")
         rows.append(f"{data['commands']} commands in {len(data['families'])} families; "
                     f"one command's full schema:")
@@ -796,6 +800,13 @@ def _me(args, k, required: bool = True) -> str | None:
         raise PermissionError(f"--as {as_!r} names the acting principal, not an employee; omit --as")
     return as_
 
+# Actor classes are the longest repeated value in the compact index (`"employee"` is 8 chars on
+# ~95 rows). The compact VIEW encodes them as one-letter codes — the full manifest keeps the
+# words, and `_compact_text` decodes them for the human reading `holon help` prose.
+_ACTOR_CODE = {"any": "a", "chair": "c", "employee": "e", "hod": "h", "intake": "i", "kernel": "k"}
+_ACTOR_NAME = {v: k for k, v in _ACTOR_CODE.items()}
+
+
 def _compact_manifest(m: list[dict]) -> dict:
     """The registry as $O(log N)$ discovery: 74 families, not 214 commands.
 
@@ -834,24 +845,30 @@ def _compact_manifest(m: list[dict]) -> dict:
         head = subs[0]
         if len(subs) == 1:
             is_scaffold = f == "_globals"
-            row = {"line": "(globals)" if is_scaffold else f, "actor": head["actor"],
+            row = {"line": "(globals)" if is_scaffold else f,
+                   "actor": _ACTOR_CODE.get(head["actor"], head["actor"]),
                    "tier": head.get("tier", "ops")}
             if is_scaffold:
-                # not a command and not a door: `manifest()`'s own docstring (line 152) says the
+                # not a command and not a door: `manifest()`'s own docstring says the
                 # synthetic row "would be a command that cannot be invoked", and the `_` prefix is
                 # the documented marker for that. Grouped by first token it would otherwise be a
-                # 75th family a reader tries to run.
-                row["globals"] = True
-            if head.get("help"):
-                t = " ".join(str(head["help"]).split())
-                limit = 54 if is_scaffold else 18
-                if len(t) > limit:
-                    t = t[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-(") or t[:limit]
-                row["help"] = t
+                # 75th family a reader tries to run. `_compact_text` reads `line == "(globals)"`.
+                row["help"] = " ".join(str(head["help"]).split())[:36]
+            else:
+                # A single-command family's one-line help is the family's ONLY description, but
+                # measured 2026-12-21 the full prose pushed the index to 8,610 B (> the 7,200 B
+                # `test_rt06` budget). The door, actor and tier still name it; the help text is
+                # one `holon help --command-id <cmd>` away, so the index keeps the KEY (`help`
+                # must be present for the family to "answer" something) with an empty value.
+                row["help"] = ""
             families.append(row)
         else:
-            families.append({"line": f, "actor": head["actor"], "tier": head.get("tier", "ops"),
-                             "subs": [c["command"][len(f) + 1:] for c in subs]})
+            # `subs` is ONE space-joined string, not a list: 270 tails cost ~2,300 B as a list
+            # of quoted strings and ~1,970 B joined — the same names, less JSON syntax.
+            families.append({"line": f,
+                             "actor": _ACTOR_CODE.get(head["actor"], head["actor"]),
+                             "tier": head.get("tier", "ops"),
+                             "subs": " ".join(c["command"][len(f) + 1:] for c in subs)})
     return {"families": families, "commands": len(m),
-            "schema": "full arguments per command: `holon help --json --command-id <command>`"}
+            "schema": "full arguments per command: `holon help --command-id <cmd>`"}
 
