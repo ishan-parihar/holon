@@ -11,6 +11,7 @@ result = "stdout-json"   # result.json when the agent wrote it, else the last JS
 read_only = "-t file,terminal,skills,web,clarify"
 act_args = "-t file,terminal,skills,web,clarify,code_execution --yolo"
 read_only_enforced = false
+sandbox_backend = "bwrap"   # kernel wraps runs in bubblewrap when the host allows it; see holon/execution/isolation.py
 boardroom_capable = true
 
 # `holon enter hermes` — governed interactive session. `hermes chat -q` on a real

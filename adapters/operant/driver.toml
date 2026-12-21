@@ -22,6 +22,7 @@ timeout_s = 3600
 result = "stdout-json"     # a holon_submit call, else the JSON object the reply ends with
 read_only = ""
 read_only_enforced = false
+sandbox_backend = "bwrap"   # kernel wraps runs in bubblewrap when the host allows it; see holon/execution/isolation.py
 # Phase 1 honesty flag: operant shares ONE $HERMES_HOME/memory_wire.sqlite across runs on an
 # instance. Declaring `memory_isolated = false` lets the kernel refuse dispatch when
 # `[isolation] require_memory_isolation = true` instead of silently bleeding context across runs.

@@ -1144,7 +1144,8 @@ class OperationsMixin:
                 guard_pre, _ = _snapshot(guard_roots, interesting=guard_match,
                                          followlinks=False)
 
-        out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation)
+        out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation,
+                          altitude=guard_alt)
         if out.get("usage"):
             u = dict(out["usage"])
             if u.get("cost") is None:
