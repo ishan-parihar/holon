@@ -184,6 +184,26 @@ class _RootParser(argparse.ArgumentParser):
         return grouped_help()
 
 
+# The universal shard selector (Wave-3 C-05). It is NOT in GLOBAL_ARGS: a dozen
+# commands already own `--scope` for their own semantics (`permit propose`,
+# `lint`, `approval triage`, `tick --shard`, ...) and a parent-declared flag
+# would collide with every one of them. Instead each parser that does not
+# already claim the spelling gets it injected below, writing `target_scope` —
+# a dest no command-owned `scope`/`shard` argument can shadow.
+_SCOPE_ARG = ("--scope", "--shard")
+
+
+def _scope_arg_kwargs() -> dict:
+    return {"dest": "target_scope", "default": argparse.SUPPRESS, "metavar": "SCOPE",
+            "help": "shard this command runs against: holding (default), "
+                    "venture:<slug>, service:<slug>, or plugin:<slug>"}
+
+
+def _owns_scope_flag(c: Command) -> set[str]:
+    """The `--scope`/`--shard` spellings a command declares for itself."""
+    return {o for a, _kw in c.args for o in a} & set(_SCOPE_ARG)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = _RootParser(prog="holon", description="Holon: an agentic OS that runs as an organization",
                     formatter_class=_DefaultsFormatter)
@@ -193,6 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
     # (like `--compact`, 2026-12-02) parsed after a subcommand and was a USAGE ERROR before it.
     for a, kw in GLOBAL_ARGS:
         p.add_argument(*a, **kw)
+    p.add_argument(*_SCOPE_ARG, **_scope_arg_kwargs())
     # The read-only door the distribution's own trust-boundary instruction has named since
     # 2026-10-24. `Kernel(readonly=True)` has existed and been mutation-verified since that
     # audit; what never existed was a way to reach it from the command line, so the
@@ -211,6 +232,7 @@ def build_parser() -> argparse.ArgumentParser:
                                                  description=_group_help(key),
                                                  formatter_class=_DefaultsFormatter,
                                                  parents=[_global_parent()])
+                gp.add_argument(*_SCOPE_ARG, **_scope_arg_kwargs())
                 groups[key] = gp.add_subparsers(dest="_".join(key) + "_cmd", required=True)
             parent = groups[key]
         sp = parent.add_parser(c.path[-1], help=c.help, description=c.help,
@@ -225,6 +247,10 @@ def build_parser() -> argparse.ArgumentParser:
             if not kw.get("help") and _meaningful_default(kw.get("default")):
                 kw["help"] = f"default: {kw['default']}"
             sp.add_argument(*a, **kw)
+        owned = _owns_scope_flag(c)
+        missing = [o for o in _SCOPE_ARG if o not in owned]
+        if missing:
+            sp.add_argument(*missing, **_scope_arg_kwargs())
         sp.set_defaults(_command=c)
     return p
 
@@ -324,7 +350,8 @@ _REFUSAL_HINT = {
     "AdmitError": "holon admit <path> --json  # the full repair envelope",
 }
 
-_OBSERVE_VALUE_FLAGS = {"--home", "--token", "--mode", "--command-id", "--supersedes"}
+_OBSERVE_VALUE_FLAGS = {"--home", "--token", "--mode", "--command-id", "--supersedes",
+                        "--scope", "--shard"}
 
 
 def _observe_summary_default(argv: list[str]) -> list[str]:
@@ -354,6 +381,44 @@ def _observe_summary_default(argv: list[str]) -> list[str]:
     return argv
 
 
+def _resolve_cli_scope(home: Home, scope: str | None) -> tuple[Path | None, str | None]:
+    """Map `--scope`/`--shard` to `(work_db_path, shard_id)`; `(None, None)` = default.
+
+    `holding` (or no flag) returns the default path so legacy_single and
+    multi_repo behave exactly as before. Any other scope must name a shard the
+    topology actually knows — registry file, repo dir, or existing DB — and
+    fails closed with exit 2 listing the valid scopes otherwise.
+    """
+    s = (scope or "").strip()
+    if not s or s == "holding":
+        return None, None
+    kind, sep, slug = s.partition(":")
+    if not sep or kind not in ("venture", "service", "plugin") or not slug.strip():
+        raise UsageError(
+            f"--scope must be `holding`, `venture:<slug>`, `service:<slug>` or "
+            f"`plugin:<slug>` (got {scope!r})")
+    from holon.core.topology import TopologyPaths, known_scopes, layout_mode, validate_slug
+    try:
+        slug = validate_slug(slug.strip())
+    except ValueError as e:
+        raise UsageError(str(e)) from e
+    if layout_mode(home.root) != "multi_repo":
+        raise UsageError(
+            f"--scope `{s}` needs a multi_repo workspace "
+            "(holding/ + ventures|services|plugins); this home is legacy_single")
+    canonical = f"{kind}:{slug}"
+    all_known = known_scopes(home.root)
+    if canonical not in all_known:
+        known = sorted(all_known - {"holding"})
+        raise UsageError(
+            f"unknown scope `{s}`; valid scopes: holding"
+            + (f", {', '.join(known)}" if known else ""))
+    tp = TopologyPaths(home.root)
+    db = {"venture": tp.venture_db, "service": tp.service_db,
+          "plugin": tp.plugin_db}[kind](slug)
+    return db, canonical
+
+
 def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     """`broker`: set by the broker (isolation.py) for an agent's request: who it is comes only from its
     token or key, only agent commands run, and file arguments come from the request."""
@@ -367,7 +432,7 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     # `SUPPRESS` so a subparser never resets a flag given before it. The root parser still owns
     # the real defaults, so an absent flag is filled here rather than at each reader.
     for _k, _v in (("home", None), ("token", None), ("json", False), ("mode", "rw"),
-                    ("compact", False)):
+                    ("compact", False), ("target_scope", None)):
         if not hasattr(args, _k):
             setattr(args, _k, _v)
     cmd: Command = args._command
@@ -474,6 +539,17 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             else:
                 _use_holding = not home.work_db.exists()
         _effective_work_db = _holding_db if _use_holding else home.work_db
+        # `--scope/--shard`: retarget the Kernel at another shard's work DB. The
+        # flag resolves BEFORE the read-only fallback below so `--mode ro`
+        # opens the TARGET shard read-only, never the holding one by accident.
+        _scope_db, _scope_shard = _resolve_cli_scope(home, args.target_scope)
+        if _scope_db is not None:
+            _effective_work_db = _scope_db
+            _kernel_db_arg: Path | None = _scope_db
+            _kernel_shard: str | None = _scope_shard
+        else:
+            _kernel_db_arg = _effective_work_db if _use_holding else None
+            _kernel_shard = "holding" if _use_holding else None
         if ro and not explicit_ro and cmd.readonly \
                 and not (_effective_work_db.exists() and home.memory_db.exists()):
             # A DECLARED read-only command on a home with no databases has nothing to protect
@@ -494,8 +570,8 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             actor="anonymous",
             readonly=ro,
             allow_behind=allow_behind,
-            work_db_path=_effective_work_db if _use_holding else None,
-            shard_id="holding" if _use_holding else None,
+            work_db_path=_kernel_db_arg,
+            shard_id=_kernel_shard,
         )
         principal = k.auth.agent_principal(broker.get("token"), broker.get("key")) if broker is not None \
             else k.auth.principal(args.token)
