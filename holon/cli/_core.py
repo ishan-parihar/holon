@@ -853,6 +853,7 @@ def _compact_manifest(m: list[dict]) -> dict:
                 # synthetic row "would be a command that cannot be invoked", and the `_` prefix is
                 # the documented marker for that. Grouped by first token it would otherwise be a
                 # 75th family a reader tries to run. `_compact_text` reads `line == "(globals)"`.
+                row["globals"] = True
                 row["help"] = " ".join(str(head["help"]).split())[:36]
             else:
                 # A single-command family's one-line help is the family's ONLY description, but
