@@ -1049,18 +1049,33 @@ class DispatchMixin:
         # but the tick still sweeps, dispatches, fires schedules, and stamps liveness.
         _mark("salvage_ms")
         degraded: list[dict] = []
+        # Phase 21: housekeeping crashes are immune incidents under
+        # `source="housekeeping"`, and the hash each failure WOULD carry joins
+        # `_housekeep_seen` BEFORE `_incident` runs — the same seen-before-write
+        # contract `_doctor` keeps, so the reconcile after the chain can tell a
+        # step that failed this tick from one that ran clean (and closes the
+        # clean one's prior crash row, e.g. `budget_reconcile`'s).
+        from holon.execution import plane_bridge as _pb
+        _cp_enabled = _pb.is_control_plane_enabled(self.config)
+        _housekeep_seen: set[str] = set()
 
         def _housekeep(name: str, fn):
+            title = f"Incident: the {name} housekeeping step failed"
             try:
                 return fn()
             except Exception as e:  # one bad housekeeping step must not end the heartbeat
                 degraded.append({"step": name, "error": f"{type(e).__name__}: {e}"})
+                intent = (f"`{name}` raised {type(e).__name__}: {e}\n\nEvery later step in "
+                          f"the tick still ran -- the heartbeat is fault-isolated -- but this "
+                          f"one did nothing this tick. The traceback is in the journal for the "
+                          f"heartbeat unit.")
                 try:
-                    self._incident(f"Incident: the {name} housekeeping step failed",
-                                   f"`{name}` raised {type(e).__name__}: {e}\n\nEvery later step in "
-                                   f"the tick still ran -- the heartbeat is fault-isolated -- but this "
-                                   f"one did nothing this tick. The traceback is in the journal for the "
-                                   f"heartbeat unit.")
+                    if _cp_enabled:
+                        h = _pb.kernel_incident_hash(
+                            self._immune_repo(title, "housekeeping"), title, intent)
+                        if h:
+                            _housekeep_seen.add(h)
+                    self._incident(title, intent, source="housekeeping")
                 except Exception:               # an incident path that fails is not worth dying for
                     pass
                 return None
@@ -1107,6 +1122,11 @@ class DispatchMixin:
         # `[db] wal_checkpoint_every_min`, checkpoint the WAL back into the main database so the
         # `-wal` file stays bounded. Fault-isolated like every housekeeping step.
         _housekeep("db_maintenance", self._db_maintenance)
+        # Every housekeeping step has now had its say: a step that ran clean
+        # resolves its own prior crash incident (`check_passed`), a step that
+        # failed keeps its row. Reached only after the whole chain ran, so
+        # `sweep_complete` is honestly True.
+        self._reconcile_immune("housekeeping", _housekeep_seen)
         _mark("housekeep_ms")
         triggered = self.triggers(swept)
         notified = self.notify()

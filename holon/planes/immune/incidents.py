@@ -100,6 +100,21 @@ UPDATE immune_incidents SET source = CASE
 WHERE source = ''
 """
 
+# Phase 21: kernel incidents that belong to a named sweep are retagged so that
+# sweep's reconcile can own them. Rows written before the tag existed carry
+# `source='kernel'` (the backfill's ELSE arm); the title prefix is the sweep's
+# own signature — the same rule `_SOURCE_BACKFILL` already applies. Idempotent:
+# only 'kernel' rows are touched, so rows already carrying a sweep's name are
+# stable, and a retagged row reconciles under its own source from then on.
+_SOURCE_RETAG = """
+UPDATE immune_incidents SET source = CASE
+    WHEN title LIKE 'Incident: the rubric fails %'
+      OR title LIKE 'Incident: the rubric could not run%' THEN 'rubric'
+    WHEN title LIKE 'Incident: the % housekeeping step failed' THEN 'housekeeping'
+    ELSE source END
+WHERE source = 'kernel'
+"""
+
 
 def default_immune_db_path(home: Path | str) -> Path:
     """Return canonical immune ledger DB path (`telemetry.db` in multi-repo mode)."""
@@ -138,6 +153,7 @@ def _connect(db_path: Path, *, readonly: bool = False) -> sqlite3.Connection:
                 if name not in cols:
                     conn.execute(f"ALTER TABLE immune_incidents ADD COLUMN {name} {decl}")
             conn.execute(_SOURCE_BACKFILL)
+            conn.execute(_SOURCE_RETAG)
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")

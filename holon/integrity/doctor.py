@@ -1380,14 +1380,36 @@ def _capability_reach(k, add, acl_cache: dict | None = None) -> None:
         return
     from holon.integrity import admit as _admit
     cache = acl_cache if acl_cache is not None else {}
+    # Phase 21: a capabilities dir that IS the secret boundary — it holds a
+    # `secrets()` file, so the plan refuses recursive grants on it
+    # (`ISOLATION_REFUSED_SECRET_ROOT`) — is `intentional_kernel_only`, not a
+    # reach fault. `capabilities/memory` is the live case: kernel/broker-only,
+    # deliberately sealed. Its findings downgrade to `info`; every other dir
+    # still reports `error`.
+    try:
+        from holon.execution import isolation as _iso
+        _kernel_only = {p.resolve() for p in _iso.kernel_only_dirs(k)}
+    except Exception:
+        _kernel_only = set()
 
     def _emit(path: Path, need: str) -> None:
         try:
             findings = _admit.agent_reach_findings(path, agent, need=need, acl_cache=cache)
         except Exception:
             return          # a probe that cannot run must not silence the sweep
+        kernel_only = False
+        try:
+            kernel_only = path.resolve() in _kernel_only
+        except OSError:
+            kernel_only = False
         for f in findings:
-            add("error", "isolation.reach", f["message"], where=f.get("where"))
+            if kernel_only:
+                add("info", "isolation.reach",
+                    f"{f['message']} [intentional_kernel_only: {path} holds a kernel "
+                    "secret, so the isolation plan refuses to grant it — the seal is "
+                    "the design, not a fault]")
+            else:
+                add("error", "isolation.reach", f["message"], where=f.get("where"))
 
     caps = k.home.root / "capabilities"
     if caps.is_dir():

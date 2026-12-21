@@ -624,7 +624,7 @@ class HousekeepingMixin:
                 title = f"Incident: doctor reports {check}"
                 intent = self._doctor_incident_intent(check, msgs)
                 if cp_enabled:
-                    h = _pb.kernel_incident_hash(getattr(self, "shard_id", None), title, intent)
+                    h = _pb.kernel_incident_hash(self._immune_repo(title, "doctor"), title, intent)
                     if h:
                         seen_immune.add(h)
                 r = self._incident(title, intent, source="doctor")
@@ -641,7 +641,75 @@ class HousekeepingMixin:
             out.append({"immune_reconcile": rec})
         return out
 
-    def _reconcile_immune(self, source: str, seen_hashes: set) -> dict | None:
+    # Phase 21: INSTANCE-WIDE incident causes are recorded ONCE, on the holding
+    # shard — the Phase-13A trigger gate (`service.triggers`) already keeps
+    # repo-wide loops off venture shards, but doctor and housekeeping still ran
+    # on every shard and minted one immune row per repo for the same host-level
+    # fact (`unit.failed`, `isolation.reach`, `budget_reconcile`: 8 open rows
+    # each, measured live 2026-12-21). Routing the RECORD to `repo="holding"`
+    # makes every shard's write land on the same `cause_hash`, so the ledger
+    # dedupes them into a single row — and each shard's own doctor reconcile
+    # then closes its stale per-repo copies as `check_passed`.
+    _INSTANCE_WIDE_DOCTOR_CHECKS = frozenset({"unit.failed", "isolation.reach"})
+    _INSTANCE_WIDE_HOUSEKEEPING = frozenset({"budget_reconcile"})
+
+    @classmethod
+    def _housekeeping_step_name(cls, title: str) -> str | None:
+        """`Incident: the <step> housekeeping step failed` → `<step>`; else None."""
+        pre, suf = "Incident: the ", " housekeeping step failed"
+        if title.startswith(pre) and title.endswith(suf):
+            return title[len(pre):-len(suf)]
+        return None
+
+    def _immune_repo(self, title: str, source: str = "") -> str:
+        """The `immune_incidents.repo` an incident is recorded under.
+
+        Singleton shards (`None`/`"holding"`/`"legacy"`) keep their own id — in
+        `legacy_single` there is exactly one writer, so nothing can fan out.
+        On a venture/service shard, instance-wide causes reroute to `"holding"`
+        (see the constants above); everything else stays scoped to the shard
+        that observed it. MUST be used identically by the incident write and by
+        the sweep's `seen_cause_hashes` — a drifted repo is a drifted hash, and
+        a drifted hash reconciles a live incident closed.
+        """
+        sid = str(getattr(self, "shard_id", None) or "")
+        if sid in ("", "holding", "legacy"):
+            return sid
+        if source == "doctor":
+            pre = "Incident: doctor reports "
+            if title.startswith(pre) and title[len(pre):] in self._INSTANCE_WIDE_DOCTOR_CHECKS:
+                return "holding"
+        step = self._housekeeping_step_name(title)
+        if step is not None and step in self._INSTANCE_WIDE_HOUSEKEEPING:
+            return "holding"
+        return sid
+
+    def _immune_repos(self) -> list[str]:
+        """Every shard repo the immune ledger can hold rows for — the set a
+        whole-instance sweep (rubric lint, which only the holding shard runs)
+        reconciles against. `legacy_single` has exactly one."""
+        from holon.core.topology import TopologyPaths, layout_mode
+        sid = str(getattr(self, "shard_id", None) or "")
+        if layout_mode(self.home.root) != "multi_repo":
+            return [sid]
+        # Same enumeration as `pool._discover_shards`, ids only — importing
+        # `pool` here would close an execution-layer cycle (pool -> service ->
+        # this mixin).
+        tp = TopologyPaths(self.home.root)
+        repos = ["holding"]
+        for kind in ("ventures", "services"):
+            d = getattr(tp, kind)
+            if d.is_dir():
+                repos += [f"{kind[:-1]}:{e.name}" for e in sorted(d.iterdir())
+                          if e.is_dir() and not e.name.startswith(".")]
+        seen = set(repos)
+        vdbs = tp.db_dir / "ventures"
+        if vdbs.is_dir():
+            repos += [f"venture:{p.stem}" for p in sorted(vdbs.glob("*.db"))
+                      if f"venture:{p.stem}" not in seen]
+        return repos
+
+    def _reconcile_immune(self, source: str, seen_hashes: set, *, repo: str | None = None) -> dict | None:
         """Close this sweep-source's `immune_incidents` rows it no longer sees.
 
         Guarded twice: the control-plane flag (no ledger, no reconcile — a
@@ -657,7 +725,8 @@ class HousekeepingMixin:
             return None
         try:
             return rec(_pb.immune_db_path(self.home.root), source=source,
-                       repo=str(getattr(self, "shard_id", None) or ""),
+                       repo=str(repo if repo is not None
+                                else getattr(self, "shard_id", None) or ""),
                        seen_cause_hashes=set(seen_hashes), sweep_complete=True)
         except Exception:
             return None
@@ -1556,7 +1625,7 @@ class HousekeepingMixin:
         from holon.execution import plane_bridge as _pb
         if _pb.is_control_plane_enabled(self.config):
             _inc = _pb.record_kernel_incident(
-                getattr(self, "shard_id", None), title, intent,
+                self._immune_repo(title, source), title, intent,
                 _pb.immune_db_path(self.home.root), source=source)
             if _inc is not None:
                 if _inc.get("owner_altitude") != "ceo":
@@ -2128,13 +2197,33 @@ class HousekeepingMixin:
         for f in found:
             by_rule.setdefault(f["rule"], []).append(f)
         out = []
+        # Phase 21: rubric incidents are INSTANCE-WIDE — `lint.run` reads the
+        # shared home, config and distribution, so every shard computes the
+        # same findings (the ×8 `depth.section` rows, measured live). The
+        # Phase-13A trigger gate already keeps `_lint_health` on the holding
+        # shard alone; what was missing is the immune side: rows are recorded
+        # under `source="rubric"` and a COMPLETE run reconciles that source on
+        # EVERY shard repo, so a rule that goes clean closes its rows — and the
+        # per-repo ghosts earlier shards minted resolve as `check_passed`.
+        from holon.execution import plane_bridge as _pb
+        cp_enabled = _pb.is_control_plane_enabled(self.config)
+        seen_by_repo: dict[str, set[str]] = {}
         for rule, rows in sorted(by_rule.items()):
             title = f"Incident: the rubric fails {rule}"
+            detail = "; ".join(f"{r['where']}: {r['message']}" for r in rows[:5])
+            intent = (f"{len(rows)} finding(s) from `holon lint`, rule {rule}.\n{detail}")
+            repo = self._immune_repo(title, "rubric")
+            if cp_enabled:
+                h = _pb.kernel_incident_hash(repo, title, intent)
+                if h:
+                    seen_by_repo.setdefault(repo, set()).add(h)
             if self._incident_open(title):
                 continue
-            detail = "; ".join(f"{r['where']}: {r['message']}" for r in rows[:5])
-            self._incident(title, f"{len(rows)} finding(s) from `holon lint`, rule {rule}.\n{detail}")
+            self._incident(title, intent, source="rubric")
             out.append({"lint": rule, "errors": len(rows), "rules": [rule]})
+        if cp_enabled:
+            for repo in self._immune_repos():
+                self._reconcile_immune("rubric", seen_by_repo.get(repo, set()), repo=repo)
         return out
 
     def _build_regression(self) -> list[dict]:
