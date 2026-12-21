@@ -12,7 +12,11 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from holon.capabilities.memory import LOG_WINDOWS as MEMORY_LOG_WINDOWS
+from holon.capabilities.memory import (
+    BUILTIN_LOG_RETENTION_D,
+    BUILTIN_LOG_TABLES,
+    LOG_WINDOWS as MEMORY_LOG_WINDOWS,
+)
 from holon.core import db
 
 KEEP_ALWAYS = ("result.json", "trajectory.json")   # the gold standard and the judge read these
@@ -376,6 +380,25 @@ def _loads(v):
         return v
 
 
+def _log_retention_named(k) -> bool:
+    """True when the operator explicitly owns the memory log windows.
+
+    `[memory] log_retention_d` present in holon.toml — at ANY value, 0 included,
+    because "keep everything" is a decision too — or a positive value in the
+    merged config (covers programmatic configuration). When it is absent the
+    C-09 built-in floor applies; when it is present the file's convention holds
+    and unfilled slots stay 0 = keep.
+    """
+    if int(k.config.get("memory", {}).get("log_retention_d", 0) or 0) > 0:
+        return True
+    try:
+        import tomllib
+        raw = tomllib.loads(k.home.config_file.read_text())
+    except Exception:
+        return False
+    return "log_retention_d" in raw.get("memory", {})
+
+
 def _effective_log_retention(k, r: dict) -> dict:
     """`[retention]` with `[memory] log_retention_d` folded in as the shared fallback.
 
@@ -383,6 +406,12 @@ def _effective_log_retention(k, r: dict) -> dict:
     an instance that wants "keep a quarter of logs" should not have to name four keys and
     discover a fifth table later. A per-table value ALWAYS wins — the shared window only
     fills a slot that is still 0 (keep), never shortens a window the Chair named.
+
+    C-09: when the operator has named NO memory window at all, the three
+    append-only telemetry logs (`usage_log`, `recall_log`, `context_log`) get the
+    built-in `BUILTIN_LOG_RETENTION_D` floor — 173 MB of live memory.db is ~190k
+    log rows and `episodes`/`items`/`links` are never in this set. An explicit
+    `[memory] log_retention_d` (even 0) or a per-table `*_days` opts out.
     """
     eff = dict(r)
     shared = int(k.config.get("memory", {}).get("log_retention_d", 0) or 0)
@@ -390,6 +419,10 @@ def _effective_log_retention(k, r: dict) -> dict:
         for _table, _column, key in MEMORY_LOG_WINDOWS:
             if int(eff.get(key, 0) or 0) <= 0:
                 eff[key] = shared
+    if not _log_retention_named(k):
+        for table, _column, key in MEMORY_LOG_WINDOWS:
+            if table in BUILTIN_LOG_TABLES and int(eff.get(key, 0) or 0) <= 0:
+                eff[key] = BUILTIN_LOG_RETENTION_D
     return eff
 
 
