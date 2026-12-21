@@ -2828,7 +2828,11 @@ class Operations(KernelCase):
     def test_budget_caps_hold_work_on_the_board(self):
         self.k.config["budget"] = {"max_running_per_dept": 1, "dept": {}}
         self.add("one", dept="eng")
-        self.add("two", dept="eng")
+        # A workdir is single-flight estate-wide (test_scope.SingleFlight): the cap
+        # question needs two RUNNABLE works, so the second gets its own tree.
+        other = self.tmp / "eng-two"
+        other.mkdir()
+        self.add("two", dept="eng", workdir=str(other))
         self.assertIsNotNone(self.k.claim("plan", self.hod))
         self.assertIsNone(self.k.claim("plan", self.hod), "eng is at its cap of one running run")
         self.assertIn("budget.cap", {f["check"] for f in doctor.run(self.k)})
