@@ -375,18 +375,21 @@ def _diff_snapshots(before: dict, after: dict) -> dict[str, str]:
     return out
 
 
-def _rel_to_roots(path: str, roots: list[Path]) -> str | None:
-    """The repo-relative spelling of `path` under the first root containing it."""
+def _rel_to_roots(path: str, roots: list[Path]) -> tuple[str | None, int | None]:
+    """(repo-relative path, index of the first root containing it). The index is the
+    preimage slot: two roots can carry the same rel (`guards/checks.toml` under both a
+    temp workdir and a scope root), and only the root the path lives under holds its
+    bytes — restoring a sibling root's copy is corruption, not a revert."""
     try:
         p = Path(path)
     except (TypeError, ValueError):
-        return None
-    for root in roots:
+        return None, None
+    for i, root in enumerate(roots):
         try:
-            return str(p.relative_to(root))
+            return str(p.relative_to(root)), i
         except ValueError:
             continue
-    return None
+    return None, None
 
 
 def enforce_guardrail_snapshot(run_id: str, altitude: str | None,
@@ -420,7 +423,7 @@ def enforce_guardrail_snapshot(run_id: str, altitude: str | None,
     pre_dir = Path(preimage_dir) if preimage_dir else None
     restored, moved = [], []
     for path, kind in sorted(changes.items()):
-        rel = _rel_to_roots(path, scan_roots)
+        rel, root_idx = _rel_to_roots(path, scan_roots)
         if rel is None or rel in ("", "."):
             # The scan ROOT's own timestamp is container metadata: `_snapshot`
             # records it deliberately (the only trace a create+delete pair
@@ -438,9 +441,12 @@ def enforce_guardrail_snapshot(run_id: str, altitude: str | None,
         # file the run created. A deleted file is restored from preimage.
         preimage = None
         if pre_dir is not None:
-            cand = pre_dir / rel
-            if cand.is_file():
-                preimage = cand
+            candidates = ([pre_dir / str(root_idx) / rel] if root_idx is not None else []) + \
+                         [pre_dir / rel]   # flat layout: single-root callers and pre-fix runs
+            for cand in candidates:
+                if cand.is_file():
+                    preimage = cand
+                    break
         try:
             if kind == "created" and target.exists():
                 qdir.mkdir(parents=True, exist_ok=True)
@@ -700,7 +706,7 @@ def guardrail_preimage(roots: list, altitude: str | None,
         return 0
     dest = Path(dest_dir)
     count = 0
-    for root in roots:
+    for i, root in enumerate(roots):
         root = Path(root)
         if not root.exists():
             continue
@@ -710,7 +716,10 @@ def guardrail_preimage(roots: list, altitude: str | None,
                 rel = p.relative_to(base).as_posix()
             except ValueError:
                 continue
-            out = dest / rel
+            # The slot is per ROOT, not per rel: `guard_roots` is [workdir] + scope roots and
+            # two of them can hold the same denied rel. A flat dest/<rel> lets the last root's
+            # copy overwrite the first's, and the wall then "restores" the wrong root's bytes.
+            out = dest / str(i) / rel
             out.parent.mkdir(parents=True, exist_ok=True)
             try:
                 shutil.copy2(str(p), str(out))
