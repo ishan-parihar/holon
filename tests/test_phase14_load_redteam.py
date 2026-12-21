@@ -1019,13 +1019,19 @@ class Phase14LoadRedTeamTests(unittest.TestCase):
         except (OSError, subprocess.SubprocessError, ValueError):
             pass  # systemctl/state unavailable — probe is best-effort here
 
-        # :8733 web console: the SPA shell is public (200); DATA endpoints stay
-        # gated — an unauthenticated API call must be refused (401/403).
+        # :8733 web console: the SPA shell is public (200). DATA endpoints
+        # (`/api/v1/*`) are gated by the lockscreen/Access contract — under
+        # `lockscreen_mode = "tunnel"` loopback is trusted by design, so the
+        # refusal assertion runs against a NON-loopback Host header, which
+        # must be refused (401/403) regardless of mode.
         import urllib.error
         import urllib.request
         t0 = time.monotonic()
+        req = urllib.request.Request(
+            "http://127.0.0.1:8733/api/v1/deck",
+            headers={"Host": "holon-test.invalid"})
         try:
-            urllib.request.urlopen("http://127.0.0.1:8733/api/overview", timeout=5)
+            urllib.request.urlopen(req, timeout=5)
             code = 200
         except urllib.error.HTTPError as exc:
             code = exc.code
@@ -1033,7 +1039,8 @@ class Phase14LoadRedTeamTests(unittest.TestCase):
             self.fail(f"web console :8733 unreachable: {exc}")
         timings["web_console_8733"] = time.monotonic() - t0
         self.assertIn(code, (401, 403),
-                      f"web console data endpoint returned {code}, expected 401/403")
+                      f"web console data endpoint returned {code} for a "
+                      f"non-loopback Host, expected 401/403")
 
         # Read-only quick_check across every live DB.
         tp = TopologyPaths(LIVE_HOME)
