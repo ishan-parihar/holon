@@ -22,10 +22,11 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Iterable
 
 from holon.core import vocab
-from holon.core.db import now, write_txn
+from holon.core.db import apply_pragmas, now, write_txn
 from holon.core.ids import new_id
 
 KINDS = vocab.MEMORY_KINDS
@@ -999,3 +1000,217 @@ def trim_to_budget(items: list[dict], budget: int, marker: str = "\n…[truncate
 
 def scope_for(task: dict, dept_scope: str | None = None) -> str:
     return task.get("project_ref") or dept_scope or "org"
+
+
+# ── canonical v2 migration (Wave-3 C.1 / C-09) ────────────────────────────
+#
+# The live estate's memory.db still sits at the pre-v2 path
+# (`capabilities/memory/memory.db`, ~173 MB) while `var/db/memory/` is empty.
+# `Home.memory_db` already prefers the v2 shard once it exists — this is the
+# tool that puts it there: an online `.backup()` snapshot, verified table-by-
+# table, with the legacy file LEFT IN PLACE as the quarantine copy until the
+# Chair explicitly retires it.
+#
+#   * idempotent: an existing target is verified against the source, never
+#     overwritten and never re-copied
+#   * reversible: the source is never touched, so undo is deleting the shard
+#   * dry-run by default; `apply=True` is the only write path
+
+LEGACY_MEMORY_REL = Path("capabilities") / "memory" / "memory.db"
+V2_MEMORY_REL = Path("var") / "db" / "memory" / "memory.db"
+
+# The built-in retention floor for memory's append-only telemetry logs (C-09).
+# 173 MB of live memory.db is ~190k log rows and counting; `items`, `episodes`
+# and `links` are never touched by this window — only `usage_log`, `recall_log`
+# and `context_log` prune. `gc` treats these as the *default* for the three
+# named log windows; an operator who writes `[memory] log_retention_d` in
+# holon.toml (even 0) owns the windows itself and the built-in stays out.
+BUILTIN_LOG_RETENTION_D = 60
+BUILTIN_LOG_TABLES = frozenset({"usage_log", "recall_log", "context_log"})
+
+
+def _home_root(home) -> Path:
+    # NB: `Path.root` is the filesystem anchor ('/'), NOT a home root — a Path
+    # must be returned as itself before any attribute probing.
+    if isinstance(home, Path):
+        return home
+    if isinstance(home, str):
+        return Path(home).expanduser()
+    return Path(home.root).expanduser()
+
+
+def legacy_memory_path(home) -> Path:
+    return _home_root(home) / LEGACY_MEMORY_REL
+
+
+def v2_memory_path(home) -> Path:
+    return _home_root(home) / V2_MEMORY_REL
+
+
+def memory_table_names(conn: sqlite3.Connection) -> list[str]:
+    """Every user table in memory.db, FTS5 shadow tables included — the
+    verification compares the full inventory so nothing can drift silently."""
+    return [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+
+
+def memory_table_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for table in memory_table_names(conn):
+        out[table] = conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+    return out
+
+
+def _open_ro(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30.0)
+
+
+def _integrity_ok(conn: sqlite3.Connection) -> bool:
+    try:
+        rows = conn.execute("PRAGMA integrity_check").fetchall()
+    except sqlite3.Error:
+        return False
+    return len(rows) == 1 and rows[0][0] == "ok"
+
+
+def _fts_probe(conn: sqlite3.Connection) -> dict:
+    """Sanity that the FTS indexes answer a real MATCH and mirror their base
+    tables 1:1. Returns flags; `match_error` set means the index is suspect."""
+    out: dict[str, Any] = {"items_fts": False, "episodes_fts": False,
+                           "match_rows": None, "counts_match": None}
+    tables = set(memory_table_names(conn))
+    if "items_fts" in tables:
+        out["items_fts"] = True
+        try:
+            row = conn.execute(
+                "SELECT content FROM items WHERE superseded_by IS NULL LIMIT 1").fetchone()
+            q = fts_query(row[0] if row else "memory") or '"memory"'
+            out["match_rows"] = conn.execute(
+                "SELECT count(*) FROM items_fts WHERE items_fts MATCH ?",
+                (q,)).fetchone()[0]
+        except sqlite3.Error as e:
+            out["match_error"] = str(e)
+        try:
+            out["counts_match"] = (
+                conn.execute("SELECT count(*) FROM items_fts").fetchone()[0]
+                == conn.execute("SELECT count(*) FROM items").fetchone()[0])
+        except sqlite3.Error:
+            out["counts_match"] = None
+    if "episodes_fts" in tables:
+        out["episodes_fts"] = True
+    return out
+
+
+def _verify_snapshot(path: Path, expected: dict[str, int]) -> dict:
+    conn = _open_ro(path)
+    try:
+        counts = memory_table_counts(conn)
+        fts = _fts_probe(conn)
+        return {
+            "integrity_ok": _integrity_ok(conn),
+            "counts_match": counts == expected,
+            "table_counts": counts,
+            "fts": fts,
+            "verified": (_integrity_ok(conn) and counts == expected
+                         and not fts.get("match_error")),
+        }
+    finally:
+        conn.close()
+
+
+def migration_status(home) -> dict:
+    """Read-only: where the memory store lives and whether the v2 shard exists."""
+    root = _home_root(home)
+    src, dst = legacy_memory_path(root), v2_memory_path(root)
+    return {
+        "layout": "multi_repo" if (root / "holding" / "holding.toml").is_file()
+                  or (root / "ventures").is_dir() else "legacy_single",
+        "legacy_path": str(src),
+        "legacy_exists": src.is_file(),
+        "legacy_bytes": src.stat().st_size if src.is_file() else 0,
+        "v2_path": str(dst),
+        "v2_exists": dst.is_file(),
+        "v2_bytes": dst.stat().st_size if dst.is_file() else 0,
+        "active_path": str(getattr(home, "memory_db", dst)),
+    }
+
+
+def migrate_to_v2(home, *, apply: bool = False) -> dict:
+    """Plan (or perform) the canonical move of memory.db to `var/db/memory/`.
+
+    Dry-run (`apply=False`, the default) opens the legacy file read-only and
+    reports integrity, per-table row counts and the FTS probe — zero writes.
+    `apply=True` runs SQLite's online `.backup()` into the v2 path, checkpoints
+    the WAL, then re-opens the shard read-only and verifies integrity, exact
+    row counts across every table and an FTS MATCH sanity query before
+    reporting `verified`. The legacy file is never modified or deleted.
+    """
+    root = _home_root(home)
+    src, dst = legacy_memory_path(root), v2_memory_path(root)
+    report: dict[str, Any] = {
+        "source": str(src), "target": str(dst), "apply": bool(apply),
+        "status": None,
+    }
+    if not src.is_file():
+        report.update(status="nothing_to_migrate",
+                      reason="no legacy capabilities/memory/memory.db")
+        return report
+    report["source_bytes"] = src.stat().st_size
+
+    if dst.exists():
+        # Idempotent re-run: verify the existing shard against the legacy
+        # source. Never overwrite, never re-copy — a mismatch is reported,
+        # not repaired silently.
+        sconn = _open_ro(src)
+        try:
+            expected = memory_table_counts(sconn)
+        finally:
+            sconn.close()
+        ver = _verify_snapshot(dst, expected)
+        report.update(status="already_present", target_bytes=dst.stat().st_size,
+                      verified=ver["verified"], verification=ver)
+        return report
+
+    sconn = _open_ro(src)
+    try:
+        expected = memory_table_counts(sconn)
+        report["source_integrity_ok"] = _integrity_ok(sconn)
+        report["source_tables"] = expected
+        report["source_total_rows"] = sum(expected.values())
+        report["source_fts"] = _fts_probe(sconn)
+    finally:
+        sconn.close()
+
+    if not apply:
+        report["status"] = "dry_run"
+        report["legacy_retained"] = True
+        return report
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    sconn = _open_ro(src)
+    try:
+        dconn = sqlite3.connect(dst, timeout=30.0)
+        try:
+            apply_pragmas(dconn)
+            sconn.backup(dconn)
+            dconn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            dconn.close()
+    finally:
+        sconn.close()
+    for suffix in ("-wal", "-shm", "-journal"):
+        side = Path(str(dst) + suffix)
+        if side.exists():
+            side.unlink()
+
+    ver = _verify_snapshot(dst, expected)
+    report.update(
+        status="migrated" if ver["verified"] else "migrated_unverified",
+        target_bytes=dst.stat().st_size,
+        verified=ver["verified"], verification=ver,
+        legacy_retained=True,
+        note="legacy capabilities/memory/memory.db left in place as the "
+             "quarantine copy; Home.memory_db now prefers the v2 shard",
+    )
+    return report
