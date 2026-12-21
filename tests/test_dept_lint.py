@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from holon.integrity import dept_lint
 
@@ -45,6 +50,46 @@ class GenomeWrap(unittest.TestCase):
             out = dept_lint.genome_findings(repo, "bare", "venture:bare")
             self.assertEqual(len(out), 1)
             self.assertIn("absent", out[0]["rule_id"])
+
+
+class GenomeLintCache(unittest.TestCase):
+    """C-07: `_GENOME_LINT_CACHE` + stale-while-revalidate — repeat scans over
+    an unchanged repo spawn ZERO extra `genome lint` subprocesses; a changed
+    repo serves stale findings instantly and refreshes in the background."""
+
+    def test_fingerprint_hit_and_swr_refresh(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _repo(Path(td))
+            calls = []
+
+            def fake_run(*a, **kw):
+                calls.append(1)
+                return subprocess.CompletedProcess(
+                    a, 0, stdout=json.dumps({"findings": []}), stderr="")
+
+            dept_lint._GENOME_LINT_CACHE.clear()
+            with mock.patch.object(dept_lint.subprocess, "run",
+                                   side_effect=fake_run):
+                dept_lint.genome_findings(repo, "demo", "venture:demo")
+                dept_lint.genome_findings(repo, "demo", "venture:demo")
+                self.assertEqual(len(calls), 1,
+                                 "unchanged fingerprint must not respawn lint")
+                # Mutate a lint input → this call serves stale + refreshes async.
+                new_rec = repo / "objectives" / "OB-9.md"
+                _w(new_rec, "---\nid: OB-9\n---\n")
+                st = new_rec.stat()
+                os.utime(new_rec, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                dept_lint.genome_findings(repo, "demo", "venture:demo")
+                self.assertEqual(len(calls), 1,
+                                 "stale-while-revalidate must not block the caller")
+                deadline = time.time() + 10
+                while len(calls) < 2 and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual(len(calls), 2,
+                                 "background refresh must recompute once")
+                # Now the cache holds the NEW fingerprint: free again.
+                dept_lint.genome_findings(repo, "demo", "venture:demo")
+                self.assertEqual(len(calls), 2)
 
 
 class ChecksToml(unittest.TestCase):
@@ -189,7 +234,38 @@ class RuntimeSnapshot(unittest.TestCase):
             out = dept_lint.runtime_findings(repo, "demo", "venture:demo", snap)
             rules = {f["rule_id"] for f in out}
             self.assertIn("dept.demo.runtime.orphan-automation", rules)
-            self.assertIn("dept.demo.runtime.unlinked-task", rules)
+            self.assertIn("dept.demo.runtime.unlinked-task-summary", rules)
+            self.assertNotIn("dept.demo.runtime.unlinked-task", rules)
+
+    def test_unlinked_tasks_roll_up_to_one_finding(self):
+        """C-11: 500 unlinked tasks → ONE summary warning reporting count=500
+        with a 5-id sample — never 200 truncated per-task warnings."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = _repo(Path(td))
+            snap = {"unlinked_tasks": [{"id": f"tsk_{i:04d}"} for i in range(500)]}
+            out = dept_lint.runtime_findings(repo, "demo", "venture:demo", snap)
+            rollups = [f for f in out
+                       if f["rule_id"] == "dept.demo.runtime.unlinked-task-summary"]
+            self.assertEqual(len(rollups), 1, out)
+            self.assertIn("500", rollups[0]["message"])
+            self.assertEqual(len(rollups[0]["context_refs"]), 5)
+            self.assertEqual(rollups[0]["context_refs"][0], "tsk_0000")
+            per_task = [f for f in out if f["rule_id"].endswith(".unlinked-task")]
+            self.assertEqual(per_task, [])
+
+    def test_unlinked_rollup_respects_scope_filter(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _repo(Path(td))
+            snap = {"unlinked_tasks": [
+                {"id": "tsk_mine"},
+                {"id": "tsk_theirs", "owner_scope": "venture:other"},
+            ]}
+            out = dept_lint.runtime_findings(repo, "demo", "venture:demo", snap)
+            rollups = [f for f in out
+                       if f["rule_id"] == "dept.demo.runtime.unlinked-task-summary"]
+            self.assertEqual(len(rollups), 1)
+            self.assertIn("1 active task", rollups[0]["message"])
+            self.assertEqual(rollups[0]["context_refs"], ["tsk_mine"])
 
     def test_no_snapshot_no_findings(self):
         with tempfile.TemporaryDirectory() as td:

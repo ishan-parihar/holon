@@ -30,8 +30,36 @@ const ALL_EVENTS: SseEventName[] = [
 let alerts: AlertItem[] = [];
 let toasts: { id: string; item: AlertItem }[] = [];
 let es: EventSource | null = null;
-let stopped = false;
+let connecting = false;
 const listeners = new Map<string, Set<(data: unknown, raw?: MessageEvent) => void>>();
+
+/**
+ * Tri-state auth verdict from `/api/auth/status` — the ONLY endpoint EventSource
+ * may rely on, because it cannot set headers. `yes` = open the stream, `no` =
+ * the server definitively says unauthenticated (close + show LoginGate),
+ * `unknown` = transient failure (keep whatever the browser's retry does).
+ */
+export type AuthVerdict = 'yes' | 'no' | 'unknown';
+
+export async function authVerdict(): Promise<AuthVerdict> {
+  try {
+    const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+    if (!res.ok) {
+      // 503 = lockscreen required but no password configured: definitively no.
+      // 5xx/429 = transient: don't punish a live session for a blip.
+      return res.status === 503 || res.status === 401 || res.status === 403
+        ? 'no' : 'unknown';
+    }
+    const doc = await res.json().catch(() => null);
+    if (!doc || typeof doc !== 'object') return 'unknown';
+    const d = doc as { authenticated?: boolean; lockscreen?: boolean };
+    // lockscreen off ⇒ the origin gate already vouches for this client.
+    if (d.lockscreen === false) return 'yes';
+    return d.authenticated === true ? 'yes' : 'no';
+  } catch {
+    return 'unknown';
+  }
+}
 
 function emit(name: string, data: unknown, raw?: MessageEvent) {
   for (const cb of listeners.get(name) ?? []) cb(data, raw);
@@ -52,38 +80,63 @@ function upsertAlert(item: AlertItem) {
 }
 
 export const bus = {
-  connect() {
-    if (es || stopped) return;
-    es = new EventSource('/api/v1/events'); // JWT cookie rides same-origin
-    es.onopen = () => connected.set(true);
-    es.onerror = () => connected.set(false);
-    for (const name of ALL_EVENTS) {
-      es.addEventListener(name, (ev: MessageEvent) => {
-        let data: unknown = null;
-        try { data = JSON.parse(ev.data); } catch { data = ev.data; }
-        if (name === 'hello' || name === 'resync') {
-          emit(name, data, ev);
-          return;
-        }
-        if (ALERT_EVENTS.has(name as SseEventName)
-            && data && typeof data === 'object' && 'id' in (data as object)) {
-          upsertAlert(data as AlertItem);
-        }
-        if (name === 'run' && data && typeof data === 'object') {
-          const d = data as { scope?: string; runs?: number };
-          if (d.scope) {
-            runCountsStore.update((m) => ({ ...m, [d.scope!]: d.runs ?? 0 }));
+  async connect() {
+    if (es || connecting) return;
+    connecting = true;
+    try {
+      // Never open EventSource before the session is proven: pre-auth the
+      // endpoint answers 403 and the browser retries it forever (console noise
+      // + a permanently "reconnecting" pill on the login screen).
+      if ((await authVerdict()) !== 'yes') {
+        connected.set(false);
+        return;
+      }
+      if (es) return; // a concurrent connect() won the race
+      es = new EventSource('/api/v1/events'); // JWT cookie rides same-origin
+      es.onopen = () => connected.set(true);
+      es.onerror = () => {
+        connected.set(false);
+        // If the stream died because the session did, close it and surface the
+        // login gate instead of letting EventSource retry a dead credential.
+        void authVerdict().then((v) => {
+          if (v === 'no' && es) {
+            es.close();
+            es = null;
+            window.dispatchEvent(new CustomEvent('holon:unauth'));
           }
-        }
-        if (name === 'pulse' && data && typeof data === 'object') {
-          pulseStore.set(data as Record<string, unknown>);
-        }
-        emit(name, data, ev);
-      });
+        });
+      };
+      for (const name of ALL_EVENTS) {
+        es.addEventListener(name, (ev: MessageEvent) => {
+          let data: unknown = null;
+          try { data = JSON.parse(ev.data); } catch { data = ev.data; }
+          if (name === 'hello' || name === 'resync') {
+            emit(name, data, ev);
+            return;
+          }
+          if (ALERT_EVENTS.has(name as SseEventName)
+              && data && typeof data === 'object' && 'id' in (data as object)) {
+            upsertAlert(data as AlertItem);
+          }
+          if (name === 'run' && data && typeof data === 'object') {
+            const d = data as { scope?: string; runs?: number };
+            if (d.scope) {
+              runCountsStore.update((m) => ({ ...m, [d.scope!]: d.runs ?? 0 }));
+            }
+          }
+          if (name === 'pulse' && data && typeof data === 'object') {
+            pulseStore.set(data as Record<string, unknown>);
+          }
+          emit(name, data, ev);
+        });
+      }
+    } finally {
+      connecting = false;
     }
   },
   stop() {
-    stopped = true;
+    // Close only — connect() re-arms after re-login (the old `stopped` latch
+    // meant a logout→login cycle never reopened the stream).
     es?.close();
     es = null;
     connected.set(false);
