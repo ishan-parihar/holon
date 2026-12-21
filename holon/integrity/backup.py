@@ -3,8 +3,21 @@
 Databases are copied with SQLite's online backup API, so a backup taken while employees work is
 still consistent. The copy holds work.db, memory.db, holon.toml, drivers, tailored skills,
 bylaws profiles, the adapter homes (each body's isolated harness state and working memory),
-and a manifest with checksums; run directories only with --with-runs. Secrets
-are never included: the Chair key lives outside the instance, and employee keys are hashes.
+and a manifest with checksums; run directories only with --with-runs.
+
+Every `*.db`/`*.sqlite3` the instance holds is snapshotted the same way — the shard stores
+under `var/db/`, the kernel's runtime aux stores (`budgets`, `circuit`, `rate_limits`,
+`validation_cache`, `commands`, `claims`), `trajectory.db`, `ad/index.db`, and any
+venture- or service-internal database — so a restore never resurrects a half-copied WAL.
+
+Secrets are opt-out, not opt-in: `~/.config/holon/` (the Chair key, the employee `.chair`
+keys, model/classifier keys, env files, session stores) and the instance's `web_auth.json`
+ride the copy under `secrets/` at 0700/0600 — because a restore that cannot sign as the Chair
+or reach the dashboard is not a restore of this organization. When
+`HOLON_BACKUP_SECRETS_RECIPIENT` names an age/gpg recipient the bundle is encrypted at rest
+(`secrets_bundle_mode: "age"|"gpg"`); otherwise the manifest says
+`"local-0700-unencrypted"` so nothing fails silently, and `holon backup --no-secrets` is the
+deliberate exclusion for an unencrypted external share.
 """
 
 from __future__ import annotations
@@ -327,6 +340,13 @@ def _copy_tree_tolerant(src: Path, dst: Path,
                     if _copy(here, sub):
                         useful = True
                     continue
+                # A SOCKET, FIFO OR DEVICE NODE IS NOT STATE. `copy2` raises ENXIO on a
+                # unix socket, and counting it `denied` marked a whole backup `complete:
+                # false` over 38 ephemeral `.test-tmp` notify sockets (measured live
+                # 2026-12-21) — a restore then reported `partial` for files that were
+                # never meant to be carried. Only a regular file is worth copying.
+                if not entry.is_file(follow_symlinks=False):
+                    continue
                 try:
                     _shutil.copy2(here, target / entry.name)
                 except (PermissionError, OSError) as e:
@@ -402,12 +422,20 @@ def _off_device_dest(k, dest: Path) -> Path:
 #     snapshotted DB files themselves skipped
 #   * `holon.toml` / `telegram.json`, same as the full mode
 #
-# `web_auth.json` is deliberately NOT carried: it is a credential store (the
-# same reason top-level files were never in `TREES`), and the full mode's own
-# rule is "secrets are never included".
+# `web_auth.json` and the `~/.config/holon/` secret store ARE carried now, under
+# `secrets/` at 0700/0600 (see `_stage_secrets`): the 2026-12 audit measured a restore that
+# could not sign as the Chair or reach the dashboard — the credential stores were the hole.
 
 _DB_SUFFIXES = (".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3")
-_VAR_SKIP_TOPS = frozenset({"backups", "quarantine", "locks", "sockets"})
+_VAR_SKIP_TOPS = frozenset({"backups", "quarantine", "locks", "sockets", "tmp"})
+
+# The kernel's runtime aux stores — the admission ledger, the rate limiter, the breaker
+# registry, the frozen command ids, the path-claim registry, the validation cache. All six
+# ride every backup: a restore without them can repeat a side effect or re-open a circuit
+# the backup had already learned. (`commands.sqlite3` and `validation_cache.sqlite3` are
+# created lazily; a missing file simply carries nothing.)
+RUNTIME_AUX_STORES = ("budgets.sqlite3", "circuit.sqlite3", "rate_limits.sqlite3",
+                      "validation_cache.sqlite3", "commands.sqlite3", "claims.sqlite3")
 
 
 def _backup_mode(k, mode: str) -> str:
@@ -430,8 +458,339 @@ def _snapshot_db(src_conn, dst_path: Path) -> None:
     target = sqlite3.connect(dst_path, timeout=30.0)
     try:
         src_conn.backup(target)
+        # A WAL-mode target keeps recent pages in `dst-wal` until the last
+        # connection closes — and `close()` is not always the last word: a
+        # later read-WRITE open (a restore's `db.connect(snap)`) checkpoints
+        # them into the main file, changing its bytes AFTER the manifest hashed
+        # it. Measured live 2026-12-21: two venture DB snapshots verified
+        # corrupt on the second restore for exactly this reason. Checkpoint
+        # here and drop the sidecars, so every `dbs/**.db` is self-contained.
+        try:
+            target.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
     finally:
         target.close()
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            Path(str(dst_path) + suffix).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+# ── discovered databases ─────────────────────────────────────────────────────
+#
+# The fixed lists above name the stores the kernel knows about; this walk names the ones it
+# does not. Measured live 2026-12-21: `trajectory.db` (capabilities/strategy), `ad/index.db`,
+# `ventures/*/kb/**.db`, `services/*/data/**.db`, `var/media/**/data/**.db` and every
+# `var/db/**` shard sat outside every consistent snapshot — the tree copies carried their raw
+# bytes (WAL sidecars included), which is exactly the half-copied database a restore must
+# never resurrect. Anything matching `*.db|*.sqlite|*.sqlite3` under the instance is a
+# candidate; runtime scratch, quarantine and the backup destination itself are not.
+
+_DB_SKIP_PARTS = frozenset({".git", "node_modules", "__pycache__"})
+_DB_SKIP_PREFIXES = ("backups/", "isolation/", "venv/", "execution/runtime/",
+                     "var/quarantine/", "var/backups/", "var/locks/", "var/sockets/")
+
+
+def _discover_dbs(k, *, covered: set[str] | None = None,
+                  exclude_prefix: str | None = None) -> list[str]:
+    """Instance-relative paths of every database file the backup should snapshot.
+
+    `covered` holds rel paths already snapshotted by name (the kernel's work/memory
+    connections and the runtime aux stores); `exclude_prefix` is the backup destination's
+    own home-relative path when `--to` points inside the instance, so a copy never tries to
+    snapshot itself mid-write.
+    """
+    root = k.home.root
+    covered = covered or set()
+    out: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DB_SKIP_PARTS and not d.startswith(".")]
+        for name in filenames:
+            if not name.endswith((".db", ".sqlite", ".sqlite3")):
+                continue
+            p = Path(dirpath) / name
+            try:
+                rel = p.resolve().relative_to(root.resolve()).as_posix()
+            except (ValueError, OSError):
+                continue
+            if rel in covered or rel.startswith(_DB_SKIP_PREFIXES):
+                continue
+            if exclude_prefix and (rel == exclude_prefix
+                                   or rel.startswith(exclude_prefix + "/")):
+                continue
+            out.append(rel)
+    return sorted(out)
+
+
+def _snapshot_file_db(src: Path, dst: Path) -> str:
+    """Snapshot one database file; returns the manifest `via` tag.
+
+    SQLite's online backup API first; a file that is not a readable database (a stray
+    `.db`-named artifact, a permission-denied store) falls back to a raw copy rather than
+    failing the whole backup — the copy is recorded as `raw-copy` so the manifest says
+    exactly what it holds.
+    """
+    conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30.0)
+    try:
+        _snapshot_db(conn, dst)
+        return "discovered"
+    except Exception:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        return "raw-copy"
+    finally:
+        conn.close()
+
+
+def _restore_dbs(k, src_p: Path, dbs_dir: Path) -> list[str]:
+    """Apply every `dbs/**` snapshot at its home-relative path. Shared by both modes.
+
+    The `.db`/`.sqlite3` suffix set must match what the backup writes or an aux store
+    restores as nothing. Stale `-wal`/`-shm`/`-journal` sidecars beside the destination
+    are removed first: a tree copy may have carried them raw, and SQLite would replay a
+    dead WAL over the consistent snapshot.
+    """
+    root = k.home.root
+    work_rel = mem_rel = None
+    try:
+        work_rel = Path(k.work_db_path).resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
+        pass
+    try:
+        mem_rel = k.home.memory_db.resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
+        pass
+    restored: list[str] = []
+    if not dbs_dir.is_dir():
+        return restored
+    for snap in sorted(p for p in dbs_dir.rglob("*")
+                       if p.is_file() and p.suffix in (".db", ".sqlite3", ".sqlite")):
+        rel = snap.relative_to(dbs_dir).as_posix()
+        dst_path = root / rel
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                Path(str(dst_path) + suffix).unlink(missing_ok=True)
+            except OSError:
+                pass
+        # READ-ONLY, AND `immutable` WHEN THE SNAPSHOT IS SELF-CONTAINED: a
+        # read-write open on a WAL snapshot checkpoints its `-wal` into the
+        # main file — mutating the backup mid-restore and failing the next
+        # `verify` (measured live 2026-12-21). Even a `mode=ro` open creates
+        # `-shm`/`-wal` litter beside the snapshot; `immutable=1` opens it
+        # without touching the directory at all. A legacy backup that still
+        # carries a `-wal` falls back to plain `ro` so the pending frames are
+        # read rather than silently skipped.
+        if Path(str(snap) + "-wal").exists():
+            src_conn = db.connect(snap, readonly=True)
+        else:
+            src_conn = sqlite3.connect(
+                f"file:{snap}?mode=ro&immutable=1", uri=True, timeout=30.0)
+        try:
+            if rel == work_rel:
+                src_conn.backup(k.wconn)
+            elif rel == mem_rel:
+                src_conn.backup(k.mconn)
+            else:
+                dst_conn = db.connect(dst_path)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+        except sqlite3.Error:
+            # A `*.db|*.sqlite|*.sqlite3`-named file that is NOT a database
+            # (a harness's `memory_wire.sqlite` text store — measured in
+            # tests/test_integrity.py's adapter-homes fixture) rode the backup
+            # as a raw copy; restore carries the same bytes back rather than
+            # raising on a store that was never SQLite. The kernel's own two
+            # connections are exempt: they are always real databases, so a
+            # failure there is a corrupt snapshot and must surface.
+            if rel in (work_rel, mem_rel):
+                raise
+            shutil.copy2(snap, dst_path)
+        finally:
+            src_conn.close()
+        restored.append(rel)
+    return restored
+
+
+# ── secrets bundle ───────────────────────────────────────────────────────────
+#
+# `~/.config/holon/` holds the credentials the organization cannot regenerate: the Chair
+# key, ~100 employee `.chair` keys, the model/classifier keys, the env files and session
+# stores. `web_auth.json` is the dashboard's credential store. Both ride `secrets/` at
+# 0700/0600 — or encrypted at rest when HOLON_BACKUP_SECRETS_RECIPIENT names a recipient.
+
+def _secrets_home() -> Path:
+    return Path("~/.config/holon").expanduser()
+
+
+def _stage_secrets(k, out: Path, *, include: bool,
+                   secrets_home: Path | None = None) -> str:
+    """Copy the credential stores into `out/secrets/`; returns the manifest mode tag.
+
+    Modes: `"excluded"` (--no-secrets), `"absent"` (nothing to carry), `"age"`/`"gpg"`
+    (encrypted bundle, plaintext removed), `"local-0700-unencrypted"` (the honest
+    fallback — the manifest never lets an unencrypted secrets copy pass as encrypted).
+    """
+    if not include:
+        return "excluded"
+    src_home = (secrets_home or _secrets_home()).expanduser()
+    pieces: list[tuple[Path, str]] = []
+    if src_home.is_dir():
+        for p in sorted(src_home.rglob("*")):
+            if p.is_file() and not p.is_symlink():
+                pieces.append((p, f"config/holon/{p.relative_to(src_home).as_posix()}"))
+    web_auth = k.home.root / "web_auth.json"
+    if web_auth.is_file():
+        pieces.append((web_auth, "web_auth.json"))
+    if not pieces:
+        return "absent"
+    sec = out / "secrets"
+    sec.mkdir(mode=0o700)
+    try:
+        os.chmod(sec, 0o700)
+    except OSError:
+        pass
+    for src, arc in pieces:
+        dst = sec / arc
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        try:
+            os.chmod(dst, 0o600)
+        except OSError:
+            pass
+    mode = _encrypt_secrets(sec, out)
+    return mode or "local-0700-unencrypted"
+
+
+def _encrypt_secrets(sec: Path, out: Path) -> str | None:
+    """Encrypt `secrets/` into `out/secrets.tar.<ext>` and remove the plaintext tree.
+
+    The recipient comes from `HOLON_BACKUP_SECRETS_RECIPIENT` (an age recipient or a gpg
+    key id/email — no instance specifics live in the kernel). `age` is preferred, `gpg`
+    the fallback; with no recipient configured the plaintext 0700 tree stays and the
+    caller reports `local-0700-unencrypted`.
+    """
+    import subprocess
+    import tarfile
+    recipient = os.environ.get("HOLON_BACKUP_SECRETS_RECIPIENT", "").strip()
+    if not recipient:
+        return None
+    tar_path = out / "secrets.tar"
+    with tarfile.open(tar_path, "w") as tf:
+        tf.add(sec, arcname="secrets")
+    tool = "age" if shutil.which("age") else ("gpg" if shutil.which("gpg") else None)
+    if tool is None:
+        tar_path.unlink(missing_ok=True)
+        return None
+    enc_path = out / f"secrets.tar.{tool}"
+    if tool == "age":
+        cmd = ["age", "-r", recipient, "-o", str(enc_path), str(tar_path)]
+    else:
+        cmd = ["gpg", "--batch", "--yes", "--trust-model", "always",
+               "--recipient", recipient, "--output", str(enc_path),
+               "--encrypt", str(tar_path)]
+    proc = subprocess.run(cmd, capture_output=True, timeout=120)
+    tar_path.unlink(missing_ok=True)
+    if proc.returncode != 0 or not enc_path.exists():
+        enc_path.unlink(missing_ok=True)
+        return None
+    shutil.rmtree(sec, ignore_errors=True)
+    try:
+        os.chmod(enc_path, 0o600)
+    except OSError:
+        pass
+    return tool
+
+
+def _extract_secrets(src_p: Path, k, *,
+                     secrets_home: Path | None = None) -> list[str]:
+    """Restore the secrets bundle from `secrets/` or an encrypted `secrets.tar.*`.
+
+    `secrets/config/holon/<rel>` lands back under the secrets home, `secrets/web_auth.json`
+    back at the instance root. Returns `(restored_paths, notes)`: the paths written, plus
+    one note when an encrypted bundle cannot be decrypted here — reported, never raised:
+    the databases are the last line of defence and they are already back by the time this
+    runs.
+    """
+    import subprocess
+    import tarfile
+    import tempfile
+
+    home = (secrets_home or _secrets_home()).expanduser()
+    restored: list[str] = []
+    notes: list[str] = []
+    bundle = src_p / "secrets"
+    tmp = None
+    enc = None
+    for cand in (src_p / "secrets.tar.age", src_p / "secrets.tar.gpg"):
+        if cand.exists():
+            enc = cand
+            break
+    if enc is not None:
+        tmp = Path(tempfile.mkdtemp(prefix="holon-secrets-restore-"))
+        tar_path = tmp / "secrets.tar"
+        if enc.suffix == ".age":
+            cmd = ["age", "-d", "-o", str(tar_path), str(enc)]
+        else:
+            cmd = ["gpg", "--batch", "--yes", "-o", str(tar_path), "-d", str(enc)]
+        proc = subprocess.run(cmd, capture_output=True, timeout=120)
+        if proc.returncode != 0 or not tar_path.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+            return [], [f"secrets: encrypted bundle present but decrypt failed "
+                        f"({enc.name}); restore it on a host that holds the recipient key"]
+        with tarfile.open(tar_path) as tf:
+            tf.extractall(tmp, filter="data")
+        bundle = tmp / "secrets"
+    if not bundle.is_dir():
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return restored, notes
+    for p in sorted(bundle.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(bundle).as_posix()
+        if rel == "web_auth.json":
+            target = k.home.root / "web_auth.json"
+        elif rel.startswith("config/holon/"):
+            target = home / rel[len("config/holon/"):]
+        else:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        restored.append(str(target))
+    # The bundle's contract is 0700 dirs / 0600 files — `copy2` preserves the
+    # backup's modes but `mkdir(parents=True)` leaves ancestors at the umask, so
+    # a restored `keys/` read 0755 (measured in the 2026-12-21 DR drill). Tighten
+    # every directory that now holds a restored secret, and the secrets home
+    # itself, back to 0700.
+    secret_dirs = {home}
+    for t in restored:
+        tp = Path(t)
+        try:
+            rel_parts = tp.relative_to(home).parts[:-1]
+        except ValueError:
+            continue  # web_auth.json lives at the instance root, not under home
+        cur = home
+        for part in rel_parts:
+            cur = cur / part
+            secret_dirs.add(cur)
+    for d in secret_dirs:
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+    if tmp:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return restored, notes
 
 
 def _incremental_skip(tree_rel: str, snap_rels: set[str]):
@@ -460,7 +819,9 @@ def _incremental_skip(tree_rel: str, snap_rels: set[str]):
     return skip
 
 
-def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
+def _backup_incremental(k, out: Path, with_runs: bool = False, *,
+                        include_secrets: bool = True,
+                        secrets_home: Path | None = None) -> dict:
     import sqlite3 as _sq
     from holon.core.topology import TopologyPaths
 
@@ -555,15 +916,12 @@ def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
                 _snap_conn(src, p, "shard")
             finally:
                 src.close()
-    # The kernel's runtime aux stores — the SAME set the full mode carries
-    # (budgets / validation_cache / commands / claims). Incremental mode skips
-    # the whole `execution/` tree as runtime, so without this a git-first
-    # backup silently lost the admission ledger, the frozen command ids and
-    # the path-claim registry — the stores a restore needs to not repeat a
-    # side effect. (circuit.sqlite3 / rate_limits.sqlite3 ride neither mode
-    # today; tracked as a known gap, not silently different here.)
-    for name in ("budgets.sqlite3", "validation_cache.sqlite3",
-                 "commands.sqlite3", "claims.sqlite3"):
+    # The kernel's runtime aux stores — ALL SIX, the same set the full mode carries.
+    # Incremental mode skips the whole `execution/` tree as runtime, so without this a
+    # git-first backup silently lost the admission ledger, the rate limiter, the
+    # breaker registry, the frozen command ids and the path-claim registry — the
+    # stores a restore needs to not repeat a side effect or re-open a learned circuit.
+    for name in RUNTIME_AUX_STORES:
         src = root / "execution" / "runtime" / name
         if not src.exists():
             continue
@@ -573,6 +931,22 @@ def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
         finally:
             conn.close()
 
+    # ── 2b. every OTHER database the instance holds ───────────────────────
+    # trajectory.db, ad/index.db, venture/service-internal DBs, var/media DBs,
+    # var/db/*.sqlite3 — the stores no fixed list names. Snapshotted through the
+    # same online API so a restore never meets a half-copied WAL.
+    try:
+        exclude_prefix = out.resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
+        exclude_prefix = None
+    for rel in _discover_dbs(k, covered=snap_rels, exclude_prefix=exclude_prefix):
+        src = root / rel
+        if not src.is_file():
+            continue
+        dst = dbs_out / rel
+        via = _snapshot_file_db(src, dst)
+        dbs[rel] = {"bytes": dst.stat().st_size, "via": via}
+
     # ── 3. config files (same rule as full mode) ──────────────────────────
     if k.home.config_file.exists():
         shutil.copy2(k.home.config_file, out / "holon.toml")
@@ -581,6 +955,10 @@ def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
         if token_src.exists():
             shutil.copy2(token_src, out / "telegram.json")
             break
+
+    # ── 3b. the credential stores ─────────────────────────────────────────
+    secrets_mode = _stage_secrets(k, out, include=include_secrets,
+                                  secrets_home=secrets_home)
 
     # ── 4. non-repo trees, tolerantly, with snapshots/repos excluded ───────
     carried: list[str] = []
@@ -633,17 +1011,20 @@ def _backup_incremental(k, out: Path, with_runs: bool = False) -> dict:
         "trees": carried,
         "repos": repos,
         "dbs": dbs,
+        "secrets_bundle_mode": secrets_mode,
         "files": {str(p.relative_to(out)): _sha(p) for p in files},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"path": str(out), "mode": "incremental", "files": len(files),
             "links": len(links), "complete": not failures,
             "failed_trees": len(failures), "failures": failures,
-            "repos": len(repos), "dbs": len(dbs)}
+            "repos": len(repos), "dbs": len(dbs),
+            "secrets_bundle_mode": secrets_mode}
 
 
 def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
-           mode: str = "auto") -> dict:
+           mode: str = "auto", include_secrets: bool = True,
+           secrets_home: Path | None = None) -> dict:
     """A consistent copy of the instance.
 
     `mode`: `"auto"` (default — `incremental` on a `multi_repo` home, `full`
@@ -680,7 +1061,9 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
     out.mkdir(parents=True)
     resolved = _backup_mode(k, mode)
     if resolved == "incremental":
-        return _backup_incremental(k, out, with_runs=with_runs)
+        return _backup_incremental(k, out, with_runs=with_runs,
+                                   include_secrets=include_secrets,
+                                   secrets_home=secrets_home)
     for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
         target = db.connect(out / name)
         conn.backup(target)
@@ -688,10 +1071,14 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
     # THE AOS RUNTIME STORES ARE PART OF THE INSTANCE, NOT DERIVED SCRATCH. A restore
     # without them loses what the kernel admitted (budgets, frozen command ids) and
     # what it validated, so the next claim after a restore can repeat a side effect
-    # or re-open a circuit the backup had already learned. Copied with SQLite's own
-    # backup API so a WAL reader sees a consistent database.
-    for name in ("budgets.sqlite3", "validation_cache.sqlite3", "commands.sqlite3",
-                 "claims.sqlite3"):
+    # or re-open a circuit the backup had already learned. ALL SIX ride every backup —
+    # the 2026-12 audit found circuit/rate_limits silently absent from both modes.
+    # Copied with SQLite's own backup API so a WAL reader sees a consistent database.
+    dbs_out = out / "dbs"
+    dbs_out.mkdir()
+    dbs: dict[str, dict] = {}
+    home_root = k.home.root
+    for name in RUNTIME_AUX_STORES:
         src = k.home.runtime_dir / name
         if not src.exists():
             continue
@@ -702,6 +1089,30 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
         finally:
             source.close()
             target.close()
+    # Every OTHER database the instance holds gets the same consistent snapshot under
+    # `dbs/` at its home-relative path — trajectory.db, ad/index.db, the var/db shards,
+    # venture- and service-internal stores. The tree copies below still carry the raw
+    # files; `_restore_dbs` overwrites them with these snapshots and drops stale WAL
+    # sidecars, so the restore is never a half-copied database.
+    covered: set[str] = set()
+    for conn_path in (Path(k.work_db_path), k.home.memory_db):
+        try:
+            covered.add(conn_path.resolve().relative_to(home_root.resolve()).as_posix())
+        except (ValueError, OSError):
+            pass
+    try:
+        exclude_prefix = out.resolve().relative_to(home_root.resolve()).as_posix()
+    except (ValueError, OSError):
+        exclude_prefix = None
+    for rel in _discover_dbs(k, covered=covered, exclude_prefix=exclude_prefix):
+        src = home_root / rel
+        if not src.is_file():
+            continue
+        dst = dbs_out / rel
+        via = _snapshot_file_db(src, dst)
+        dbs[rel] = {"bytes": dst.stat().st_size, "via": via}
+    if dbs_out.exists() and not any(dbs_out.iterdir()):
+        dbs_out.rmdir()
     if k.home.config_file.exists():
         shutil.copy2(k.home.config_file, out / "holon.toml")
     # The dashboard bot's token. It is instance state -- `$HOLON_HOME/telegram.json`, outside
@@ -721,6 +1132,12 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
         if token_src.exists():
             shutil.copy2(token_src, out / "telegram.json")
             break
+    # The credential stores — `~/.config/holon/` and `web_auth.json` — under `secrets/`
+    # at 0700/0600, encrypted at rest when HOLON_BACKUP_SECRETS_RECIPIENT is set. This is
+    # the fix for the audit's P0: a restore that cannot sign as the Chair is not a
+    # restore of this organization. `--no-secrets` is the deliberate exclusion.
+    secrets_mode = _stage_secrets(k, out, include=include_secrets,
+                                  secrets_home=secrets_home)
     trees = _trees(k, with_runs)
     carried, failures = [], []
     # PER-FILE DENIALS, not per-tree: one harness session cache the operator cannot open must not
@@ -779,14 +1196,18 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
         "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
                        for db, conn in (("work", k.wconn), ("memory", k.mconn))},
         "trees": carried,
+        "dbs": dbs,
+        "secrets_bundle_mode": secrets_mode,
         "files": {str(p.relative_to(out)): _sha(p) for p in files},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"path": str(out), "files": len(files), "links": len(links), "complete": not failures,
-            "failed_trees": len(failures), "failures": failures}
+            "failed_trees": len(failures), "failures": failures,
+            "dbs": len(dbs), "secrets_bundle_mode": secrets_mode}
 
 
-def _restore_incremental(k, src_p: Path, check: dict) -> dict:
+def _restore_incremental(k, src_p: Path, check: dict, *,
+                         secrets_home: Path | None = None) -> dict:
     """Restore an incremental (git-first) backup.
 
     Trees land exactly as the full mode's do (the manifest's `trees` names only
@@ -813,37 +1234,7 @@ def _restore_incremental(k, src_p: Path, check: dict) -> dict:
                     p.unlink()
             shutil.copytree(src_p / t, dst, ignore=shutil.ignore_patterns(*SKIP_FILES),
                             dirs_exist_ok=True, symlinks=True)
-    work_rel = Path(k.work_db_path).resolve().relative_to(root.resolve()).as_posix() \
-        if Path(k.work_db_path).resolve().is_relative_to(root.resolve()) else None
-    mem_rel = k.home.memory_db.resolve().relative_to(root.resolve()).as_posix() \
-        if k.home.memory_db.resolve().is_relative_to(root.resolve()) else None
-    restored_dbs: list[str] = []
-    dbs_dir = src_p / "dbs"
-    if dbs_dir.is_dir():
-        # `.db` shards AND `.sqlite3` runtime aux stores both land under `dbs/`
-        # at their home-relative path — the suffix set must match what
-        # `_backup_incremental` writes or an aux store restores as nothing.
-        snaps = [p for p in sorted(dbs_dir.rglob("*"))
-                 if p.is_file() and p.suffix in (".db", ".sqlite3")]
-        for snap in snaps:
-            rel = snap.relative_to(dbs_dir).as_posix()
-            src_conn = db.connect(snap)
-            try:
-                if rel == work_rel:
-                    src_conn.backup(k.wconn)
-                elif rel == mem_rel:
-                    src_conn.backup(k.mconn)
-                else:
-                    dst_path = root / rel
-                    dst_path.parent.mkdir(parents=True, exist_ok=True)
-                    dst_conn = db.connect(dst_path)
-                    try:
-                        src_conn.backup(dst_conn)
-                    finally:
-                        dst_conn.close()
-                restored_dbs.append(rel)
-            finally:
-                src_conn.close()
+    restored_dbs = _restore_dbs(k, src_p, src_p / "dbs")
     if (src_p / "holon.toml").exists():
         shutil.copy2(src_p / "holon.toml", k.home.config_file)
     if (src_p / "telegram.json").exists():
@@ -852,7 +1243,9 @@ def _restore_incremental(k, src_p: Path, check: dict) -> dict:
             (k.home.root / "telegram.json").chmod(0o600)
         except OSError:
             pass
-    failures = manifest.get("failures") or []
+    _, secrets_notes = _extract_secrets(src_p, k, secrets_home=secrets_home)
+    failures = list(manifest.get("failures") or [])
+    failures.extend(secrets_notes)
     return {"restored_from": str(src_p), "instance_id": manifest["instance_id"],
             "mode": "incremental", "dbs": restored_dbs,
             "repos": sorted((manifest.get("repos") or {}).keys()),
@@ -866,7 +1259,7 @@ def verify(src: str) -> dict:
     return {"manifest": manifest, "corrupt": bad}
 
 
-def restore(k, src: str) -> dict:
+def restore(k, src: str, *, secrets_home: Path | None = None) -> dict:
     """Restore into the open instance. The TREES come first, the DATABASES last.
 
     The order is the fix, not a detail. A tree copy can raise -- and the tree this instance
@@ -885,7 +1278,7 @@ def restore(k, src: str) -> dict:
     if check["corrupt"]:
         raise ValueError(f"backup is corrupt: {check['corrupt'][:5]}")
     if (check["manifest"].get("mode") or "full") == "incremental":
-        return _restore_incremental(k, src_p, check)
+        return _restore_incremental(k, src_p, check, secrets_home=secrets_home)
     # parents before children: a restore that handled `operations` before `operations/disk-usage`
     # would wipe the child it had just restored.
     trees = sorted(set((check["manifest"].get("trees") or list(TREES)) + ["execution/runtime/runs"]),
@@ -913,6 +1306,29 @@ def restore(k, src: str) -> dict:
         source = db.connect(src_p / name)
         source.backup(conn)
         source.close()
+    # The runtime aux stores sit at the backup ROOT in full mode (incremental mode
+    # carries them under `dbs/`). Until 2026-12-21 this loop did not exist: the files
+    # were copied into every backup and never restored — the same silent-loss shape
+    # as the missing `circuit`/`rate_limits` stores.
+    for name in RUNTIME_AUX_STORES:
+        aux_src = src_p / name
+        if not aux_src.exists():
+            continue
+        aux_dst = k.home.runtime_dir / name
+        aux_dst.parent.mkdir(parents=True, exist_ok=True)
+        source = db.connect(aux_src)
+        target = db.connect(aux_dst)
+        try:
+            source.backup(target)
+        finally:
+            source.close()
+            target.close()
+    # Every other database the backup snapshotted under `dbs/` lands at its
+    # home-relative path through the same online API — AFTER the tree copies, so a
+    # raw `.db`/`-wal` the trees carried is overwritten by the consistent snapshot
+    # and its dead sidecars are dropped. Older backups have no `dbs/` and restore
+    # exactly as before.
+    restored_dbs = _restore_dbs(k, src_p, src_p / "dbs")
     if (src_p / "holon.toml").exists():
         shutil.copy2(src_p / "holon.toml", k.home.config_file)
     # ...and the dashboard token beside it, so a restored instance can still reach the Chair.
@@ -923,12 +1339,17 @@ def restore(k, src: str) -> dict:
             (k.home.root / "telegram.json").chmod(0o600)
         except OSError:
             pass
+    # The credential bundle — `~/.config/holon/` and `web_auth.json` — back to its
+    # homes at 0600. An undecryptable bundle is a reported note, not a refusal.
+    _, secrets_notes = _extract_secrets(src_p, k, secrets_home=secrets_home)
     # The manifest says whether every tree was carried, and WHICH ones failed. A restore that
     # ignores it reports success for a copy that is missing a tree: the tree that failed keeps
     # its LIVE copy (it was never carried, so it was never replaced), so the instance is a mix
     # of two timelines and the operator believes it is whole. It is a REPORT, not a refusal --
     # refusing would leave the operator with no restore at all, and the backup is the last line
     # of defence.
-    failures = check["manifest"].get("failures") or []
+    failures = list(check["manifest"].get("failures") or [])
+    failures.extend(secrets_notes)
     return {"restored_from": str(src_p), "instance_id": check["manifest"]["instance_id"],
+            "dbs": restored_dbs,
             "partial": bool(failures), "failures": failures}
