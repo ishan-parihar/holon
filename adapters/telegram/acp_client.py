@@ -602,7 +602,7 @@ class AcpClient:
         `execute_enter` takes around a driver launch. Armature failure disarms
         honestly — `s.guard` stays None and no wall is pretended."""
         med = s.context
-        if med is None or med.altitude in ("", "chair") or not med.guard_roots:
+        if med is None or med.altitude in ("", CHAIR) or not med.guard_roots:
             return
         try:
             from holon.execution import policy as pol
