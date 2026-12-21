@@ -29,6 +29,7 @@ if __package__:
 from holon.ux import web_console as wc  # noqa: E402
 from adapters.web.api import actions, events, projections  # noqa: E402
 from adapters.web.api import evolution as evo_proj  # noqa: E402
+from adapters.web.api import plugins as plugins_proj  # noqa: E402
 from adapters.web.http_auth import AuthMixin, _State  # noqa: E402
 
 _DIST = Path(__file__).resolve().parent / "dist"
@@ -150,6 +151,22 @@ class Handler(AuthMixin, BaseHTTPRequestHandler):
             if doc is None:
                 return self._err(404, "not_found", f"no such scope {scope!r}")
             return self._json(200, doc)
+        # /api/v1/plugins and /api/v1/plugins/<id>/panes/<pane> — read-only
+        # declarative plugin panes (Phase 19A). Same auth gate as every
+        # /api/v1/* read; the loader jails every source_file itself.
+        if len(parts) >= 3 and parts[2] == "plugins":
+            if len(parts) == 3:
+                return self._json(200, plugins_proj.list_plugins(home))
+            if len(parts) == 6 and parts[4] == "panes":
+                try:
+                    return self._json(200, plugins_proj.pane(
+                        home, parts[3], parts[5]))
+                except plugins_proj.PaneError as exc:
+                    return self._err(exc.status, exc.code, exc.message)
+                except Exception as exc:
+                    return self._err(500, "projection_failed",
+                                     f"{type(exc).__name__}: {exc}")
+            return self._err(404, "not_found", f"no such endpoint {path!r}")
         name = parts[2] if len(parts) >= 3 else ""
         fn = self._V1_GET.get(name)
         if fn is None:

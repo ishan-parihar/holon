@@ -1,7 +1,8 @@
 import type {
   ActResult, AlertItem, AlertsDoc, ContractsDoc, Deck,
   EvolutionDoc, Health, ObjectivesDoc, RunsDoc, TopologyDoc,
-  TopologyScope, ActionsDoc, ApiError as ApiErrorBody, BriefPayload
+  TopologyScope, ActionsDoc, ApiError as ApiErrorBody, BriefPayload,
+  PluginsDoc, PluginPaneDoc
 } from './types';
 
 export class ApiError extends Error {
@@ -63,6 +64,10 @@ export const api = {
     if (process) p.set('process', process);
     return req<BriefPayload>(`/api/v1/brief?${p}`);
   },
+  plugins: () => req<PluginsDoc>('/api/v1/plugins'),
+  pluginPane: (pluginId: string, paneId: string) =>
+    req<PluginPaneDoc>(
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/panes/${encodeURIComponent(paneId)}`),
   session: () => req<SessionInfo>('/api/session'),
   act: async (action: string, params: Record<string, unknown>, sessionToken: string) => {
     const res = await fetch('/api/v1/act', {

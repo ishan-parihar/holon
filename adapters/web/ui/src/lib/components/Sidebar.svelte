@@ -8,7 +8,8 @@
     { href: '/contracts', label: 'Permits', icon: '§' },
     { href: '/topology', label: 'Topology', icon: '⌘' },
     { href: '/evolution', label: 'Evolution', icon: '↻' },
-    { href: '/runs', label: 'Runs', icon: '▶' }
+    { href: '/runs', label: 'Runs', icon: '▶' },
+    { href: '/plugins', label: 'Plugins', icon: '⬡' }
   ];
 
   let { open = false }: { open?: boolean } = $props();

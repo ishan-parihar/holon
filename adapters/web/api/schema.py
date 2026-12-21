@@ -53,6 +53,10 @@ ENDPOINTS: list[dict] = [
      "params": {"altitude": "ceo|hod|employee", "dept": "string?",
                 "process": "string?", "budget": "int?"},
      "returns": "BriefPayload"},
+    {"method": "GET", "path": "/api/v1/plugins", "auth": _CHAIR,
+     "returns": "PluginsDoc"},
+    {"method": "GET", "path": "/api/v1/plugins/{plugin_id}/panes/{pane_id}",
+     "auth": _CHAIR, "returns": "PluginPaneDoc"},
     {"method": "GET", "path": "/api/v1/actions", "auth": _CHAIR,
      "returns": "ActionsDoc"},
     {"method": "GET", "path": "/api/v1/events", "auth": _CHAIR,
@@ -240,6 +244,20 @@ export interface BriefPayload { markdown?: string; payload?: unknown;
                                markdown_chars?: number; budget_chars?: number;
                                altitude?: string; scope?: string;
                                [key: string]: unknown }
+export interface PluginPaneMeta {
+  id: string; title: string;
+  kind: "metrics" | "table" | "markdown" | "json";
+  source_kind: "plugin" | "state"; available: boolean;
+}
+export interface PluginRow {
+  id: string; version?: string | null; kind?: string | null; ok: boolean;
+  panes: PluginPaneMeta[];
+}
+export interface PluginsDoc { plugins: PluginRow[] }
+export interface PluginPaneDoc {
+  plugin: string; pane: PluginPaneMeta; available: boolean;
+  reason?: string; error?: string; data?: unknown;
+}
 export interface ActionSpec { token: string; confirm: boolean; scope: boolean;
                               desc: string }
 export interface ActionsDoc { actions: ActionSpec[] }
