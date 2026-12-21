@@ -303,7 +303,10 @@ class OverStdio(KernelCase):
         t = self.add(dept="eng")
         self.k.memory.add_item("dept:eng", "fact", "Greeting files live at the repository root", "test")
         c = self.k.claim("plan", self.hod)
-        other = self.k.claim("plan", self.hod, task_id=self.add("other", dept="eng")["id"])
+        # a workdir is single-flight: the first claim's run still holds self.workdir
+        other_dir = self.tmp / "other-work"; other_dir.mkdir()
+        other = self.k.claim("plan", self.hod,
+                             task_id=self.add("other", dept="eng", workdir=str(other_dir))["id"])
         env = {"HOLON_RUN_TOKEN": c.token, "HOLON_CHAIR_KEY_FILE": str(self.tmp / "absent.key")}
         (who_err, who), (s_err, found), (o_err, _), (sub_err, sub) = self.session(
             env, ("holon_whoami", {}), ("holon_memory_search", {"query": "greeting files"}),
@@ -496,7 +499,10 @@ class ArgumentNames(OverStdio):
         self.k.auth.init_chair_key()
         t = self.add(dept="eng")
         c = self.k.claim("plan", self.hod)
-        other = self.k.claim("plan", self.hod, task_id=self.add("other", dept="eng")["id"])
+        # a workdir is single-flight: the first claim's run still holds self.workdir
+        other_dir = self.tmp / "other-work"; other_dir.mkdir()
+        other = self.k.claim("plan", self.hod,
+                             task_id=self.add("other", dept="eng", workdir=str(other_dir))["id"])
         env = {"HOLON_RUN_TOKEN": other.token, "HOLON_CHAIR_KEY_FILE": str(self.tmp / "absent.key")}
         (err, text), = self.session(env, ("holon_submit", {"run_id": other.run["id"],
                                                       "result": self.plan_env()}))

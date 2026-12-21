@@ -101,7 +101,10 @@ class Security(KernelCase):
         t = self.add(dept="eng")
         _, mine, _ = self.cli("claim", "--as", self.hod, "--stage", "plan")
         (self.home.run_dir(mine["run_id"]) / "result.json").write_text(json.dumps(self.plan_env()))
-        other = self.k.claim("plan", self.hod, task_id=self.add("second", dept="eng")["id"])
+        # a workdir is single-flight: `mine`'s run still holds self.workdir
+        second_dir = self.tmp / "second-work"; second_dir.mkdir()
+        other = self.k.claim("plan", self.hod,
+                             task_id=self.add("second", dept="eng", workdir=str(second_dir))["id"])
         tok = {"HOLON_RUN_TOKEN": mine["token"], "HOLON_CHAIR_KEY_FILE": str(self.tmp / "missing.key")}
         self.assertEqual(self.cli("submit", other.run["id"], **tok)[0], 4, "a token covers only its own run")
         self.assertEqual(self.cli("run", "heartbeat", mine["run_id"], **tok)[0], 0)
