@@ -266,6 +266,37 @@ class KernelOnlyMemoryBoundary(KernelCase):
         self.assertTrue(infos, "the seal is classified, not silent")
         self.assertTrue(all(f["severity"] == "info" for f in infos), infos)
 
+    def test_probe_unreadable_memory_dir_is_info_but_real_fault_errors(self):
+        """The runner probe's `unreadable` list is the emitter the live
+        instance actually paged on: `_isolation` must apply the same
+        `kernel_only_dirs` classification `_capability_reach` does."""
+        from holon.integrity import doctor
+        memdir = self.k.home.memory_db.parent
+        decoy = self.k.home.root / "var" / "needs-read"
+        decoy.mkdir(parents=True, exist_ok=True)
+        probe_result = {
+            "user": getpass.getuser(), "error": "",
+            "readable_secrets": [], "unwritable": [],
+            "unreadable": [str(memdir), str(decoy)],
+        }
+        out = []
+
+        def add(severity, check, message, **extra):
+            out.append({"severity": severity, "check": check,
+                        "message": message, **extra})
+
+        with mock.patch.object(isolation, "probe", return_value=probe_result):
+            doctor._isolation(self.k, add)
+        reach = [f for f in out if f["check"] == "isolation.reach"]
+        self.assertTrue(any(f["severity"] == "info" and "intentional_kernel_only" in f["message"]
+                            and "memory" in f["message"] for f in reach),
+                        f"sealed memory dir must downgrade to info: {reach}")
+        self.assertTrue(any(f["severity"] == "error" and "needs-read" in f["message"]
+                            for f in reach),
+                        f"a genuinely unreadable path must still error: {reach}")
+        self.assertFalse(any(f["severity"] == "error" and "memory" in f["message"]
+                             for f in reach), reach)
+
 
 if __name__ == "__main__":
     unittest.main()
