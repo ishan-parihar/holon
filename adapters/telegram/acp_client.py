@@ -36,9 +36,11 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from holon.core.vocab import CHAIR, POSTURE, ROLE_STAGES
 
@@ -347,15 +349,57 @@ class _JsonRpc:
         return out
 
 
+@dataclass
+class SessionContext:
+    """The `holon enter` governance surface, carried to one ACP session (Wave-3 B.2).
+
+    A conversational `/as` turn used to reach the runtime with NOTHING: no brief, no
+    policy, no altitude, no record — the same capability `holon enter` wraps a driver
+    launch in, minus every layer that makes it governed. This is the payload the
+    adapter's mediator compiles per `(thread, employee)`; the client persists it,
+    injects it as the session's first-prompt context, and enforces the guardrail
+    wall around every turn.
+
+    `HOLON_*` env CANNOT ride here: one ACP runtime is one subprocess for every
+    session, so per-session env does not exist on this transport. The values travel
+    inside the injected context block and `policy.json` instead — the enforcement
+    layers that matter (the `_auto_option` permission gate and the guardrail wall)
+    do not read env.
+    """
+    session_id: str
+    employee: str
+    altitude: str
+    scope: str = ""
+    dept: str = ""
+    process_id: str = ""
+    driver: str = "telegram_acp"
+    surface: str = "telegram_acp"
+    brief_markdown: str = ""
+    brief_payload: dict = field(default_factory=dict)
+    policy: dict = field(default_factory=dict)
+    session_dir: str = ""
+    workdir: str = ""
+    guard_roots: list = field(default_factory=list)
+    home: str = ""
+    started_at: str = ""
+
+
 class AcpClient:
     """One agent runtime, and the conversations it holds.
 
     NOT a session per object: a `Session` is one `(thread, employee)` pair, and a client is one
     runtime. The two are separate so a reused thread (`/as` re-pointing a conversation at another
     agent) closes the old session and opens a new one without re-spawning the binary.
+
+    `mediator` is an optional callable `(employee, roles, key) -> SessionContext|None`:
+    the adapter's bridge to the same brief/policy/guardrail surface `holon enter`
+    compiles. A mediator that raises or returns None leaves the session unmediated —
+    the conversation still works, it just carries no governance context (the same
+    fail-open the surface had before; the permission gate still applies).
     """
 
-    def __init__(self, command=None, cwd: str = "/tmp", max_sessions: int = 8):
+    def __init__(self, command=None, cwd: str = "/tmp", max_sessions: int = 8,
+                 mediator=None, home: str | None = None):
         # A STRING IS A COMMAND LINE, NOT A SEQUENCE OF CHARACTERS. `tuple("jcode acp")` is
         # `('j','c','o','d','e',...)`, so a caller passing the config value straight through got a
         # spawn of the single character `j`. Measured 2026-11-24: the adapter's first wiring of
@@ -371,6 +415,8 @@ class AcpClient:
         # "idle sessions evict oldest-first; a live one never does" while `_sessions` was an
         # unbounded dict no code ever trimmed. A burst of topics could exhaust the runtime.
         self._max_sessions = max(1, int(max_sessions or 1))
+        self._mediator = mediator
+        self._home = str(home) if home else ""
 
     # ── the wire ──────────────────────────────────────────────────────────
     # Both are the protocol, not the client's state, so they live at module level and are
@@ -485,14 +531,148 @@ class AcpClient:
             return got
         if self._rpc is None:
             self.start()
-        res = self._rpc.request("session/new", {"cwd": self._cwd, "mcpServers": []})
+        med = self._mediate(key, employee, roles)
+        # THE SESSION'S OWN WORKDIR. `session/new` takes a cwd, so a mediated session opens
+        # in the scope repo the brief was compiled for rather than the client's default.
+        cwd = (med.workdir if med is not None and med.workdir else self._cwd)
+        res = self._rpc.request("session/new", {"cwd": cwd, "mcpServers": []})
         sid = res.get("sessionId")
         if not sid:
             raise AcpError("the runtime answered session/new with no sessionId")
         s = Session(client=self, session_id=sid, employee=employee, roles=roles)
+        s.context = med
+        if med is not None:
+            self._open_guard(s)
         self._evict_one()
         self._sessions[k] = s
         return s
+
+    # ── mediation (Wave-3 B.2): the `holon enter` surface for `/as` ──────
+    def _mediate(self, key: str, employee: str, roles) -> "SessionContext | None":
+        """Ask the adapter for this session's governance context. Never raises: a
+        mediation failure must not cost the reader their conversation — it costs the
+        context, and the permission gate still stands behind it."""
+        if self._mediator is None:
+            return None
+        try:
+            med = self._mediator(employee, roles, key)
+        except Exception as e:
+            print(f"acp_client: mediation for {employee} failed: {e}", file=sys.stderr)
+            return None
+        if med is None:
+            return None
+        if not med.home:
+            med.home = self._home
+        self._persist_context(med)
+        self._log_session(med, "start")
+        return med
+
+    def _persist_context(self, med: "SessionContext") -> None:
+        """BRIEF.md / brief.json / policy.json / session.json under var/sessions/<id>/ —
+        the same artifacts `holon enter` leaves, in the same place, so `holon` readers
+        (the Sessions tab, `sessions.jsonl` tailers) see one shape."""
+        try:
+            sdir = Path(med.session_dir)
+            if not str(med.session_dir):
+                return
+            sdir.mkdir(parents=True, exist_ok=True)
+            if med.brief_markdown:
+                (sdir / "BRIEF.md").write_text(med.brief_markdown, encoding="utf-8")
+            if med.brief_payload:
+                (sdir / "brief.json").write_text(
+                    json.dumps(med.brief_payload, indent=2, sort_keys=True, default=str),
+                    encoding="utf-8")
+            (sdir / "policy.json").write_text(
+                json.dumps(med.policy, indent=2, sort_keys=True, default=str),
+                encoding="utf-8")
+            (sdir / "session.json").write_text(json.dumps({
+                "session_id": med.session_id, "driver": med.driver,
+                "surface": med.surface, "employee": med.employee,
+                "altitude": med.altitude, "scope": med.scope,
+                "workdir": med.workdir, "started_at": med.started_at,
+                "ended_at": None, "exit_code": None, "duration_s": None,
+                "guardrail_breaches": [],
+            }, indent=2), encoding="utf-8")
+        except OSError as e:
+            print(f"acp_client: could not persist session context: {e}", file=sys.stderr)
+
+    def _open_guard(self, s: "Session") -> None:
+        """Arm the guardrail wall for a mediated session: preimage + baseline snapshot
+        of every denied-glob file under the guard roots, exactly the pair
+        `execute_enter` takes around a driver launch. Armature failure disarms
+        honestly — `s.guard` stays None and no wall is pretended."""
+        med = s.context
+        if med is None or med.altitude in ("", "chair") or not med.guard_roots:
+            return
+        try:
+            from holon.execution import policy as pol
+            from holon.execution.kernel_lib import _snapshot
+            roots = [Path(r) for r in med.guard_roots]
+            sdir = Path(med.session_dir)
+            pre_dir = sdir / "preimage"
+            pol.guardrail_preimage(roots, med.altitude, pre_dir)
+            match = pol.surface_matcher(med.altitude)
+            pre, _capped = _snapshot(roots, interesting=match, followlinks=False)
+            s.guard = {"roots": roots, "pre": pre, "match": match,
+                       "preimage_dir": pre_dir,
+                       "quarantine_dir": sdir / "quarantine",
+                       "workdir": Path(med.workdir) if med.workdir else (roots[0] if roots else None)}
+        except Exception as e:
+            print(f"acp_client: guardrail armature failed for {med.session_id}: {e}",
+                  file=sys.stderr)
+            s.guard = None
+
+    def _enforce_guard(self, s: "Session") -> list:
+        """The post-turn wall: diff the guarded roots, revert+quarantine denied-path
+        writes, and return the violations (empty when clean or unarmed). Runs after
+        EVERY turn — a mediated session is long-lived, so the window is per-turn,
+        not per-launch."""
+        g = getattr(s, "guard", None)
+        med = getattr(s, "context", None)
+        if not g or med is None:
+            return []
+        try:
+            from holon.execution import policy as pol
+            from holon.execution.kernel_lib import _snapshot
+            post, _capped = _snapshot(g["roots"], interesting=g["match"], followlinks=False)
+            breach = pol.enforce_guardrail_snapshot(
+                med.session_id, med.altitude, g["pre"], post,
+                g["workdir"] or g["roots"][0], g["quarantine_dir"],
+                roots=g["roots"], preimage_dir=g["preimage_dir"])
+            # The baseline re-anchors to the POST-ENFORCEMENT tree, not to `post`:
+            # `post` was taken before the wall reverted and quarantined, so anchoring
+            # to it would re-report the same tamper every turn (a restored file's
+            # mtime is the preimage's, which `post` never saw).
+            g["pre"], _capped = _snapshot(g["roots"], interesting=g["match"],
+                                          followlinks=False)
+            if not breach:
+                return []
+            return list(breach.get("violations") or [])
+        except Exception as e:
+            print(f"acp_client: guardrail check failed for {med.session_id}: {e}",
+                  file=sys.stderr)
+            return [{"path": "<snapshot>", "rule": "guardrail:error", "reason": str(e)}]
+
+    def _log_session(self, med: "SessionContext", event: str, **extra) -> None:
+        """One line per lifecycle event on `$HOLON_HOME/var/sessions/sessions.jsonl`,
+        tagged `surface="telegram_acp"` — the same ledger `holon enter` writes, so the
+        Sessions tab sees conversational sessions beside launched ones."""
+        if not med.home:
+            return
+        try:
+            log = Path(med.home) / "var" / "sessions" / "sessions.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            rec = {"session_id": med.session_id, "driver": med.driver,
+                   "surface": med.surface, "event": event,
+                   "employee": med.employee, "altitude": med.altitude,
+                   "scope": med.scope, "dept": med.dept, "process": med.process_id,
+                   "workdir": med.workdir, "ts": time.strftime(
+                       "%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            rec.update(extra)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+        except OSError as e:
+            print(f"acp_client: session log write failed: {e}", file=sys.stderr)
 
     def _evict_one(self) -> int:
         """Drop the oldest session nobody is using. A busy session is never dropped.
@@ -559,6 +739,14 @@ class Session:
         self.scope = scope_for(roles)
         self.busy = False
         self.last_used = time.time()
+        # Mediation (Wave-3 B.2): set by `AcpClient.session` when the adapter supplied a
+        # SessionContext; None means the session runs exactly as it always has.
+        self.context = None
+        self.guard = None
+        self._context_sent = False
+        self.turns = 0
+        self.guardrail_breaches: list = []
+        self._started = time.time()
 
     def turn(self, text: str, timeout: float = 120.0) -> str:
         """One turn: the sentence in, the agent's own reply out.
@@ -583,16 +771,25 @@ class Session:
         #
         # The reader thread queues notifications while this blocks, so draining AFTER the result
         # yields everything the turn produced, in order, with no polling loop to race.
+        # THE MEDIATED FIRST TURN CARRIES THE BRIEF. `session/new` has no system-prompt
+        # channel on this runtime, so the governance context rides the first prompt —
+        # once per session, never per turn. The block names the policy artifact and the
+        # HOLON_* values the env cannot carry (one runtime process, many sessions).
+        prompt_text = text
+        if self.context is not None and not self._context_sent:
+            self._context_sent = True
+            prompt_text = self._context_block() + "\n\n" + text
         self.busy = True
         try:
             rpc.request("session/prompt", {
                 "sessionId": self.session_id,
-                "prompt": [{"type": "text", "text": text}],
+                "prompt": [{"type": "text", "text": prompt_text}],
             }, timeout=timeout)
         except AcpError:
             # A runtime that died mid-turn must not lose the text it already streamed; the
             # chunks below are the honest partial answer, and the caller decides what to do.
             pass
+        self.turns += 1
         texts: list[str] = []
         self.last_tool = ""
         for m in rpc.drain_notifications():
@@ -608,9 +805,65 @@ class Session:
                     if getattr(ev, "title", ""):
                         self.last_tool = str(ev.title)
         self.busy = False
-        return "".join(texts).strip()
+        reply = "".join(texts).strip()
+        enforce = getattr(self.client, "_enforce_guard", None)
+        breaches = enforce(self) if enforce else []
+        if breaches:
+            self.guardrail_breaches.extend(breaches)
+            names = ", ".join(sorted({str(b.get("rel") or b.get("path") or "?")
+                                      for b in breaches})[:4])
+            reply += (f"\n\n_Guardrail: a write under a denied path was reverted"
+                      f" ({names}). The attempt is on the record._")
+        return reply
+
+    def _context_block(self) -> str:
+        """The first-prompt governance block: who this session is, its altitude and
+        denied globs, where its policy artifact lives, and the compiled brief v2."""
+        med = self.context
+        pol = med.policy or {}
+        lines = [
+            "[Holon session context — read before answering]",
+            f"You are `{med.employee}` at altitude `{med.altitude}`, scope `{med.scope or 'holding'}`"
+            + (f", department `{med.dept}`" if med.dept else "")
+            + (f", owned process `{med.process_id}`" if med.process_id else "")
+            + f". Session `{med.session_id}` (surface: Telegram `/as`).",
+            f"Policy artifact: {pol.get('policy_path') or '(none)'} — denied write globs: "
+            + ", ".join(f"`{g}`" for g in (pol.get("denied_write_globs") or [])[:12] or ["(see policy.json)"]),
+            "HOLON_SESSION_ID=" + med.session_id,
+            "HOLON_ACTOR_ALTITUDE=" + str(med.altitude),
+            "HOLON_DEPT=" + str(med.dept or ""),
+            "HOLON_PROCESS=" + str(med.process_id or ""),
+        ]
+        if med.brief_markdown:
+            lines += ["", med.brief_markdown]
+        return "\n".join(lines)
 
     def close(self) -> None:
+        med = getattr(self, "context", None)
+        if med is not None:
+            # One last wall pass: a turn's tail can write after its reply was read.
+            enforce = getattr(self.client, "_enforce_guard", None)
+            breaches = enforce(self) if enforce else []
+            if breaches:
+                self.guardrail_breaches.extend(breaches)
+            log = getattr(self.client, "_log_session", None)
+            if log is not None:
+                log(med, "end", ended_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    duration_s=round(time.time() - self._started, 3), turns=self.turns,
+                    guardrail_breaches=self.guardrail_breaches[:20])
+            try:
+                sdir = Path(med.session_dir)
+                rec_path = sdir / "session.json"
+                if rec_path.is_file():
+                    rec = json.loads(rec_path.read_text(encoding="utf-8"))
+                    rec.update({"ended_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                "duration_s": round(time.time() - self._started, 3),
+                                "turns": self.turns,
+                                "guardrail_breaches": self.guardrail_breaches[:20]})
+                    rec_path.write_text(json.dumps(rec, indent=2, default=str),
+                                        encoding="utf-8")
+            except Exception:
+                pass
         if self.client._rpc is None:
             return
         try:
