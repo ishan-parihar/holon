@@ -825,6 +825,52 @@ class Setup(KernelCase):
         self.assertEqual(denied_under, [],
                          f"paths under the declared read tree end denied: {denied_under}")
 
+    def test_every_capability_dir_is_traversable_even_when_not_in_reach(self):
+        """Measured live 2026-12-21: `doctor`'s `_capability_reach` sweep requires `x` on
+        every directory under `capabilities/` — a capability is path-addressed and `--x`
+        traverse is the blessed shape — but the plan's deny sweep fenced every child the
+        reach does not name with `---`. The two disagreed on any capability dir that is
+        not (yet) pooled: `Home.ensure()` recreates `capabilities/logbook` on every boot
+        as the fallback parent of the absent `logbook.db`, so the error returned after
+        every apply.
+
+        The fix is traverse, never read: a capability dir the reach does not name joins
+        the chain walk (`x` + default deny), so the agent can walk to a path it was
+        granted beneath it while the dir's own contents stay fenced."""
+        from holon.execution import isolation as iso
+        caps = self.home.root / "capabilities"
+        (caps / "kb").mkdir(parents=True, exist_ok=True)
+        stray = caps / "stray-store-parent"   # the shape Home.ensure() plants for a missing store
+        stray.mkdir()
+        (stray / "inner").mkdir()             # contents the reach does not name
+        me = getpass.getuser()
+        self.home.config_file.write_text(
+            self.pipeline + f'\n[isolation]\nagent_user = "{me}"\n'
+            f'reads = ["{caps / "kb"}"]\n')
+        self.k.close()
+        self.k = Kernel(self.home)
+        plan = iso.setup_plan(self.k)
+        agent = plan.get("agent_user") or me
+        # Final ACCESS mode per path, in command order (last write wins). Default ACLs
+        # ("-d") fence children, not the dir itself, so they do not decide this.
+        final: dict[str, str] = {}
+        for cmd in plan.get("acl") or []:
+            if cmd[0] != "setfacl" or "-m" not in cmd or "-d" in cmd:
+                continue
+            spec = cmd[cmd.index("-m") + 1]
+            if not spec.startswith(f"u:{agent}:"):
+                continue
+            mode = spec.rsplit(":", 1)[-1]
+            for raw in cmd[cmd.index("-m") + 2:]:
+                final[str(Path(raw))] = mode
+        self.assertEqual(final.get(str(stray)), "x",
+                         "a capability dir outside the reach must end traversable (`x`), "
+                         "not fenced (`---`): doctor's reach sweep flags every dir under "
+                         "capabilities/ the agent cannot x")
+        # and the fence beneath it still holds: contents the reach does not name stay denied
+        self.assertEqual(final.get(str(stray / "inner")), "---",
+                         "traverse on the dir must not open its contents")
+
     def test_the_plan_keeps_the_deny_sweep_off_walked_chain_dirs(self):
         """Measured live 2026-10-30: the harness died at exit 127 (libonnxruntime.so.1) with the
         library directory fully granted, because the deny sweep left `user:<agent>:---` on the

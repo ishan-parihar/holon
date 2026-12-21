@@ -1238,6 +1238,24 @@ def setup_plan(k) -> dict:
         if h.is_relative_to(top):
             chains |= set(_chain(h, top))
         chains.add(h)   # the hop itself is walked through, wherever it lives
+    # **EVERY DIRECTORY UNDER `capabilities/` IS PATH-ADDRESSED: TRAVERSE, NEVER READ.**
+    # doctor's `_capability_reach` sweep requires `x` on each direct child — a capability is
+    # addressed by path and `--x` is the blessed shape — while the deny sweep below fences
+    # every child the reach does not name with `---`. The two disagreed on any capability
+    # dir that is not (yet) pooled: measured live 2026-12-21, `Home.ensure()` recreates
+    # `capabilities/logbook` on every boot as the fallback parent of the absent
+    # `logbook.db`, so `isolation.reach` errors returned after every apply. Joining the
+    # chain walk grants `x` plus a default deny: the agent can walk to a granted path
+    # beneath the dir while the dir's own contents stay fenced by the sweep.
+    caps_root = k.home.root / "capabilities"
+    if caps_root.is_dir():
+        granted = {p for p, _ in targets}
+        for d in sorted(caps_root.iterdir()):
+            if not d.is_dir() or d.is_symlink() or d in chains or d in granted:
+                continue
+            if d.is_relative_to(top):
+                chains |= set(_chain(d, top))
+            chains.add(d)
     keep = chains | {p for p, _ in targets}
     acl: list[list[str]] = []
     # The repairs the AGENT must run: on the trees it owns, it is the only party that may set
