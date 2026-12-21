@@ -9,31 +9,43 @@
   let { children }: { children: Snippet } = $props();
 
   let authed = $state<boolean | null>(null);
+  let probeFails = $state(0);
   let mobileNav = $state(false);
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const onUnauth = () => { authed = false; bus.stop(); };
 
+  // 'unknown' is a TRANSIENT verdict (5xx/CF flap), not a logout: mapping it
+  // to the login gate dumps an authenticated chair at a password prompt that
+  // cannot work (lockscreen is off upstream — the gate cookie is the auth).
+  // Keep probing on a slow cadence; only 'no' shows LoginGate.
+  async function probe() {
+    const verdict = await authVerdict();
+    if (verdict === 'unknown') {
+      probeFails += 1;
+      retryTimer = setTimeout(probe, 2500);
+      return;
+    }
+    authed = verdict === 'yes';
+    if (authed) void bus.connect();
+  }
+
   onMount(() => {
     window.addEventListener('holon:unauth', onUnauth);
-    (async () => {
-      // /api/auth/status is the single source of truth: it distinguishes
-      // "lockscreen off, origin already vouched" from "JWT session required",
-      // and never produces the pre-auth EventSource 403 storm the old
-      // probe-then-connect flow caused on non-401 errors.
-      const verdict = await authVerdict();
-      authed = verdict === 'yes';
-      if (authed) void bus.connect();
-    })();
+    void probe();
   });
 
   onDestroy(() => {
     window.removeEventListener('holon:unauth', onUnauth);
+    if (retryTimer !== null) clearTimeout(retryTimer);
     bus.stop();
   });
 </script>
 
 {#if authed === null}
-  <div class="flex h-screen items-center justify-center text-sm text-slate-400">Loading…</div>
+  <div class="flex h-screen items-center justify-center text-sm text-slate-400">
+    {probeFails > 3 ? 'Connection trouble — retrying…' : 'Loading…'}
+  </div>
 {:else if authed === false}
   <LoginGate onauthed={() => { authed = true; void bus.connect(); }} />
 {:else}
