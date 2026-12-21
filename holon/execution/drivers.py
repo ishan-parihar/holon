@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import shlex
 import signal
@@ -240,6 +241,27 @@ def render(driver: Driver, brief: dict) -> tuple[str, str]:
     return cmd, cwd
 
 
+def agent_home(isolation: dict | None) -> str | None:
+    """The agent user's own home for an isolated run's HOME, or None.
+
+    `kernel_env` hands every run `os.environ["HOME"]` — the OPERATOR's. For a body the
+    runner spawns as the agent user that is wrong twice over. Measured live 2026-12-22:
+    a harness whose startup probes the service manager resolves `~/.config/systemd/user`
+    under the operator's home, takes EACCES on the private config tree (an lstat that is
+    not FileNotFoundError), and reports `service_manager_unavailable` — every run that
+    found no live gateway to attach to died in ~3 s. The same leak hands the agent the
+    operator's dotfile reach, which is the credential boundary isolation exists to hold.
+    The agent account is provisioned with `--create-home`, so its pw_dir exists; a driver
+    may still override HOME in its own [env], which is applied after this."""
+    name = (isolation or {}).get("agent_user")
+    if not name:
+        return None
+    try:
+        return pwd.getpwnam(name).pw_dir
+    except (KeyError, OSError):
+        return None
+
+
 def run_env(home: Home, brief: dict, token: str | None, broker: str | None = None) -> dict[str, str]:
     """The environment every push-mode run gets (docs/CONTRACT.md §1 lists it; `holon lint` checks that).
     Driver [env] values are formatted with the run's placeholders, so a driver can declare per-run
@@ -424,8 +446,11 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
     started = time.monotonic()
     if isolation:
         from holon.execution import agent_io as iso
-        env = {**run_env(home, brief, token, isolation["broker"]), **driver_env(driver, brief),
-               "PYTHONUNBUFFERED": "1"}
+        base = run_env(home, brief, token, isolation["broker"])
+        ahome = agent_home(isolation)
+        if ahome:
+            base["HOME"] = ahome
+        env = {**base, **driver_env(driver, brief), "PYTHONUNBUFFERED": "1"}
         exit_code, stdout, stderr = iso.run(isolation["runner"], cmd, cwd, env,
                                             deadline_for(driver, brief["stage"]), alive, alive_every_s)
     else:

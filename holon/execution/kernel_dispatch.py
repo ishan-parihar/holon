@@ -64,9 +64,12 @@ class DispatchMixin:
         except Exception:
             _alt = "emp"
         cmd, sandbox_status = drivers.sandbox_wrap(drv, cmd, cwd, brief, altitude=_alt)
-        env = {**drivers.run_env(self.home, brief, claimed.token,
-                                 self.isolation.get("broker") if self.isolation else None),
-               **drivers.driver_env(drv, brief), "PYTHONUNBUFFERED": "1"}
+        base_env = drivers.run_env(self.home, brief, claimed.token,
+                                   self.isolation.get("broker") if self.isolation else None)
+        ahome = drivers.agent_home(self.isolation)
+        if ahome:
+            base_env["HOME"] = ahome
+        env = {**base_env, **drivers.driver_env(drv, brief), "PYTHONUNBUFFERED": "1"}
         return {"run": claimed.run["id"], "stage": brief["stage"], "task": brief["task_id"],
                 "employee": employee_id, "driver": drv.name, "command": cmd, "cwd": cwd,
                 "env": env, "timeout_s": drv.timeout_s, "brief_md": brief["brief_md"],
