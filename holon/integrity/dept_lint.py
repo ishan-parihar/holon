@@ -52,8 +52,8 @@ _KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 
 
 def scope_root(home: Path, scope: str) -> tuple[Path, str]:
-    """Resolve `holding|venture:<slug>|service:<slug>` (or a bare registry slug)
-    to (repo_root, slug). Raises ValueError on unknown scopes."""
+    """Resolve `holding|venture:<slug>|service:<slug>|plugin:<slug>` (or a bare
+    registry slug) to (repo_root, slug). Raises ValueError on unknown scopes."""
     tp = TopologyPaths(home)
     if scope == "holding":
         return tp.holding, "holding"
@@ -63,17 +63,18 @@ def scope_root(home: Path, scope: str) -> tuple[Path, str]:
     if scope.startswith("service:"):
         slug = validate_slug(scope.split(":", 1)[1])
         return tp.service(slug), slug
+    if scope.startswith("plugin:"):
+        slug = validate_slug(scope.split(":", 1)[1])
+        return tp.plugin(slug), slug
     if scope.startswith("dept:"):
         slug = validate_slug(scope.split(":", 1)[1])
-        # A dept slug may name a venture or service; prefer venture, fall back.
-        v = tp.venture(slug)
-        if v.is_dir():
-            return v, slug
-        s = tp.service(slug)
-        if s.is_dir():
-            return s, slug
-        raise ValueError(f"no venture or service repo for dept `{slug}`")
-    raise ValueError(f"unknown scope `{scope}` (expected holding|venture:<slug>|service:<slug>)")
+        # A dept slug may name a venture, service, or plugin; prefer venture,
+        # then service, then plugin.
+        for parent in (tp.venture(slug), tp.service(slug), tp.plugin(slug)):
+            if parent.is_dir():
+                return parent, slug
+        raise ValueError(f"no venture, service or plugin repo for dept `{slug}`")
+    raise ValueError(f"unknown scope `{scope}` (expected holding|venture:<slug>|service:<slug>|plugin:<slug>)")
 
 
 def _finding(sev: str, rule_id: str, scope: str, *, path: str = "", message: str,
@@ -510,6 +511,8 @@ def _dept_scope(home: Path, dept_slug: str | None) -> str:
             return f"service:{slug}"
         if tp.venture(slug).is_dir():
             return f"venture:{slug}"
+        if tp.plugin(slug).is_dir():
+            return f"plugin:{slug}"
     except Exception:
         pass
     return f"venture:{slug}"
@@ -632,8 +635,11 @@ def build_runtime_snapshot(home: Path | str, scope: str | None = None) -> dict[s
             role, slug = "venture", scope.split(":", 1)[1]
         elif scope and scope.startswith("service:"):
             role, slug = "service", scope.split(":", 1)[1]
+        elif scope and scope.startswith("plugin:"):
+            role, slug = "plugin", scope.split(":", 1)[1]
         conn = (router.venture_db(slug, readonly=True) if role == "venture"
                 else router.service_db(slug, readonly=True) if role == "service"
+                else router.plugin_db(slug, readonly=True) if role == "plugin"
                 else router.holding_db(readonly=True))
     except Exception:
         return snap
@@ -755,7 +761,7 @@ def _schema_version(repo: Path) -> int:
 
 def lint_all(home: Path | str, *, runtime_snapshot: dict | None = None,
              run_genome: bool = True) -> dict[str, Any]:
-    """Lint every registered scope: holding + all ventures + all services."""
+    """Lint every registered scope: holding + all ventures + services + plugins."""
     home_p = Path(home)
     tp = TopologyPaths(home_p)
     scopes = ["holding"]
@@ -764,9 +770,11 @@ def lint_all(home: Path | str, *, runtime_snapshot: dict | None = None,
         reg = load_registry(home_p)
         scopes += [f"venture:{s}" for s in reg.members("ventures")]
         scopes += [f"service:{s}" for s in reg.members("services")]
+        scopes += [f"plugin:{s}" for s in reg.members("plugins")]
     except Exception:
         scopes += [f"venture:{p.name}" for p in sorted(tp.ventures.glob("*")) if p.is_dir()]
         scopes += [f"service:{p.name}" for p in sorted(tp.services.glob("*")) if p.is_dir()]
+        scopes += [f"plugin:{p.name}" for p in sorted(tp.plugins.glob("*")) if p.is_dir()]
     results = []
     for scope in scopes:
         try:
