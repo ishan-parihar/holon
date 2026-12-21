@@ -1578,3 +1578,75 @@ class CompliantAclSkip(unittest.TestCase):
         self.assertFalse(isolation._skip_compliant_acl(cmd))
         cmd2 = ["setfacl", "-R", "-m", f"u:{self.user}:rwX,m::rwx", str(self.root)]
         self.assertFalse(isolation._skip_compliant_acl(cmd2))
+
+
+class IsolatedRunHome(KernelCase):
+    """An isolated body's HOME is the AGENT user's, not the operator's.
+
+    Measured live 2026-12-22 on the Chair's instance: `kernel_env` hands every run
+    `os.environ["HOME"]` — the operator's — and the isolated branch of `drivers.run`
+    (and the pool's `prepare_dispatch`) passed it through unchanged. A harness whose
+    startup probes the service manager looks under `~/.config/systemd/user/`; as the
+    agent user that lstat takes EACCES on the operator's private config tree, which is
+    not `FileNotFoundError`, so the probe raised `service_manager_unavailable` and the
+    body died in ~3 s whenever no gateway was already alive to attach to. The same
+    leak hands the agent the operator's dotfile reach — the credential boundary
+    isolation exists to hold. Harness state already lives under each driver's own
+    `*_HOME` ([env]), so nothing legitimate needs the operator's home here.
+    """
+
+    def _brief(self, run="run_home"):
+        run_dir = self.home.root / "execution" / "runtime" / "runs" / run
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "BRIEF.md").write_text("do the work\n")
+        (run_dir / "context.md").write_text("context\n")
+        return {"run_id": run, "task_id": "t1", "stage": "execute",
+                "brief_md": str(run_dir / "BRIEF.md"),
+                "context_md": str(run_dir / "context.md"),
+                "result_path": str(run_dir / "result.json"),
+                "workdir": "/tmp", "holon": "holon"}
+
+    def _driver(self, env=None):
+        from holon.execution.drivers import Driver
+        return Driver(name="fixture", command="true", stages=("execute",), env=env or {})
+
+    def _capture_env(self, driver, isolation):
+        from unittest import mock
+        from holon.execution import agent_io, drivers
+        captured = {}
+        def fake_run(address, cmd, cwd, env, timeout_s, alive=None, alive_every_s=15.0):
+            captured["env"] = env
+            return 0, "{}", ""
+        with mock.patch.object(agent_io, "run", fake_run):
+            drivers.run(self.home, driver, self._brief(), isolation=isolation)
+        return captured["env"]
+
+    def test_the_isolated_bodys_home_is_the_agent_users(self):
+        import pwd
+        env = self._capture_env(self._driver(),
+                                {"runner": "@r", "broker": "@b", "agent_user": "root"})
+        self.assertEqual(env["HOME"], pwd.getpwnam("root").pw_dir)
+        self.assertNotEqual(env["HOME"], os.environ.get("HOME"),
+                            "the operator's home must not reach an isolated body")
+
+    def test_a_driver_env_home_still_wins(self):
+        env = self._capture_env(self._driver(env={"HOME": "/custom-home"}),
+                                {"runner": "@r", "broker": "@b", "agent_user": "root"})
+        self.assertEqual(env["HOME"], "/custom-home",
+                         "a driver's own [env] is the explicit override and applies last")
+
+    def test_no_agent_user_means_no_home_override(self):
+        env = self._capture_env(self._driver(), {"runner": "@r", "broker": "@b"})
+        self.assertEqual(env["HOME"], os.environ.get("HOME") or str(Path.home()))
+
+    def test_the_prepared_pool_body_carries_the_same_home(self):
+        import pwd
+        (self.home.config_file).write_text(
+            self.pipeline + "\n" + self.config +
+            '\n[isolation]\nagent_user = "root"\nrunner = "@r"\nbroker = "@b"\n')
+        self.k.close()
+        self.k = Kernel(self.home)
+        self.add("pool-home", dept="eng")
+        out = self.k.prepare_dispatch(self.hod, "plan")
+        self.assertIsNotNone(out)
+        self.assertEqual(out["env"]["HOME"], pwd.getpwnam("root").pw_dir)
