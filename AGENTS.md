@@ -192,3 +192,15 @@ exists, so a guard cannot be deleted silently.
 | filling one of the three empty relations (Direction · Condenses Into/Values · Atlas person fields) | `python3 scripts/lifeos_act.py focus\|attest\|charter\|value …` — dry run by default, `--commit` writes, a title that matches nothing or two rows is refused |
 | is the Life-OS healthy? (an independent check) | `python3 ~/.agents/skills/life-os-notion/scripts/verify_lifeos.py` — **read every FAIL against the live schema first**: on 2026-11-25 it reported 8, of which 6 were stale constants (dated 2026-11-07), 1 was the four AD-006 axis Goals already listed for the Chair, and 1 was a verifier bug (`Trajectory.Logs` is the dual of `Logbook.Evidences`). The triage lives in `docs/design/2026-11-25-the-operational-thesis.md` §7.40 |
 | how the pipeline is run, step by step | docs/playbooks/goal-pipeline.md |
+
+<!-- genome:begin typology_map -->
+| Class | Allowed dirs | Required frontmatter | Max chars | Flags |
+|---|---|---|---|---|
+| `core_context` | `.` | — | 16000 | block:typology_map |
+| `structure` | `docs` | — | 24000 | block:structure_map |
+| `state` | `.`, `docs/handoff` | — | 12000 | block:state_rollup |
+| `record` | `docs/decisions`, `docs/regressions` | `id`, `state` | — | immutable |
+| `ephemeral` | `docs/plans`, `docs/audit` | `status`, `ttl_days` | 16000 | — |
+| `evidence` | `evidence`, `research` | — | — | — |
+| `archive` | `archive`, `docs/archive` | — | — | cold, block:archive_index |
+<!-- genome:end typology_map -->
