@@ -33,7 +33,12 @@ def install_plane_hooks(*, force: bool = False) -> dict[str, bool]:
     )
     from holon.planes.governance.authority import authorize_action
     from holon.planes.governance.gate_queue import enqueue_request
-    from holon.planes.immune.incidents import record_failure
+    from holon.planes.immune.incidents import (
+        cause_hash_for,
+        reconcile_resolved_incidents,
+        record_failure,
+        resolve_process_incidents,
+    )
     from holon.planes.immune.lane_quota import allocate_slots
     from holon.planes.registry import services as _services
 
@@ -42,6 +47,9 @@ def install_plane_hooks(*, force: bool = False) -> dict[str, bool]:
         "governance.enqueue_gate": enqueue_request,
         "graph.validate_task_binding": validate_task_binding,
         "immune.record_failure": record_failure,
+        "immune.cause_hash": cause_hash_for,
+        "immune.reconcile": reconcile_resolved_incidents,
+        "immune.resolve_process": resolve_process_incidents,
         "immune.allocate_slots": allocate_slots,
         "evolution.record_op": record_op,
         "evolution.record_sub_review": record_sub_review,

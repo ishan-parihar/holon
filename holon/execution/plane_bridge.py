@@ -64,6 +64,52 @@ def immune_db_path(home_root: Path | str) -> Path:
     return root / "var" / "db" / "telemetry.db"
 
 
+def kernel_incident_kwargs(shard_id, title: str, intent: str, *, source: str = "") -> dict[str, Any]:
+    """The `immune.record_failure` arguments `KernelHousekeeping._incident`
+    records under — ONE mapping, so the hash a sweep reports as "seen" can
+    never drift from the hash the write computes (a drifted hash would let a
+    live incident reconcile itself closed)."""
+    return {"repo": str(shard_id or ""), "process_id": "", "failure_class": "incident",
+            "error_text": f"{title}\n{intent}", "title": title,
+            "evidence": intent[:500], "source": source}
+
+
+def record_kernel_incident(shard_id, title: str, intent: str, db_path,
+                           *, source: str = "") -> dict[str, Any] | None:
+    """`Kernel._incident`'s immune-ledger write through the hook bus; None when
+    the plane is not wired (same no-op contract as every bridge helper)."""
+    rec = runtime_hooks.get("immune.record_failure")
+    if rec is None:
+        return None
+    return rec(db_path, **kernel_incident_kwargs(shard_id, title, intent, source=source))
+
+
+def kernel_incident_hash(shard_id, title: str, intent: str) -> str | None:
+    """The `cause_hash` a kernel incident WOULD carry — what a sweep adds to its
+    `seen_cause_hashes` before calling `_incident`, so reconcile can tell a
+    still-failing check from a healed one."""
+    fn = runtime_hooks.get("immune.cause_hash")
+    if fn is None:
+        return None
+    kw = kernel_incident_kwargs(shard_id, title, intent)
+    return fn(repo=kw["repo"], process_id=kw["process_id"],
+              failure_class=kw["failure_class"], error_text=kw["error_text"])
+
+
+def reconcile_immune_sweep(source: str, shard_id, home_root,
+                           seen_cause_hashes) -> Any:
+    """`immune.reconcile` through the hook bus: close the `(source, repo)`
+    incidents a COMPLETE sweep no longer sees. Callers pass
+    `sweep_complete=True` semantics by only calling after a full run — the
+    plane-side default is False and resolves nothing."""
+    rec = runtime_hooks.get("immune.reconcile")
+    if rec is None:
+        return None
+    return rec(immune_db_path(home_root), source=source,
+               repo=str(shard_id or ""), seen_cause_hashes=seen_cause_hashes,
+               sweep_complete=True)
+
+
 def evolution_db_path(home_root: Path | str) -> Path:
     root = Path(home_root)
     if layout_mode(root) == "multi_repo":
