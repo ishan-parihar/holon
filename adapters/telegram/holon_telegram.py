@@ -1681,7 +1681,7 @@ class Bot:
             "dept": dept or None, "workdir": workdir,
             "guard_root": str(guard_root) if guard_root else None,
             "denied_write_globs": pol.denied_write_globs(altitude),
-            "enforce_guardrail": guard_root is not None and altitude != "chair",
+            "enforce_guardrail": guard_root is not None and altitude != vocab.CHAIR,
             "note": ("ACP transport carries no per-session env: HOLON_SESSION_ID, "
                      "HOLON_ACTOR_ALTITUDE, HOLON_DEPT, HOLON_PROCESS travel in the "
                      "injected context block and this file, not the process environment."),
