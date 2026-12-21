@@ -82,61 +82,44 @@ def _kernel_for_scope(home: Path, scope: str):
 
 
 def _act_board_promote(home: Path, payload: dict) -> dict:
-    from holon.cli.board import (_objective_gate, _parse_objective_ref,
-                                 _rewrite_objective_state)
-    from holon.graph import loader as gloader
+    """`board.promote_objective` — delegates to the ONE canonical verb in
+    `holon.ux.board_ops` (shared with `holon board promote-objective`), then
+    explicitly drops the read caches and pushes the typed SSE `objective`
+    event so every open console refreshes on this mutation, not at TTL."""
+    from holon.ux import board_ops
+    from holon.ux.board_ops import ObjectivePromoteError
+    from . import events, projections
     objective_ref = str(payload.get("objective_id") or payload.get("objective") or "")
     to_state = str(payload.get("to") or "approved").strip().lower()
-    if to_state not in ("approved", "active"):
-        raise _err(400, "bad_target", "`to` must be 'approved' or 'active'")
     if not objective_ref:
         raise _err(400, "missing_field", "objective_id is required",
                    "e.g. holding:OB-001 or venture:oss-growth:OB-001")
-    scope, obj_id = _parse_objective_ref(objective_ref)
-    graph = gloader.load_workspace_graph(home, scope=scope)
-    node = None
-    for n in graph.entities.values():
-        if n.kind == "objective" and (n.id == obj_id or n.qid.endswith(":" + obj_id)):
-            node = n
-            break
-    if node is None:
-        raise _err(404, "not_found", f"no objective {obj_id!r} in scope {scope!r}")
-    if node.state not in ("draft", "proposed"):
-        raise _err(409, "invalid_state",
-                   f"{node.qid} is already '{node.state}' — promotion is "
-                   "draft -> approved|active only")
-    blockers, warnings = _objective_gate(graph, node)
-    if blockers:
+
+    def _notify(result: dict) -> None:
+        projections.clear_cache()
+        events.invalidate()
+        events.emit_typed("objective", {
+            "id": result.get("objective"),
+            "scope": payload.get("scope") or "holding",
+            "to": result.get("to"),
+            "board_approval_ref": result.get("board_approval_ref"),
+        })
+
+    try:
+        result = board_ops.promote_objective(
+            home, objective_ref, to_state, surface="web act board.promote_objective",
+            notify=_notify)
+    except ObjectivePromoteError as exc:
+        raise _err(exc.status, exc.kind, str(exc))
+    if not result.get("promoted"):
+        blockers = result.get("blockers") or []
         raise _err(422, "gate_failed",
                    "promotion REFUSED (fail-closed): " + "; ".join(blockers[:5]),
                    "fix the SMART/first-principles/inversion gaps, then retry")
-    repo_root = graph.repos.get(node.ns)
-    path = (repo_root / node.path) if repo_root else None
-    if path is None or not path.is_file():
-        raise _err(404, "not_found", f"objective record missing: {node.ns}:{node.path}")
-    from holon.core.db import now as _now
-    import re as _re
-    approval_ref = f"BOARD-{_now()[:10].replace('-', '')}-{obj_id}"
-    stamp = _now()
-    note = (f"- {stamp} — chair promoted `{node.id}` {node.state} -> {to_state} "
-            f"({approval_ref})")
-    _rewrite_objective_state(path, to_state, approval_ref, note)
-    # Hash-chained event on the holding shard (same as the CLI verb).
-    try:
-        from holon.core.paths import Home
-        from holon.core.topology import TopologyPaths
-        from holon.execution.service import Kernel
-        k = Kernel(Home(home), actor=vocab.CHAIR,
-                   work_db_path=TopologyPaths(home).holding_db, shard_id="holding")
-        k.work._event("objective", node.id, node.state, to_state,
-                      f"web act board.promote_objective {approval_ref}: {path}",
-                      actor=vocab.CHAIR)
-        k.close()
-    except Exception:
-        pass
-    return {"objective": node.qid, "from": node.state, "to": to_state,
-            "board_approval_ref": approval_ref, "warnings": warnings,
-            "path": str(path)}
+    return {"objective": result["objective"], "from": result["from"],
+            "to": result["to"], "board_approval_ref": result["board_approval_ref"],
+            "warnings": result["warnings"], "path": result["path"],
+            "git": result.get("git")}
 
 
 def _act_contract_revoke(home: Path, payload: dict) -> dict:
