@@ -68,10 +68,36 @@ CREATE TABLE IF NOT EXISTS immune_incidents (
     last_seen_at TEXT NOT NULL,
     quiet_until TEXT,
     evidence_samples_json TEXT NOT NULL DEFAULT '[]',
-    owner_altitude TEXT NOT NULL DEFAULT 'emp'
+    owner_altitude TEXT NOT NULL DEFAULT 'emp',
+    source TEXT NOT NULL DEFAULT '',
+    resolved_at TEXT,
+    resolved_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_immune_incidents_status ON immune_incidents(status);
 CREATE INDEX IF NOT EXISTS idx_immune_incidents_cluster ON immune_incidents(failure_class, normalized_sig);
+"""
+
+# Columns added after the table shipped: `CREATE TABLE IF NOT EXISTS` cannot
+# widen a live `telemetry.db`, so `_connect` ALTERs them in idempotently (the
+# `schema_migrations.checksum` pattern in core/db.py). `source` names the sweep
+# that owns the row (`doctor`, `watch_probe`, `kpi_runner`, `kernel`); the
+# resolved_* pair is the audit trail `reconcile_resolved_incidents` leaves.
+_EXTRA_COLUMNS = (
+    ("source", "TEXT NOT NULL DEFAULT ''"),
+    ("resolved_at", "TEXT"),
+    ("resolved_reason", "TEXT"),
+)
+
+# One-time backfill for rows written before `source` existed: the title prefix
+# is the sweep's own signature, and `kpi_*` failure classes name theirs.
+# Idempotent — it only touches rows whose source is still ''.
+_SOURCE_BACKFILL = """
+UPDATE immune_incidents SET source = CASE
+    WHEN failure_class LIKE 'kpi_%' THEN 'kpi_runner'
+    WHEN title LIKE 'Incident: doctor reports %' THEN 'doctor'
+    WHEN title LIKE 'watch probe %' THEN 'watch_probe'
+    ELSE 'kernel' END
+WHERE source = ''
 """
 
 
@@ -107,6 +133,11 @@ def _connect(db_path: Path, *, readonly: bool = False) -> sqlite3.Connection:
                 s = stmt.strip()
                 if s:
                     conn.execute(s)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(immune_incidents)")}
+            for name, decl in _EXTRA_COLUMNS:
+                if name not in cols:
+                    conn.execute(f"ALTER TABLE immune_incidents ADD COLUMN {name} {decl}")
+            conn.execute(_SOURCE_BACKFILL)
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
@@ -214,6 +245,15 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return d
 
 
+def cause_hash_for(repo: str, process_id: str, failure_class: str,
+                   error_text: str) -> str:
+    """The `cause_hash` `record_failure` will compute for these arguments —
+    the pure half of the write, so a sweep can report the hashes it SAW
+    without recording anything (the reconcile contract)."""
+    return compute_cause_hash(repo, process_id, failure_class,
+                              normalize_error_signature(error_text))
+
+
 def record_failure(
     db_path: Path | str,
     *,
@@ -224,6 +264,7 @@ def record_failure(
     title: str | None = None,
     evidence: str | None = None,
     owner_altitude: str = "emp",
+    source: str = "",
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Record a failure event with deduplication, cooldown suppression, and reopen escalation."""
@@ -253,11 +294,12 @@ def record_failure(
                 INSERT INTO immune_incidents (
                     id, cause_hash, repo, process_id, failure_class, normalized_sig,
                     title, status, hit_count, suppressed_hits, reopen_count,
-                    first_seen_at, last_seen_at, quiet_until, evidence_samples_json, owner_altitude
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', 1, 0, 0, ?, ?, NULL, ?, ?)
+                    first_seen_at, last_seen_at, quiet_until, evidence_samples_json,
+                    owner_altitude, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', 1, 0, 0, ?, ?, NULL, ?, ?, ?)
                 """,
                 (inc_id, chash, repo, process_id, fc, norm, clean_title,
-                 now_iso, now_iso, samples_json, owner_altitude),
+                 now_iso, now_iso, samples_json, owner_altitude, source),
             )
             conn.execute("COMMIT")
             out = _row_to_dict(conn.execute(
@@ -479,3 +521,169 @@ def detect_cross_venture_clusters(
             })
     clusters.sort(key=lambda c: (-c["venture_count"], -c["total_hits"], c["failure_class"]))
     return clusters
+
+
+# ── sweep reconciliation: a clean sweep closes what it no longer sees ────
+def _db_target(home_or_conn) -> tuple["Path | sqlite3.Connection", bool]:
+    """Accept a home root, a `.db` path, or an open connection. Returns
+    `(target, owned)` — owned means this call must close what `_connect` opens."""
+    if isinstance(home_or_conn, sqlite3.Connection):
+        return home_or_conn, False
+    p = Path(home_or_conn)
+    if p.suffix == ".db":
+        return p, True
+    return default_immune_db_path(p), True
+
+
+def reconcile_resolved_incidents(
+    home_or_conn,
+    *,
+    source: str,
+    repo: str,
+    seen_cause_hashes,
+    sweep_complete: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Close the `(source, repo)` incidents a COMPLETE sweep no longer reports.
+
+    `seen_cause_hashes` is the set of `cause_hash_for(...)` values the sweep
+    emitted this run (the faults it still sees). Every ACTIVE row for
+    `(source, repo)` whose hash is NOT in that set is resolved with
+    `resolved_reason='check_passed'` — the deterministic half of incident
+    hygiene: a check that reads clean closes its own ghost rows, and the
+    fingerprint/audit history (`hit_count`, `reopen_count`, evidence ring)
+    stays intact for cross-venture clustering.
+
+    FAIL-SAFE: `sweep_complete=False` — a skipped, errored or partial sweep —
+    resolves ZERO rows and writes nothing. A sweep that could not run every
+    check has not earned the right to say "not seen".
+    """
+    if not sweep_complete:
+        return {"resolved": [], "count": 0, "sweep_complete": False}
+    seen = {str(h) for h in (seen_cause_hashes or set())}
+    target, owned = _db_target(home_or_conn)
+    now_iso = iso(_now_dt(now))
+    conn = _connect(Path(target)) if owned else target
+    began = False
+    try:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            began = True
+        except sqlite3.OperationalError:
+            pass   # a caller-owned connection may already be in a transaction
+        rows = conn.execute(
+            "SELECT id, cause_hash FROM immune_incidents "
+            "WHERE status IN ('open', 'investigating') AND source = ? AND repo = ?",
+            (str(source), str(repo)),
+        ).fetchall()
+        victims = [r for r in rows if str(r[1]) not in seen]
+        for r in victims:
+            conn.execute(
+                "UPDATE immune_incidents SET status = 'resolved', resolved_at = ?, "
+                "resolved_reason = 'check_passed', last_seen_at = ? WHERE id = ?",
+                (now_iso, now_iso, r[0]),
+            )
+        if began:
+            conn.execute("COMMIT")
+        return {"resolved": [r[0] for r in victims], "count": len(victims),
+                "sweep_complete": True}
+    except Exception:
+        if began:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        raise
+    finally:
+        if owned:
+            conn.close()
+
+
+def resolve_stale(home_or_conn, *, source: str | None = None,
+                  repo: str | None = None,
+                  seen_cause_hashes=None,
+                  limit: int = 1000) -> list[dict[str, Any]]:
+    """READ-ONLY dry run: the active incidents `reconcile_resolved_incidents`
+    would close for `(source, repo)` — pass the same `seen_cause_hashes` a real
+    sweep produced to preview its exact resolution set. Phase 19D verifies the
+    count here before any live reconciliation; this function never writes."""
+    target, owned = _db_target(home_or_conn)
+    path = Path(target)
+    if owned and not path.is_file():
+        return []
+    conn = _connect(path, readonly=True) if owned else target
+    try:
+        clauses = ["status IN ('open', 'investigating')"]
+        params: list[Any] = []
+        if source is not None:
+            clauses.append("source = ?")
+            params.append(str(source))
+        if repo is not None:
+            clauses.append("repo = ?")
+            params.append(str(repo))
+        rows = conn.execute(
+            f"SELECT * FROM immune_incidents WHERE {' AND '.join(clauses)} "
+            "ORDER BY last_seen_at DESC LIMIT ?",
+            (*params, int(limit)),
+        ).fetchall()
+        out = [_row_to_dict(r) for r in rows]
+        if seen_cause_hashes is not None:
+            seen = {str(h) for h in seen_cause_hashes}
+            out = [d for d in out if str(d["cause_hash"]) not in seen]
+        return out
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        if owned:
+            conn.close()
+
+
+def resolve_process_incidents(
+    db_path: Path | str,
+    *,
+    repo: str,
+    process_id: str,
+    failure_classes=None,
+    reason: str = "check_passed",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Resolve the active incidents ONE process owns — the KPI runner's
+    miss→ok transition: `(repo, kpi_id)` came back `ok` on a complete scope
+    run, so its `kpi_miss`/`kpi_error`/`kpi_stale` rows close with the same
+    `resolved_reason='check_passed'` audit trail. Other processes' rows and
+    other repos are untouched by construction."""
+    now_iso = iso(_now_dt(now))
+    conn = _connect(Path(db_path))
+    began = False
+    try:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            began = True
+        except sqlite3.OperationalError:
+            pass
+        clauses = ["status IN ('open', 'investigating')", "repo = ?", "process_id = ?"]
+        params: list[Any] = [str(repo), str(process_id)]
+        if failure_classes:
+            clauses.append("failure_class IN (" + ",".join("?" * len(failure_classes)) + ")")
+            params.extend(str(c) for c in failure_classes)
+        rows = conn.execute(
+            f"SELECT id FROM immune_incidents WHERE {' AND '.join(clauses)}", params
+        ).fetchall()
+        for r in rows:
+            conn.execute(
+                "UPDATE immune_incidents SET status = 'resolved', resolved_at = ?, "
+                "resolved_reason = ?, last_seen_at = ? WHERE id = ?",
+                (now_iso, str(reason), now_iso, r[0]),
+            )
+        if began:
+            conn.execute("COMMIT")
+        return {"resolved": [r[0] for r in rows], "count": len(rows)}
+    except Exception:
+        if began:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        raise
+    finally:
+        conn.close()

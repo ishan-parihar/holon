@@ -244,8 +244,32 @@ def cmd_supervisor(args, k):
     if float(cfg.get("watch_probe_interval_s", 300) or 0) > 0:
         def probe_fn():
             from holon.planes.platform import watch_probe
-            watch_probe.run_once(k.home.root, config=k.config,
-                                 alert_fn=lambda title, detail: k._incident(title, detail))
+            from holon.core import runtime_hooks
+            from holon.execution import plane_bridge as _pb
+            # Same reconcile contract as the doctor sweep: every finding's
+            # incident is recorded under source="watch_probe" and its hash joins
+            # the seen set; after run_once returns (ALL checks ran — a raise
+            # skips reconcile entirely) the rows it no longer sees resolve.
+            cp = _pb.is_control_plane_enabled(k.config)
+            seen: set = set()
+
+            def _alert(title, detail):
+                if cp:
+                    h = _pb.kernel_incident_hash(getattr(k, "shard_id", None), title, detail)
+                    if h:
+                        seen.add(h)
+                k._incident(title, detail, source="watch_probe")
+
+            watch_probe.run_once(k.home.root, config=k.config, alert_fn=_alert)
+            if cp:
+                rec = runtime_hooks.get("immune.reconcile")
+                if rec is not None:
+                    try:
+                        rec(_pb.immune_db_path(k.home.root), source="watch_probe",
+                            repo=str(getattr(k, "shard_id", None) or ""),
+                            seen_cause_hashes=seen, sweep_complete=True)
+                    except Exception:
+                        pass
     sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=tick_fn,
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
