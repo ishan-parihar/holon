@@ -289,5 +289,42 @@ class BackupFlow(KernelCase):
         self.assertFalse(any(".git/" in n for n in names))
 
 
+class LoadConfig(unittest.TestCase):
+    """`load_config` is the fail-closed door every R2 path walks through — the
+    BackupFlow tests inject a fake client, so this is the only coverage of the
+    env/file -> cfg mapping itself."""
+
+    _VARS = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY",
+             "R2_BUCKET", "R2_ENDPOINT", "R2_SECRETS_RECIPIENT",
+             "HOLON_BACKUP_SECRETS_RECIPIENT")
+
+    def _env(self, **kw):
+        env = {k: "" for k in self._VARS}
+        env.update(kw)
+        return mock.patch.dict(os.environ, env, clear=False)
+
+    def test_unconfigured_fails_closed_naming_the_env_vars(self):
+        with self._env():
+            for k in self._VARS:
+                os.environ.pop(k, None)
+            with self.assertRaises(backup_r2.R2Error) as cm:
+                backup_r2.load_config()
+        msg = str(cm.exception)
+        self.assertIn("R2_ACCOUNT_ID", msg)
+        self.assertIn("R2_ACCESS_KEY_ID", msg)
+        self.assertIn("R2_SECRET_ACCESS_KEY", msg)
+
+    def test_configured_env_maps_to_stripped_keys(self):
+        with self._env(R2_ACCOUNT_ID="acct1", R2_ACCESS_KEY_ID="AK",
+                       R2_SECRET_ACCESS_KEY="SK", R2_BUCKET="bkt"):
+            cfg = backup_r2.load_config()
+        self.assertEqual(cfg["account_id"], "acct1")
+        self.assertEqual(cfg["access_key_id"], "AK")
+        self.assertEqual(cfg["secret_access_key"], "SK")
+        self.assertEqual(cfg["bucket"], "bkt")
+        self.assertEqual(cfg["endpoint"],
+                         "https://acct1.r2.cloudflarestorage.com")
+
+
 if __name__ == "__main__":
     unittest.main()

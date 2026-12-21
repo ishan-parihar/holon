@@ -97,11 +97,11 @@ def load_config(environ: dict | None = None) -> dict:
             file_vals[k.strip()] = v.strip().strip('"').strip("'")
     cfg = {}
     for key in _ENV_KEYS:
-        cfg[key.lower()] = (env.get(key) or file_vals.get(key) or "").strip()
+        cfg[key[3:].lower()] = (env.get(key) or file_vals.get(key) or "").strip()
     missing = [k for k in ("account_id", "access_key_id", "secret_access_key")
                if not cfg[k]]
     if missing:
-        raise R2Error("R2 not configured: set " + ", ".join(m.upper() for m in missing)
+        raise R2Error("R2 not configured: set " + ", ".join("R2_" + m.upper() for m in missing)
                       + f" in the environment or {path} (0600)")
     cfg["bucket"] = cfg["bucket"] or "holon-backups"
     cfg["endpoint"] = (cfg["endpoint"]
