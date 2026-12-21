@@ -1347,6 +1347,11 @@ def cmd_isolation_plan(args, k):
                      "To see it, or to override it: cat that file\n"
                      f"\x20\x20\x20\x20 [isolation]\n\x20\x20\x20\x20 agent_user = \"{plan['agent_user']}\"\n"
                      f"\x20\x20\x20\x20 runner = \"{plan['runner']}\"\n")
+    if plan.get("refusals"):
+        steps.append("! secret-root guard refused " + str(len(plan["refusals"])) +
+                     " grant(s) — ISOLATION_REFUSED_SECRET_ROOT:\n" + "".join(
+                         f"\x20 {r['code']}: {r['path']} ({r['mode']}) — {r['reason']}\n"
+                         for r in plan["refusals"]))
     steps.append(f"2. as you: holon isolation apply --force   ({len(plan['acl'])} setfacl commands)\n"
                  "3. python3 install.py --systemd   (writes holon-broker, now that agent_user is set)\n"
                  f"4. holon doctor: the isolation checks probe what {plan['agent_user']} can reach\n\n"
@@ -1382,7 +1387,8 @@ def cmd_isolation_apply(args, k):
     ungranted = [f for f in failed if f.startswith("UNGUARDED: ")]
     refused = [f for f in failed if not f.startswith("UNGUARDED: ")]
     _out(args, {"applied": len(plan["acl"]) - len(refused), "refused_by_another_owner": len(refused),
-                "ungranted": ungranted, "root_owned_not_fenced": len(plan.get("root_owned_skipped") or [])},
+                "ungranted": ungranted, "root_owned_not_fenced": len(plan.get("root_owned_skipped") or []),
+                "secret_root_refusals": plan.get("refusals") or []},
          f"applied {len(plan['acl']) - len(refused)} of {len(plan['acl'])}"
          + (f"; {len(refused)} command(s) were refused on a path the OTHER user owns "
             f"(each user's pass sets what that user owns; together they are the boundary)"

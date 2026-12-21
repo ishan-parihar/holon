@@ -19,9 +19,11 @@ Checks, all read-only:
                                 in multi_repo mode: it is not a database anything
                                 reads.
   unit.<name>                   `[watch_probe] external_units` — passive
-                                `systemctl --user is-active` observer for genuinely
-                                external host units (`BRIDGE_EXTERNAL_SYSTEM`): the
-                                probe REPORTS, it never manages them.
+                                `systemctl is-active` observer for genuinely
+                                external host units (`BRIDGE_EXTERNAL_SYSTEM`),
+                                in BOTH the user and system scopes (the runner
+                                unit is a system unit): the probe REPORTS, it
+                                never manages them.
   service.<id>                  the daemon's own `state.json` `services` snapshot:
                                 a `broken` child or one whose readiness probe has
                                 been failing is a finding, not a restart statistic.
@@ -115,22 +117,63 @@ def _check_clock(root: Path, stale_s: float, findings: list[dict], now: float) -
                                    "or wedged"})
 
 
+def _unit_states(unit: str) -> list[tuple[str, str, int]]:
+    """`(scope, state, rc)` for every systemd scope that HAS the unit.
+
+    `is-active` answers `inactive` for a unit the scope does not have at all,
+    so the scope is settled first: `cat` loads the fragment only where the unit
+    exists. The isolation runner is a SYSTEM unit (`/etc/systemd/system/
+    holon-runner.service`, written by `isolation plan`'s root script) — a
+    `--user`-only probe read `inactive` for it on every sweep and opened
+    `unit.holon-runner.service` incidents against a runner that was up
+    (measured live: `systemctl is-active` = active, `--user` = inactive,
+    user scope has no such unit)."""
+    out: list[tuple[str, str, int]] = []
+    for prefix, scope in ((["systemctl", "--user"], "user"), (["systemctl"], "system")):
+        try:
+            if subprocess.run(prefix + ["cat", unit], capture_output=True,
+                              timeout=10).returncode != 0:
+                # `cat` reads fragments; a generated/transient unit has none —
+                # `list-units` still names it while it is loaded.
+                loaded = subprocess.run(prefix + ["list-units", "--all", "--no-legend", unit],
+                                        capture_output=True, text=True, timeout=10)
+                if not (loaded.stdout or "").strip():
+                    continue
+        except (OSError, subprocess.SubprocessError):
+            continue
+        try:
+            r = subprocess.run(prefix + ["is-active", unit],
+                               capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        state = (r.stdout or "").strip() or (r.stderr or "").strip()
+        out.append((scope, state, r.returncode))
+    return out
+
+
 def _check_unit(unit: str, findings: list[dict]) -> None:
     """Passive observer for an EXTERNAL host unit (`BRIDGE_EXTERNAL_SYSTEM`):
-    `is-active` only — the probe reports state, it never starts/stops anything."""
+    `is-active` only — the probe reports state, it never starts/stops anything.
+    A unit that exists in NEITHER scope is still a finding: the declaration
+    names automation that is not running anywhere."""
     try:
-        r = subprocess.run(["systemctl", "--user", "is-active", unit],
-                           capture_output=True, text=True, timeout=10)
+        states = _unit_states(unit)
     except (OSError, subprocess.SubprocessError):
         return   # no systemd on this host: nothing to observe, not a finding
-    state = (r.stdout or "").strip() or (r.stderr or "").strip()
-    if r.returncode == 0 and state == "active":
-        return
-    if state in ("failed", "inactive"):
+    if not states:
         findings.append({"check": f"unit.{unit}", "severity": "error",
-                         "detail": f"external unit {unit} is {state} — an outside "
-                                   "automation is down (managed by its own unit, "
-                                   "not by holon.service)"})
+                         "detail": f"external unit {unit} is not loaded in the "
+                                   "user or system scope — declared automation "
+                                   "is not running anywhere"})
+        return
+    for scope, state, rc in states:
+        if rc == 0 and state == "active":
+            continue
+        if state in ("failed", "inactive"):
+            findings.append({"check": f"unit.{unit}", "severity": "error",
+                             "detail": f"external {scope} unit {unit} is {state} — an outside "
+                                       "automation is down (managed by its own unit, "
+                                       "not by holon.service)"})
 
 
 def _check_services(root: Path, findings: list[dict]) -> None:
