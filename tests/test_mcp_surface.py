@@ -22,6 +22,7 @@ The expectation is recomputed from `REGISTRY` and `contract` rather than hard-co
 helper must be re-implemented to avoid testing a function with itself, the docstring says so.
 """
 
+import os
 import unittest
 
 from tests.helpers import KernelCase
@@ -46,7 +47,15 @@ class TheToolSurfaceIsDerived(KernelCase):
         super().setUp()
         from holon import mcp
 
-        self.tools = mcp.tools()
+        # The full agent surface: `agent_commands()` is the fence and every command it names
+        # must publish a door. The default `tools()` is the Sprint-6 core-tier VIEW, which
+        # deliberately withholds ops-tier families — measuring the derivation against it would
+        # report every ops family as orphaned when the fence still reaches them via --all-tools.
+        os.environ["HOLON_MCP_ALL_TOOLS"] = "1"
+        try:
+            self.tools = mcp.tools()
+        finally:
+            os.environ.pop("HOLON_MCP_ALL_TOOLS", None)
         self.names = [t["name"] for t in self.tools]
 
     def test_every_tool_name_is_unique(self):

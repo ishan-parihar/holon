@@ -20,6 +20,18 @@ from tests.helpers import KernelCase
 REPO = Path(__file__).resolve().parents[1]
 
 
+def _full_tools() -> list[dict]:
+    """The FULL agent surface (`--all-tools`).
+
+    Sprint 6 made the default `tools()` publish the `core` tier only — a context-budget VIEW,
+    never a fence (`test_cli_mcp_tiers` pins that). The guards in this file measure the FENCE:
+    actor-class reachability, door coverage and argument obtainability, which are properties of
+    `agent_commands()`, not of which tier a command is filed under. They therefore run against
+    the full surface, where every agent-reachable command is published."""
+    with mock.patch.dict(os.environ, {"HOLON_MCP_ALL_TOOLS": "1"}):
+        return mcp.tools()
+
+
 class Protocol(KernelCase):
     def test_tools_come_from_the_registry_and_exclude_chair_commands(self):
         # W2-2: families are published as one action-parameterised DOOR (`holon_memory` takes an
@@ -40,7 +52,7 @@ class Protocol(KernelCase):
     def test_the_agent_fence_carries_the_knowledge_join_commands(self):
         # KB-2/KB-3 through the family doors: `memory episodes`, `playbook list`/`playbook show`,
         # `events`, `skill path` are the synthesis commands, and W2-2 publishes them as actions.
-        props = {t["name"]: t["inputSchema"]["properties"] for t in mcp.tools()}
+        props = {t["name"]: t["inputSchema"]["properties"] for t in _full_tools()}
         self.assertIn("search", props["holon_memory"]["action"]["enum"])
         self.assertIn("episodes", props["holon_memory"]["action"]["enum"])
         pb = props["holon_playbook"]["action"]["enum"]
@@ -134,8 +146,9 @@ class Protocol(KernelCase):
         # question a caller asks before it can call. The old form (a tool per full path) is what
         # W2-2 collapsed, so the guard is rewritten against the published surface rather than
         # deleted: this is the drift test, and it must be stronger now, not weaker.
-        published = {t["name"]: t for t in mcp.tools()}
-        roots = {t["name"] for t in mcp.tools()
+        all_tools = _full_tools()
+        published = {t["name"]: t for t in all_tools}
+        roots = {t["name"] for t in all_tools
                  if "action" not in t["inputSchema"]["properties"]}
         for c in REGISTRY:
             if c.actor not in ("any", "employee") or " ".join(c.path) in mcp.AGENT_BLOCKLIST:
@@ -182,8 +195,9 @@ class Protocol(KernelCase):
         # The fields an exposed lister actually emits. `capability list` emits `unit`, so `cap store`
         # obtains the id it names — the set had drifted and this guard was red on a command that is
         # correct (pre-existing at 2fce74d; measured while landing `schedule show`).
+        # `process_id` is emitted by `dept report` rows (one per process, actor `any`).
         obtainable = {"id", "task_id", "employee", "slug", "dept", "ref", "objective_id",
-                      "stage", "root_id", "unit", "pack_id"}
+                      "stage", "root_id", "unit", "pack_id", "process_id"}
         for c in REGISTRY:
             if c.path not in mcp.agent_commands():
                 continue
@@ -207,7 +221,11 @@ class Protocol(KernelCase):
                 kind = a[0]
                 # identity supplies the run id; free text (a question, a query, a path) is the caller's own
                 if kind in ("query", "question", "title", "path", "doc", "to", "body", "name", "verb",
-                            "tokens", "run_id", "entrypoint", "action"):
+                            "tokens", "run_id", "entrypoint", "action",
+                            # `repo` names a git work tree and `driver` a harness driver — both
+                            # are the caller's own free text, like `path`/`name` above
+                            # (`policy install-hook`, `enter`; measured 2026-12-21).
+                            "repo", "driver"):
                     continue
                 # an id is obtainable when a lister emits it. `memory search` returns item rows
                 # carrying `id`, so `item_id` counts even though no command is called `memory list`.
@@ -315,7 +333,10 @@ class OverStdio(KernelCase):
         self.k.auth.init_chair_key()
         self.add(dept="eng")
         c = self.k.claim("plan", self.hod)
-        env = {"HOLON_RUN_TOKEN": c.token, "HOLON_CHAIR_KEY_FILE": str(self.tmp / "absent.key")}
+        env = {"HOLON_RUN_TOKEN": c.token, "HOLON_CHAIR_KEY_FILE": str(self.tmp / "absent.key"),
+               # `charter` is an ops-tier family: reachable on the full agent surface, which is
+               # the surface this fence guard measures (the tier is a view, not the fence).
+               "HOLON_MCP_ALL_TOOLS": "1"}
         (is_err, read), = self.session(env, ("holon_charter_authority", {}))
         self.assertFalse(is_err, read)
         self.assertIn("emp:", read)
@@ -432,7 +453,10 @@ class ArgumentNames(OverStdio):
         self.k.auth.init_chair_key()
         self.add(dept="eng")
         c = self.k.claim("plan", self.hod)
-        return {"HOLON_RUN_TOKEN": c.token, "HOLON_CHAIR_KEY_FILE": str(self.tmp / "absent.key")}
+        # full agent surface: these guards measure the actor-class fence, and ops-tier families
+        # (`playbook`, `charter`, ...) are published there, not on the default core-tier view.
+        return {"HOLON_RUN_TOKEN": c.token, "HOLON_CHAIR_KEY_FILE": str(self.tmp / "absent.key"),
+                "HOLON_MCP_ALL_TOOLS": "1"}
 
     def test_a_named_property_sent_as_a_flag_is_accepted(self):
         """The CLI, reached the way a native tool layer reaches it, must accept the name the MCP
@@ -777,9 +801,13 @@ class OneArgSchemaNotTwo(KernelCase):
     """
 
     def test_a_float_argument_is_not_published_as_a_string(self):
-        """The live half: `holon window --hours` is reachable and typed float."""
+        """The live half: `holon window --hours` is reachable and typed float.
+
+        `window` is an ops-tier family, so it publishes on the full agent surface
+        (`--all-tools`), not the default core-tier view — the fence, not the tier,
+        decides reachability here."""
         from holon import mcp
-        tools = {t["name"]: t for t in mcp.tools()}
+        tools = {t["name"]: t for t in _full_tools()}
         self.assertIn("holon_window", tools, "window is agent-reachable")
         hours = tools["holon_window"]["inputSchema"]["properties"].get("hours")
         self.assertIsNotNone(hours, "the schema must publish --hours")
