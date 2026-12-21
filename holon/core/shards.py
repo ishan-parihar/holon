@@ -80,6 +80,8 @@ class ShardRouter:
             return self.paths.venture_db(validate_slug(scope or ""))
         if role == "service":
             return self.paths.service_db(validate_slug(scope or ""))
+        if role == "plugin":
+            return self.paths.plugin_db(validate_slug(scope or ""))
         if role == "memory":
             return self.paths.memory_db(validate_slug(scope or ""))
         raise ValueError(f"unknown shard role: {role!r}")
@@ -100,6 +102,9 @@ class ShardRouter:
 
     def service_db(self, slug: str, *, readonly: bool = False, init: bool = True) -> sqlite3.Connection:
         return self._open("service", slug, readonly=readonly, init=init)
+
+    def plugin_db(self, slug: str, *, readonly: bool = False, init: bool = True) -> sqlite3.Connection:
+        return self._open("plugin", slug, readonly=readonly, init=init)
 
     def telemetry_db(self, *, readonly: bool = False, init: bool = True) -> sqlite3.Connection:
         return self._open("telemetry", readonly=readonly, init=init)

@@ -101,7 +101,42 @@ def _connect_ro(db_path: Path) -> sqlite3.Connection | None:
 
 
 def shard_dbs(home: Path) -> list[tuple[str, Path]]:
-    return ux_alerts.iter_shard_dbs(home)
+    out = list(ux_alerts.iter_shard_dbs(home))
+    # Plugin shards postdate `approval_triage.shard_dbs` (which `iter_shard_dbs`
+    # re-exports): append `plugin:<slug>` for every plugin the topology knows —
+    # registry member, repo dir, or an existing `var/db/plugins/<slug>.db` — so
+    # `/api/v1/topology` sees the same fleet `KernelPool._discover_shards` does.
+    seen = {s for s, _ in out}
+    try:
+        from holon.core.topology import TopologyPaths, load_registry, validate_slug
+        tp = TopologyPaths(home)
+        plugins: set[str] = set()
+        try:
+            plugins |= set(load_registry(home).members("plugins"))
+        except Exception:
+            pass
+        if tp.plugins.is_dir():
+            for d in tp.plugins.iterdir():
+                if d.is_dir() and not d.name.startswith("."):
+                    try:
+                        plugins.add(validate_slug(d.name))
+                    except ValueError:
+                        pass
+        pdbs = tp.db_dir / "plugins"
+        if pdbs.is_dir():
+            for f in pdbs.glob("*.db"):
+                try:
+                    plugins.add(validate_slug(f.stem))
+                except ValueError:
+                    pass
+        for slug in sorted(plugins):
+            scope = f"plugin:{slug}"
+            if scope not in seen:
+                out.append((scope, tp.plugin_db(slug)))
+                seen.add(scope)
+    except Exception:
+        pass
+    return out
 
 
 def _rows(conn: sqlite3.Connection, sql: str, args=()) -> list[dict]:

@@ -54,6 +54,7 @@ VAR_SUBDIRS: tuple[str, ...] = (
     "db",
     "db/ventures",
     "db/services",
+    "db/plugins",
     "db/memory",
     "backups",
     "media",
@@ -148,6 +149,46 @@ def load_registry(home: Path | str) -> TopologyRegistry:
         archived=_slugs("archived"),
         planes={str(k): str(v) for k, v in planes.items()},
     )
+
+
+def known_scopes(home: Path | str) -> set[str]:
+    """Every scope label this workspace can answer for.
+
+    `holding` plus `venture:<slug>`/`service:<slug>`/`plugin:<slug>` for every slug
+    the topology knows three ways: named by a PRESENT `shared_registry.toml`
+    (the canonical bootstrap seeds do not count — they describe a home that has
+    not been written yet), present as a repo dir, or present as a shard DB file.
+    A repo-only plugin with zero DB is still a known scope: its shard is created
+    on first writable open.
+    """
+    tp = TopologyPaths(Path(home))
+    known = {"holding"}
+    if tp.shared_registry_toml.is_file():
+        try:
+            reg = load_registry(tp.home)
+            for kind in ("ventures", "services", "plugins"):
+                known |= {f"{kind[:-1]}:{s}" for s in reg.members(kind)}
+        except Exception:
+            pass
+    for kind, parent in (("venture", tp.ventures), ("service", tp.services),
+                         ("plugin", tp.plugins)):
+        if parent.is_dir():
+            for d in parent.iterdir():
+                if d.is_dir() and not d.name.startswith("."):
+                    try:
+                        known.add(f"{kind}:{validate_slug(d.name)}")
+                    except ValueError:
+                        pass
+    for kind, d in (("venture", tp.db_dir / "ventures"),
+                    ("service", tp.db_dir / "services"),
+                    ("plugin", tp.db_dir / "plugins")):
+        if d.is_dir():
+            for f in d.glob("*.db"):
+                try:
+                    known.add(f"{kind}:{validate_slug(f.stem)}")
+                except ValueError:
+                    pass
+    return known
 
 
 def layout_mode(home: Path | str) -> str:
@@ -251,6 +292,9 @@ class TopologyPaths:
 
     def service_db(self, slug: str) -> Path:
         return self.db_dir / "services" / f"{validate_slug(slug)}.db"
+
+    def plugin_db(self, slug: str) -> Path:
+        return self.db_dir / "plugins" / f"{validate_slug(slug)}.db"
 
     def memory_db(self, scope: str) -> Path:
         return self.db_dir / "memory" / f"{validate_slug(scope)}.db"

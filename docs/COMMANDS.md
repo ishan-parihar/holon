@@ -62,6 +62,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon task add` `--intent` `--acceptance` `--project` `--parent` `--after` `--dept` `--assign` `--priority` `--task-class` `--risk` `--workdir` `--due` `--max-attempts` `--lane` `--intake-key` <title> | intake | add work (a root, or nested under --parent). The Chair acts directly; an intake key (G4) files into its own department only, at its floor |
 | `holon task answer` <task_id> <text> | chair | answer a planner's question |
 | `holon task cancel` `--note` <task_id> | chair | cancel work and its open stages and children |
+| `holon task delegate` `--to` `--intent` `--objective` `--process` `--risk` <title> | hod | delegate work to another shard (holding -> venture/service/plugin): the origin scope keeps a tracking stub and the target scope gets the executable child; the stub settles when the child finishes or escalates. Chair or a department head (hod) only |
 | `holon task list` `--status` `--project` `--dept` `--assignee` `--stage` `--stages` `--limit` | any | work nodes (or stages with --stages) |
 | `holon task replan` `--note` <task_id> | chair | queue a fresh plan stage |
 | `holon task retry` <task_id> | chair | give failed work another execution attempt |

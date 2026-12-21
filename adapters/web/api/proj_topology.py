@@ -23,22 +23,27 @@ def _repo_for_scope(tp: TopologyPaths, scope: str) -> Path | None:
         return tp.venture(slug)
     if kind == "service":
         return tp.service(slug)
+    if kind == "plugin":
+        return tp.plugin(slug)
     return None
 
 
 def _scope_list(home: Path) -> list[str]:
-    """holding + every registered venture/service scope label."""
+    """holding + every registered venture/service/plugin scope label."""
     scopes = ["holding"]
     try:
         reg = load_registry(home)
         scopes += [f"venture:{s}" for s in reg.members("ventures")]
         scopes += [f"service:{s}" for s in reg.members("services")]
+        scopes += [f"plugin:{s}" for s in reg.members("plugins")]
     except Exception:
         tp = TopologyPaths(home)
         if tp.ventures.is_dir():
             scopes += [f"venture:{d.name}" for d in sorted(tp.ventures.iterdir()) if d.is_dir()]
         if tp.services.is_dir():
             scopes += [f"service:{d.name}" for d in sorted(tp.services.iterdir()) if d.is_dir()]
+        if tp.plugins.is_dir():
+            scopes += [f"plugin:{d.name}" for d in sorted(tp.plugins.iterdir()) if d.is_dir()]
     return scopes
 
 
@@ -198,6 +203,10 @@ def _shard_stats_for(home: Path, scope: str, graph=None) -> dict:
     db_path = db_map.get(scope)
     if db_path is None:
         return {"db": None, "runs": 0}
+    if not db_path.is_file():
+        # A repo-only plugin (or any scope whose shard was never opened) has no
+        # DB yet — that is a fact to report, not an unreadable database.
+        return {"db": None, "runs": 0, "state": "no_shard_db"}
     conn = _connect_ro(db_path)
     if conn is None:
         return {"db": str(db_path), "runs": 0, "error": "unreadable"}
@@ -248,10 +257,13 @@ def topology_scope(home: Path, scope: str) -> dict | None:
                 home, altitude="hod", dept=dept, scope=scope, ctx=ctx)
         except Exception as exc:
             out["brief"] = {"error": f"{type(exc).__name__}: {exc}"}
-        # Dept lint findings for this scope.
+        # Dept lint findings for this scope. `plugin:` scopes lint under their
+        # own label (scope_root resolves them directly); venture/service keep
+        # the historical `dept:<slug>` spelling their findings were namespaced with.
         try:
             from holon.integrity import dept_lint
-            lint_scope_key = f"dept:{slug}" if scope != "holding" else "holding"
+            lint_scope_key = (scope if scope == "holding" or scope.startswith("plugin:")
+                              else f"dept:{slug}")
             out["lint"] = dept_lint.lint_scope(home, lint_scope_key)
         except Exception as exc:
             out["lint"] = {"error": str(exc), "findings": []}

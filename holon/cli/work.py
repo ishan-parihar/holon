@@ -74,6 +74,53 @@ def cmd_task_add(args, k):
          + (f"\n  department: {routed['dept'] or 'executive (unsure)'}" if routed else "")
          + (f"\n  first stage: {stage[0]['stage']} {stage[0]['id']}" if stage else ""))
 
+@command("task delegate", "hod",
+         "delegate work to another shard (holding -> venture/service/plugin): the origin scope "
+         "keeps a tracking stub and the target scope gets the executable child; the stub settles "
+         "when the child finishes or escalates. Chair or a department head (hod) only",
+         arg("--to", required=True, metavar="SCOPE",
+             help="target scope: venture:<slug> | service:<slug> | plugin:<slug>"),
+         arg("title"), arg("--intent", required=True, text=True, help="text, '-' for stdin, or @file"),
+         arg("--objective", help="bind the child to an objective record"),
+         arg("--process", help="name the PR-* process this delegation serves (recorded on the "
+                               "hash-chained delegation events)"),
+         arg("--risk", default="normal", choices=list(vocab.RISKS)))
+def cmd_task_delegate(args, k):
+    intent = _text_arg(args.intent)
+    if args.principal.kind == "employee":
+        # Law 8's `hod` class admits every employee at the door; the headship
+        # rule lives here, beside the command, the way `Org._require_department`
+        # keeps scope checks out of the edge.
+        emp = k.org.employee(args.principal.actor.removeprefix("emp:"))
+        if not (emp.get("is_head") or "head" in (emp.get("roles") or [])):
+            raise PermissionError("`task delegate` is for the Chair or a department head (hod)")
+    from holon.core.topology import known_scopes, layout_mode
+    origin = getattr(args, "target_scope", None) or "holding"
+    target = str(args.to).strip()
+    known = known_scopes(k.home.root)
+    if target not in known:
+        raise UsageError(f"unknown scope `{target}`; valid scopes: holding"
+                         + (f", {', '.join(sorted(known - {'holding'}))}" if known - {'holding'} else ""))
+    if target == origin:
+        raise UsageError(f"cannot delegate within the same scope `{target}`")
+    from holon.execution.pool import KernelPool
+    # An empty shard map on purpose: delegate_task opens ONLY the two endpoint
+    # kernels, not every shard the way `tick`'s pool does.
+    pool = KernelPool(k.home, {}, mode=layout_mode(k.home.root), actor=k.actor)
+    try:
+        r = pool.delegate_task(origin, target, args.title, intent,
+                               objective_id=args.objective, process_id=args.process,
+                               risk=args.risk, actor=args.principal.actor or "chair")
+    finally:
+        pool.close()
+    stub, child = r["stub"], r["child"]
+    _out(args, r,
+         f"delegated {stub['id']} ({origin}) -> {child['id']} ({target})\n"
+         f"  stub:  {stub['status']}/{stub.get('delegation_status')}  {stub['title']}\n"
+         f"  child: {child['status']}  first stage ready on {target}"
+         + (f"  process {r['process_id']}" if r["process_id"] else ""))
+
+
 @command("task script", "employee", "a one-off script work: the kernel runs the command, with no body and no "
          "tokens; the approver its grade names must approve it before it runs",
          arg("title"), arg("--intent", required=True, text=True, help="text, '-' for stdin, or @file"),
