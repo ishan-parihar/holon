@@ -298,7 +298,7 @@ def _write_objective_event(home: Path, kernel, *, node, to_state: str,
     from holon.core.paths import Home
     from holon.core.topology import TopologyPaths
     from holon.execution.service import Kernel
-    k = Kernel(Home(home), actor=vocab.CHAIR,
+    k = Kernel(Home(home), actor=vocab.CHAIR, readonly=False,
                work_db_path=TopologyPaths(home).holding_db, shard_id="holding")
     try:
         k.work._event("objective", node.id, node.state, to_state,
