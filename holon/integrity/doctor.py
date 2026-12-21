@@ -268,8 +268,9 @@ def _isolation(k, add) -> dict:
         with isolation.connect(k.isolation["broker"], timeout=5):
             parts["broker"] = True
     except isolation.IsolationError as e:
-        add("error", "isolation.broker", f"{e}: agents cannot reach the organization (systemctl --user start "
-            "holon-broker)")
+        add("error", "isolation.broker", f"{e}: agents cannot reach the organization "
+            "(the broker is a supervised child: `holon service restart broker`, or check "
+            "`holon supervisor status` / the broker's entry in var/logs/services/broker.log)")
         return parts
     # REACHABLE IS NOT CURRENT. The check above passed for 5.6 days while the broker served a
     # contract that predated the `repair` stage -- it had been running since 11-17 and `repair`
@@ -288,7 +289,7 @@ def _isolation(k, add) -> dict:
             f"the broker is running code that does not know the stage(s) {', '.join(missing)}: it has "
             f"been up since before they existed, so every {missing[0]} submission is refused with "
             f"'unknown stage' and the run is recorded as a failed hand-in. Restart it "
-            f"(`systemctl --user restart holon-broker`) -- the tree is correct, the PROCESS is old"
+            f"(`holon service restart broker` under the supervisor) -- the tree is correct, the PROCESS is old"
             + (f"; pid {running.get('pid')}" if running.get("pid") else ""))
     # AND THE WHOLE TREE, NOT ONLY THE STAGES. Round 78's detector compared stages, which caught a
     # broker that predated the `repair` stage and missed one that predated a change to the FAILURE
@@ -313,13 +314,13 @@ def _isolation(k, add) -> dict:
             f"{_theirs['digest'][:12]}… over {_theirs.get('files')}): a rule, a stage or a fix "
             f"committed since it started is not in effect for anything that runs through the broker, "
             f"including the failure classifier that names why each run failed. Restart it "
-            f"(`systemctl --user restart holon-broker`) — the tree is correct, the PROCESS is old"
+            f"(`holon service restart broker` under the supervisor) — the tree is correct, the PROCESS is old"
             + (f"; pid {_mine.get('pid')}" if _mine.get("pid") else ""))
     if running.get("stages") and not running.get("annotation_repair"):
         add("error", "isolation.broker_stale",
             "the broker predates the annotation repair: a malformed `learnings` or `proposals` entry "
             "still voids the whole submission rather than being dropped. Restart it "
-            "(`systemctl --user restart holon-broker`)")
+            "(`holon service restart broker` under the supervisor)")
     return parts
 
 

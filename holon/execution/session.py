@@ -390,7 +390,9 @@ def execute_enter(home: Path, plan: EnterPlan) -> dict:
     if plan.guard_root is not None:
         try:
             pol.guardrail_preimage([plan.guard_root], plan.altitude, preimage_dir)
-            pre, scan_capped = _snapshot([plan.guard_root])
+            guard_match = pol.surface_matcher(plan.altitude)
+            pre, scan_capped = _snapshot([plan.guard_root], interesting=guard_match,
+                                         followlinks=False)
         except Exception:
             pre = None
 
@@ -425,7 +427,8 @@ def execute_enter(home: Path, plan: EnterPlan) -> dict:
     breaches = []
     if plan.guard_root is not None and pre is not None:
         try:
-            post, _ = _snapshot([plan.guard_root])
+            post, _ = _snapshot([plan.guard_root], interesting=guard_match,
+                                followlinks=False)
             breach = pol.enforce_guardrail_snapshot(
                 plan.session_id, plan.altitude, pre, post,
                 plan.guard_root, quarantine_dir,

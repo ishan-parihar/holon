@@ -1124,7 +1124,12 @@ class OperationsMixin:
                     run_policy.guardrail_preimage(guard_roots, guard_alt, guard_pre_dir)
                 except Exception:
                     pass
-                guard_pre, _ = _snapshot(guard_roots)
+                # Guardrail mode: the snapshot records only the denied surface
+                # (git ls-files fast path on a worktree) — the wall diffs what it
+                # must see, not every byte of a 10k-file tree twice per run.
+                guard_match = run_policy.surface_matcher(guard_alt)
+                guard_pre, _ = _snapshot(guard_roots, interesting=guard_match,
+                                         followlinks=False)
 
         out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation)
         if out.get("usage"):
@@ -1143,7 +1148,8 @@ class OperationsMixin:
         guard_breach = None
         if guard_pre is not None and guard_roots:
             try:
-                guard_post, _ = _snapshot(guard_roots)
+                guard_post, _ = _snapshot(guard_roots, interesting=guard_match,
+                                          followlinks=False)
                 qroot = Path(self.home.root) / "var" / "quarantine" / "guardrail-breaches"
                 guard_breach = run_policy.enforce_guardrail_snapshot(
                     claimed.run["id"], guard_alt, guard_pre, guard_post,

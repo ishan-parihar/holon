@@ -69,6 +69,7 @@ class _Store:
     """
 
     def __init__(self, path: str | Path) -> None:
+        from holon.core import db as _db
         self.path = Path(path).expanduser().resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.closing(self._connect()) as conn, conn:
@@ -87,6 +88,7 @@ class _Store:
                        blocked_until REAL NOT NULL
                    )"""
             )
+            _db.ensure_schema_version(conn, f"aux:{self.path.stem}", 1)
 
     def _connect(self) -> sqlite3.Connection:
         from holon.core import db as _db

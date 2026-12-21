@@ -387,6 +387,7 @@ class Org:
                                    f"{', '.join(repr(c) for c in unknown)} "
                                    f"{'are' if len(unknown) > 1 else 'is'} not one of "
                                    f"{d['slug']}'s {allowed} (see [classes] in holon.toml)")
+        explicit_reports_to = reports_to
         if reports_to is None:
             if head:
                 parent = self.conn.execute("SELECT head_id FROM departments WHERE id=?", (d["parent_id"],)).fetchone() \
@@ -394,6 +395,16 @@ class Org:
                 reports_to = parent["head_id"] if parent else None
             else:
                 reports_to = d["head_id"]
+        if explicit_reports_to is not None:
+            # `reports_to` is a same-shard FK: a manager on another shard cannot be
+            # named here (the 712-orphan census was exactly this class). Derived
+            # values come from `head_id`, already inside this shard.
+            try:
+                self.employee(explicit_reports_to)
+            except LookupError as exc:
+                raise OrgError(
+                    f"reports_to {explicit_reports_to!r} is not an employee of this shard: "
+                    "a manager must live in the same department database") from exc
         eid = employee_id or new_id("employee")
         with write_txn(self.conn):
             # An idempotent hire: the same slot in the same department, asked for twice, is ONE

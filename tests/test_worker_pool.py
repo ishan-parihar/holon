@@ -70,6 +70,26 @@ class Concurrency(unittest.TestCase):
         self.assertTrue((d / "ok").exists())
         self.assertEqual(after.exit_code, 0, "the pool must accept new work after a killpg")
 
+    def test_shutdown_kills_an_in_flight_body_instead_of_joining_it(self):
+        # The 56 measured `holon.service` stop-sigterm timeouts: a body blocked in
+        # `run_prepared` outlived `drain`, `pool.shutdown(wait=False)` returned, and
+        # the executor's non-daemon worker thread held interpreter exit until
+        # systemd's SIGKILL. `shutdown` must stop the BODY, not just stop waiting.
+        pool = S.WorkerPool(max_workers=2)
+        fut = pool.submit(_prepared(_py("import time; time.sleep(300)"),
+                                    timeout_s=3600, run="stuck"))
+        deadline = time.monotonic() + 10
+        while not pool._bodies and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(pool._bodies, "the body never registered with the pool")
+        start = time.monotonic()
+        pool.shutdown(wait=False)
+        self.assertLess(time.monotonic() - start, 5.0,
+                        "shutdown must not block on an in-flight body")
+        outcome = fut.result(timeout=15)
+        self.assertNotEqual(outcome.exit_code, 0,
+                            "the killed body must not report success")
+
     def test_per_dept_fairness_caps_one_department(self):
         pool = S.WorkerPool(max_workers=10, per_dept_fairness=2)
         # 6 bodies of dept "a", each 0.3s. With fairness=2 they run 2-at-a-time -> 3

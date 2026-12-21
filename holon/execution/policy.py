@@ -20,7 +20,9 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shutil
+import subprocess
 from pathlib import Path
 
 POLICY_VERSION = 1
@@ -476,26 +478,223 @@ def enforce_guardrail_snapshot(run_id: str, altitude: str | None,
     return manifest
 
 
+# ── the guardrail surface, enumerated cheaply (C-13) ──────────────────────
+#
+# The wall's preimage and snapshots used to walk EVERY file under the workdir —
+# `.git` objects, `var/`, `node_modules`, venvs and all — calling the glob
+# matcher on each. Measured on a 10k-file venture that is seconds of stat per
+# run, twice (pre + post), for a denied surface that is a few dozen files.
+#
+# Two rules now keep it cheap without losing coverage:
+#
+#   * A git worktree is enumerated by GIT, not by walking: `git ls-files`
+#     already knows every tracked, untracked AND ignored file in one pass, so
+#     the only paths the wall must stat are the ones the altitude's globs
+#     deny. `.git/hooks/**` is denied for every non-chair altitude but invisible
+#     to ls-files, so exactly that subtree is walked on top.
+#   * The byte-copying preimage additionally skips the directories that can
+#     never hold a governed surface (`.git` beyond hooks, `var`,
+#     `node_modules`, caches, venvs) — a breach there is still caught by the
+#     snapshot diff and reported; it just is not byte-restored.
+
+_GIT_TIMEOUT_S = 15.0
+# Dir NAMES pruned from the preimage's fallback walk, at any depth — the same
+# set a walk would never find a governed file in. `.git` survives ONLY as
+# `.git/hooks` (added back explicitly by `worktree_files`).
+_PREIMAGE_SKIP_DIRS = frozenset(
+    {".git", "var", "node_modules", "__pycache__", ".venv", ".pytest_cache",
+     ".mypy_cache", ".ruff_cache", ".tox", ".cache"})
+
+
+def _git_z(root: Path, args: list[str]) -> list[str] | None:
+    try:
+        out = subprocess.run(["git", "-C", str(root), *args],
+                             capture_output=True, timeout=_GIT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    return [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
+def worktree_files(root: Path) -> list[str] | None:
+    """Every file under `root` as root-relative posix paths, or None if `root`
+    is not inside a git worktree (or git cannot answer — the caller then walks).
+
+    `git ls-files -c -o` covers tracked + visible-untracked; `-o -i` adds the
+    gitignored ones (a denied `checks.toml` inside `node_modules/` is still a
+    breach). `-- .` scopes to `root` when it is a subdirectory of the repo, and
+    the output is relative to `root` itself. `.git/hooks` is appended by hand:
+    git never lists its own metadata, and `**/.git/hooks/**` is denied for
+    every non-chair altitude.
+    """
+    if _git_z(root, ["rev-parse", "--git-dir"]) is None:
+        return None
+    seen: set[str] = set()
+    for args in (["ls-files", "-c", "-o", "--exclude-standard", "-z", "--", "."],
+                 ["ls-files", "-o", "-i", "--exclude-standard", "-z", "--", "."]):
+        files = _git_z(root, args)
+        if files is None:
+            return None
+        seen.update(files)
+    # `.git/hooks` only exists as a real directory in a normal clone; in a
+    # linked worktree `.git` is a file and the hooks live in the common dir —
+    # outside this root, where the wall cannot see them anyway.
+    hooks = root / ".git" / "hooks"
+    if (root / ".git").is_dir() and hooks.is_dir():
+        for dirpath, dirnames, filenames in os.walk(hooks, followlinks=False):
+            dirnames[:] = [d for d in dirnames
+                           if not (Path(dirpath) / d).is_symlink()]
+            for name in filenames:
+                p = Path(dirpath) / name
+                try:
+                    rel = p.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                seen.add(rel)
+    return sorted(seen)
+
+
+def _denied_rel(rel: str, alt: str, root: Path) -> bool:
+    """True when `rel` (root-relative) is on `alt`'s denied surface under the
+    STRICTEST change kind — `delete` is what a HOD may not do to its own
+    rule-books, so a path denied for delete is snapshotted/preimaged even when
+    a modify would have been allowed."""
+    try:
+        ok, _, _ = check_write_access(alt, rel, repo_root=root, change_kind="delete")
+    except Exception:
+        return True   # an unanswerable path is treated as denied: fail closed
+    return not ok
+
+
+def _preimage_skipped(rel: str) -> bool:
+    """The walk-prune rule applied to a root-relative path: any DIRECTORY part
+    named in `_PREIMAGE_SKIP_DIRS` removes it — except a `.git/hooks` subtree,
+    the one `.git` path that is a governed surface (`**/.git/hooks/**`)."""
+    parts = rel.split("/")
+    for i, part in enumerate(parts[:-1]):
+        if part == ".git" and i + 1 < len(parts) - 1 and parts[i + 1] == "hooks":
+            return False
+    return any(part in _PREIMAGE_SKIP_DIRS for part in parts[:-1])
+
+
+def _combined_glob_matcher(globs) -> "callable":
+    """One compiled regex over `globs`, equivalent to `_matches` (which tries
+    the rel and the '/'+rel spelling) but ~100x cheaper per path — the guardrail
+    wall asks it once per file in a 10k-file tree, where `check_write_access`'s
+    per-call `Path.resolve()` made the scan the slowest thing in the run.
+    Input rels are already normalized root-relative paths from git or the walk,
+    so the escape checks `_matches`' callers perform are not needed here."""
+    globs = [g for g in globs if g]
+    if not globs:
+        return lambda rel: False
+    rx = re.compile("|".join(f"(?:{fnmatch.translate(g)})" for g in globs))
+
+    def match(rel: str) -> bool:
+        return bool(rx.match(rel) or rx.match("/" + rel))
+    return match
+
+
+def surface_matcher(altitude: str | None):
+    """The `interesting(rel)` predicate `_snapshot` uses in guardrail mode:
+    True for every root-relative path this altitude could be refused under ANY
+    change kind — the denied globs, plus a HOD's strengthen-only surfaces,
+    which `delete`/`weakening` still denies. Chair matches nothing."""
+    alt = canon_altitude(altitude)
+    if alt == "chair":
+        return lambda rel: False
+    globs = list(_DENIED_GLOBS[alt])
+    if alt == "hod":
+        globs += [g for g in _HOD_STRENGTHENABLE if g not in globs]
+    return _combined_glob_matcher(globs)
+
+
+def denied_files(root: Path, altitude: str | None) -> list[Path]:
+    """Existing files under `root` the altitude may not write — the preimage set.
+
+    Git worktrees enumerate through `worktree_files` (one `git ls-files` pass,
+    then only denied paths are stat'ed); anything else takes the bounded walk
+    with the unconditional directory skips. Either way the answer is the same
+    set the post-run wall will diff against.
+    """
+    alt = canon_altitude(altitude)
+    if alt == "chair" or not root.exists():
+        return []
+    root = Path(root)
+    if root.is_file():
+        rel = root.name
+        return [root] if _denied_rel(rel, alt, root.parent) else []
+    rels = worktree_files(root)
+    out: list[Path] = []
+    match = surface_matcher(alt)
+    if rels is not None:
+        for rel in rels:
+            rel = rel.lstrip("/")
+            if _preimage_skipped(rel) or not match(rel):
+                continue
+            p = root / rel
+            try:
+                if p.is_file():
+                    out.append(p)
+            except OSError:
+                continue
+        return out
+    # Non-git fallback: the bounded walk, pruned and cycle-guarded.
+    for p in _walk_bounded(root, depth=6):
+        try:
+            rel = p.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if _preimage_skipped(rel) or not match(rel):
+            continue
+        try:
+            if p.is_file():
+                out.append(p)
+        except OSError:
+            continue
+    return out
+
+
 def _walk_bounded(root: Path, depth: int):
     """Files/dirs under `root` to `depth`, symlinked dirs not followed (the
-    preimage copies BYTES; a link's target is not this repo's file)."""
+    preimage copies BYTES; a link's target is not this repo's file), the
+    unconditional skip set pruned, and (st_dev, st_ino) visited so a bind mount
+    or hardlinked ancestor cannot walk forever."""
+    seen: set[tuple[int, int]] = set()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        rel_depth = len(Path(dirpath).relative_to(root).parts)
+        dp = Path(dirpath)
+        try:
+            st = dp.stat()
+            key = (st.st_dev, st.st_ino)
+        except OSError:
+            dirnames[:] = []
+            continue
+        if key in seen:
+            dirnames[:] = []
+            continue
+        seen.add(key)
+        rel_depth = len(dp.relative_to(root).parts)
         if rel_depth >= depth:
             dirnames[:] = []
-        dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
+        dirnames[:] = [d for d in dirnames
+                       if (d not in _PREIMAGE_SKIP_DIRS or d == ".git")
+                       and not (dp / d).is_symlink()]
+        if dp.name == ".git":
+            # `.git` is pruned everywhere except `hooks`, the governed subtree.
+            dirnames[:] = [d for d in dirnames if d == "hooks"]
         for name in filenames:
-            yield Path(dirpath) / name
+            yield dp / name
         for name in dirnames:
-            yield Path(dirpath) / name
+            yield dp / name
 
 
 def guardrail_preimage(roots: list, altitude: str | None,
                        dest_dir: str | Path) -> int:
     """Before a run: copy every existing file matching the altitude's denied
     globs into `dest_dir/<rel>` so `enforce_guardrail_snapshot` can restore it
-    byte-for-byte. Returns the number of files stashed. Bounded by the same
-    walk `_snapshot` uses; denied surfaces are small by construction."""
+    byte-for-byte. Returns the number of files stashed. The candidate set comes
+    from `denied_files` — git enumeration on a worktree, the pruned bounded
+    walk otherwise — so the pass costs the denied surface, not the tree."""
     alt = canon_altitude(altitude)
     if alt == "chair":
         return 0
@@ -505,20 +704,11 @@ def guardrail_preimage(roots: list, altitude: str | None,
         root = Path(root)
         if not root.exists():
             continue
-        # Bounded walk: the denied surface is shallow by construction (top-level
-        # rule-books and `holon/`, `bylaws/` trees), so depth 6 covers it without
-        # turning a preimage pass into a full-tree scan on a big repo.
-        files = [root] if root.is_file() else (
-            p for p in _walk_bounded(root, depth=6))
-        for p in files:
-            if not p.is_file():
-                continue
+        base = root if root.is_dir() else root.parent
+        for p in denied_files(root, alt):
             try:
-                rel = str(p.relative_to(root if root.is_dir() else root.parent))
+                rel = p.relative_to(base).as_posix()
             except ValueError:
-                continue
-            ok, _, _ = check_write_access(alt, rel, repo_root=root, change_kind="modify")
-            if ok:
                 continue
             out = dest / rel
             out.parent.mkdir(parents=True, exist_ok=True)
