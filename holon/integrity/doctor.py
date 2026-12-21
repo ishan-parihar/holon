@@ -137,12 +137,46 @@ def _isolation(k, add) -> dict:
             + (f" ({p['error']})" if p["error"] else ""))
     for f in p["readable_secrets"]:
         add("error", "isolation.secrets", f"the agent user can read {f}")
+    # Phase 21 (probe half): the runner's own reach probe reports the sealed
+    # secret boundary (`capabilities/memory` and kin) as `unreadable`/`unwritable`
+    # exactly like a real fault — the plan refuses grants there ON PURPOSE
+    # (`kernel_only_dirs`). Same classification as `_capability_reach` below:
+    # the boundary dir ITSELF, or a `secrets()` file, downgrades to
+    # `info [intentional_kernel_only]`; every other unreachable path still
+    # errors loudly. Descendants of a boundary dir are NOT exempt — a declared
+    # read like `loo.env` inside `~/.config/holon` is a real requirement whose
+    # failure must page.
+    try:
+        from holon.execution import isolation as _iso
+        _kernel_only = {p2.resolve() for p2 in _iso.kernel_only_dirs(k)}
+        _kernel_only |= _iso._secret_files(k)
+    except Exception:
+        _kernel_only = set()
+
+    def _kernel_only_path(f: str) -> bool:
+        try:
+            return Path(f).expanduser().resolve() in _kernel_only
+        except OSError:
+            return False
+
     for f in p["unwritable"]:
-        add("error", "isolation.reach", f"the agent user cannot write {f}, which is in its reach "
-                                        "(holon isolation apply --force)")
+        if _kernel_only_path(f):
+            add("info", "isolation.reach",
+                f"the agent user cannot write {f}, which is in its reach "
+                "[intentional_kernel_only: the path is the secret boundary the "
+                "isolation plan refuses to grant — the seal is the design]")
+        else:
+            add("error", "isolation.reach", f"the agent user cannot write {f}, which is in its reach "
+                                            "(holon isolation apply --force)")
     for f in p["unreadable"]:
-        add("error", "isolation.reach", f"the agent user cannot read {f}, which it needs "
-                                        "(holon isolation apply --force)")
+        if _kernel_only_path(f):
+            add("info", "isolation.reach",
+                f"the agent user cannot read {f}, which it needs "
+                "[intentional_kernel_only: the path is the secret boundary the "
+                "isolation plan refuses to grant — the seal is the design]")
+        else:
+            add("error", "isolation.reach", f"the agent user cannot read {f}, which it needs "
+                                            "(holon isolation apply --force)")
     # A PARENT WITH NO `x` BLOCKS A CHILD THAT HAS IT. Measured live 2026-11-23:
     # one instance's `scripts/` granted the agent user `---` -- no access at all -- while every
     # sibling tree (`capabilities/`, `skills/`, `departments/`) granted `--x`. The script inside was
