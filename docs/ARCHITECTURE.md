@@ -286,12 +286,12 @@ agrees.
 - `research/` (4 item(s))
 - `schemas/` (9 item(s))
 - `scripts/` (10 item(s))
-- `tests/` (259 item(s))
-- `tools/` (26 item(s))
+- `tests/` (264 item(s))
+- `tools/` (27 item(s))
 
 ### Code budget summary
 
-- Scanned: 631 file(s)
+- Scanned: 637 file(s)
 - Exceeding budget (800L / 32000B): 80
 - Archive root: `archive/`
 <!-- genome:end structure_map -->
