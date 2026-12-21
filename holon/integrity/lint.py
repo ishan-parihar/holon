@@ -559,7 +559,7 @@ def pack_schema(k, f: Findings) -> None:
 
 
 # ── REF ───────────────────────────────────────────────────────────────────
-CMD_RE = re.compile(r"(\$holon|`holon|\bholon|bin/holon|\$HOLON)\s+((?:[a-z][a-z-]*)(?:\s+[a-z][a-z-]*){0,2})([^`\n|]*)")
+CMD_RE = re.compile(r"(\$holon|`holon|\bholon|bin/holon|\$HOLON)\s+((?:[a-z][a-z0-9-]*)(?:\s+[a-z][a-z0-9-]*){0,2})([^`\n|]*)")
 
 
 def _cli_registry() -> list:

@@ -129,7 +129,7 @@ def _starved_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     want = [c for c in ("id", "title", "intent", "task_class", "risk", "status",
                         "blocked_reason", "dept_id", "project_ref", "source",
                         "created_at", "updated_at", "parent_id", "stage",
-                        "objective_id", "recurring") if c in cols]
+                        "objective_id", "recurring", "process_id") if c in cols]
     if "id" not in want or "status" not in want:
         return []
     try:
@@ -617,20 +617,532 @@ def render_moot_text(result: dict[str, Any], *, samples: int = 8) -> str:
     return "\n".join(lines)
 
 
+# ── legacy reroute sweep (Wave-3 C.4 / C-15) ────────────────────────────────
+#
+# The Wave-2 approval backlog (534 `chair_decision` + 73 `unknown` starved
+# works) predates the Sprint-4 four-tier router: every plan approval was
+# minted to `chair` because the router did not exist. This sweep re-runs
+# `autonomy.resolve_plan_approval` — the SAME pure function `submit_plan`
+# calls — over each starved work's latest submitted plan, read-only, and
+# buckets what the route WOULD be today:
+#
+#   reroute_policy_auto — the zero-friction lane (contract_scoped/delegated/
+#                         autonomous mode, employee author, routine risk,
+#                         grade within cap, writes_fingerprint present —
+#                         the C-02 guard is inside the router, never bypassed)
+#   reroute_hod         — department-governance altitude
+#   reroute_ceo        — organization-shape altitude (org creation, kernel,
+#                         cross-department)
+#   stay_chair         — every chair-held surface the router names
+#   unknown            — no plan output, ungraded approval, or a router fault:
+#                         a human must look, exactly like the triage bucket
+#
+# `--apply` (Chair only) touches ONLY approve stages still `ready` — a
+# `claimed` row has a live body on it and is left alone, the same rule
+# `Kernel.reroute_approvals` follows. It writes the reversal manifest FIRST,
+# then retargets `approver` for hod/ceo routes or records the policy_auto
+# decision + execute stage exactly as `submit_plan` would have.
+
+REROUTE_BUCKETS: tuple[str, ...] = (
+    "reroute_policy_auto", "reroute_hod", "reroute_ceo", "stay_chair", "unknown",
+)
+
+
+def _dept_row(conn: sqlite3.Connection, dept_id: Any) -> dict[str, Any] | None:
+    if not dept_id:
+        return None
+    try:
+        r = conn.execute("SELECT id, slug, head_id, status FROM departments WHERE id=?",
+                         (str(dept_id),)).fetchone()
+        return dict(r) if r else None
+    except sqlite3.Error:
+        return None
+
+
+def _executive_head(conn: sqlite3.Connection) -> str | None:
+    try:
+        r = conn.execute(
+            "SELECT head_id FROM departments WHERE slug='executive'").fetchone()
+        return r["head_id"] if r else None
+    except sqlite3.Error:
+        return None
+
+
+def _authority_cap(conn: sqlite3.Connection, author: str | None,
+                   task_class: str | None) -> int | None:
+    """The author's approval ceiling for this task class — the same read
+    `Org.authority_of` performs (per-class row wins, `*` is the fallback)."""
+    if not author:
+        return None
+    approver = f"emp:{author}"
+    try:
+        for tc in (task_class, "*"):
+            if not tc:
+                continue
+            r = conn.execute(
+                "SELECT max_grade FROM authority WHERE approver=? AND task_class=?",
+                (approver, tc)).fetchone()
+            if r is not None:
+                return int(r["max_grade"])
+    except sqlite3.Error:
+        return None
+    return None
+
+
+def _author_altitude(conn: sqlite3.Connection, author: str | None) -> str:
+    """Best read-only approximation of `plane_bridge.actor_altitude_for`.
+
+    Only a plain active/probation employee who is NOT a head and NOT in the
+    executive department may take the zero-friction lane — anything ambiguous
+    answers a non-employee altitude, which makes `eligible_actor` false and
+    the router fail closed toward hod/chair rather than auto-approving a
+    plan whose author's seat could not be proven.
+    """
+    if not author:
+        return "unknown"
+    try:
+        r = conn.execute(
+            "SELECT e.status, e.roles, e.dept_id, d.slug FROM employees e"
+            " LEFT JOIN departments d ON d.id = e.dept_id WHERE e.id=?",
+            (str(author),)).fetchone()
+    except sqlite3.Error:
+        return "unknown"
+    if r is None or r["status"] not in ("active", "probation"):
+        return "unknown"
+    try:
+        roles = set(json.loads(r["roles"] or "[]"))
+    except (TypeError, ValueError):
+        roles = set()
+    if "head" in roles:
+        return "hod"
+    if r["slug"] == "executive":
+        return "ceo"
+    return "emp"
+
+
+def _latest_plan_body(conn: sqlite3.Connection, work_id: str) -> dict[str, Any] | None:
+    """The body of the newest SUBMITTED plan for this work (outputs.kind='plan')."""
+    try:
+        r = conn.execute(
+            "SELECT o.body FROM tasks t JOIN outputs o ON o.task_id = t.id"
+            " WHERE t.parent_id=? AND t.stage='plan' AND t.status='done'"
+            " ORDER BY t.created_at DESC, t.rowid DESC, o.rowid DESC LIMIT 1",
+            (work_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if r is None:
+        return None
+    try:
+        body = json.loads(r["body"])
+    except (TypeError, ValueError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _latest_approve(conn: sqlite3.Connection, work_id: str) -> dict[str, Any] | None:
+    try:
+        r = conn.execute(
+            "SELECT id, status, approver, assignee, grade, outcome,"
+            " decision_note, decided_by, created_at FROM tasks"
+            " WHERE parent_id=? AND stage='approve'"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1", (work_id,)).fetchone()
+        return dict(r) if r else None
+    except sqlite3.Error:
+        return None
+
+
+def _autonomy_mode(config: dict[str, Any] | None, home: Path, dept_slug: str | None) -> str:
+    """The resolved `[autonomy]` mode for this department. `supervised` is the
+    fail-closed default when no config is reachable — under it the router
+    never offers policy_auto, so nothing reroutes."""
+    from holon.execution import autonomy  # lazy: integrity stays below execution
+    cfg = config
+    if cfg is None:
+        cfg = {}
+        try:
+            import tomllib
+            raw = tomllib.loads((Path(home) / "holon.toml").read_text())
+            cfg = {"autonomy": raw.get("autonomy", {}),
+                   "authority": raw.get("authority", {})}
+        except Exception:
+            cfg = {}
+    try:
+        return str(autonomy.policy(cfg, dept_slug).get("mode") or "")
+    except Exception:
+        return ""
+
+
+def _reroute_classify(
+    row: dict[str, Any],
+    conn: sqlite3.Connection,
+    *,
+    home: Path,
+    config: dict[str, Any] | None,
+) -> tuple[str, str, dict[str, Any]]:
+    """(bucket, reason, evidence) — one of REROUTE_BUCKETS. Never guesses."""
+    from holon.execution import autonomy  # lazy upward edge, like gc's failure import
+
+    work_id = str(row["id"])
+    plan = _latest_plan_body(conn, work_id)
+    approve = _latest_approve(conn, work_id)
+    dept = _dept_row(conn, row.get("dept_id"))
+    dept_slug = dept["slug"] if dept else None
+
+    evidence: dict[str, Any] = {
+        "title": str(row.get("title") or "")[:160],
+        "task_class": str(row.get("task_class") or ""),
+        "risk": str(row.get("risk") or ""),
+        "dept_slug": dept_slug,
+        "blocked_reason": str(row.get("blocked_reason") or "")[:300],
+    }
+    if approve:
+        evidence.update({
+            "approve_id": approve["id"], "approve_status": approve["status"],
+            "approve_outcome": approve.get("outcome"),
+            "current_approver": approve.get("approver"),
+            "grade": approve.get("grade"),
+        })
+    if plan is None:
+        return "unknown", "no submitted plan output to route", evidence
+
+    author = plan.get("author")
+    evidence.update({
+        "plan_kind": plan.get("kind"),
+        "plan_author": author,
+        "writes": len(plan.get("writes") or []),
+        "apply_plan": bool(plan.get("apply")),
+        "writes_fingerprint": bool(plan.get("writes_fingerprint")),
+        "external_action": bool(plan.get("external_action")
+                                or plan.get("external_effects")),
+        "process_bound": bool(plan.get("process_id") or row.get("process_id")),
+    })
+    grade = approve.get("grade") if approve else None
+    if grade is None:
+        return "unknown", "approval carries no grade (doctor grade.unset owns it)", evidence
+
+    mode = _autonomy_mode(config, home, dept_slug)
+    evidence["autonomy_mode"] = mode
+    if mode in ("", "supervised"):
+        # `_route_plan_approval` returns None under supervised — the kernel
+        # never asks the router, so "what it would say today" is: nothing.
+        # An unreadable config answers "" and fails closed the same way.
+        # Reporting hypothetical hod/ceo routes here would offer --apply a
+        # retarget the organization explicitly opted out of.
+        return "stay_chair", (f"autonomy mode={mode or 'unresolved'} — the "
+                              "4-tier router is off; the minted route stands"), evidence
+    try:
+        decision = autonomy.resolve_plan_approval({
+            "mode": mode, "dept_slug": dept_slug,
+            "task": {"task_class": row.get("task_class"), "risk": row.get("risk"),
+                     "dept_id": row.get("dept_id"),
+                     "objective_id": row.get("objective_id"),
+                     "external_action": bool(plan.get("external_action")
+                                             or plan.get("external_effects"))},
+            "plan": {"kind": plan.get("kind"), "writes": plan.get("writes") or [],
+                     "external_effects": plan.get("external_effects"),
+                     "external_action": plan.get("external_action"),
+                     "apply": plan.get("apply"),
+                     "writes_fingerprint": plan.get("writes_fingerprint")},
+            "actor_altitude": _author_altitude(conn, author),
+            "grade": grade,
+            "grade_cap": _authority_cap(conn, author, row.get("task_class")),
+            "process_bound": bool(plan.get("process_id") or row.get("process_id")),
+            # No live contract verdict is reconstructed for a legacy row: an
+            # external action therefore stays Chair business (fail closed).
+            "ea": None,
+            "spend_usd": float(plan.get("spend_usd") or 0.0),
+            "denied_writes": [],
+            "dept_domain": True,
+        })
+    except Exception as exc:
+        return "unknown", f"router fault: {type(exc).__name__}: {exc}"[:200], evidence
+
+    evidence["route"] = decision.route
+    evidence["policy_rule"] = decision.policy_rule
+    evidence["route_reason"] = decision.reason
+    if decision.route == "policy_auto":
+        if plan.get("apply"):
+            # submit_plan's own double-check: an apply plan never takes the
+            # zero-friction lane even when the router names it.
+            return "stay_chair", "apply plan never takes policy_auto (submit_plan rule)", evidence
+        return "reroute_policy_auto", decision.reason, evidence
+    if decision.route == "hod":
+        return "reroute_hod", decision.reason, evidence
+    if decision.route == "ceo":
+        return "reroute_ceo", decision.reason, evidence
+    return "stay_chair", decision.reason or "chair-held surface", evidence
+
+
+def reroute_scope(
+    db_path: Path,
+    scope: str,
+    *,
+    home: Path,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classify every starved approval wait in ONE shard (read-only)."""
+    conn = _connect_ro(Path(db_path))
+    if conn is None:
+        return {"scope": scope, "db": str(db_path), "error": "unreadable",
+                "total": 0, "counts": {c: 0 for c in REROUTE_BUCKETS},
+                "categories": {c: [] for c in REROUTE_BUCKETS}}
+    try:
+        rows = _starved_rows(conn)
+        buckets: dict[str, list[dict[str, Any]]] = {c: [] for c in REROUTE_BUCKETS}
+        for row in rows:
+            cat, reason, evidence = _reroute_classify(
+                row, conn, home=Path(home), config=config)
+            buckets[cat].append({
+                "id": row["id"], "reason": reason, **evidence,
+                "created_at": row.get("created_at"),
+                "dept_id": row.get("dept_id"),
+            })
+        counts = {c: len(v) for c, v in buckets.items()}
+        return {"scope": scope, "db": str(db_path), "total": len(rows),
+                "counts": counts, "categories": buckets}
+    finally:
+        conn.close()
+
+
+def reroute_all(
+    home: Path | str,
+    *,
+    scopes: Iterable[str] | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Reroute-classify every requested shard (default: all under home)."""
+    wanted = set(scopes or ())
+    per_scope = []
+    totals = {c: 0 for c in REROUTE_BUCKETS}
+    grand = 0
+    for label, db in shard_dbs(Path(home)):
+        short = label.split(":", 1)[-1]
+        if wanted and label not in wanted and short not in wanted and "all" not in wanted:
+            continue
+        res = reroute_scope(db, label, home=Path(home), config=config)
+        per_scope.append(res)
+        grand += res.get("total", 0)
+        for c in REROUTE_BUCKETS:
+            totals[c] += len(res["categories"].get(c, []))
+    return {
+        "home": str(home),
+        "evaluated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "total_starved": grand,
+        "totals": totals,
+        "scopes": per_scope,
+    }
+
+
+def reroute_manifest_path(home: Path | str, *, suffix: str = "") -> Path:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return (Path(home) / "var" / "reports" / "triage"
+            / f"approval-reroute-{stamp}{suffix}.json")
+
+
+def write_reroute_manifest(result: dict[str, Any], path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2, sort_keys=True, default=str) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def render_reroute_text(result: dict[str, Any], *, samples: int = 8) -> str:
+    t = result["totals"]
+    lines = [
+        f"approval reroute-legacy @ {result['evaluated_at']}  "
+        f"({'APPLIED' if result.get('apply') else 'dry-run'})  "
+        f"total={result['total_starved']}",
+        f"  reroute_policy_auto: {t['reroute_policy_auto']}",
+        f"  reroute_hod:         {t['reroute_hod']}",
+        f"  reroute_ceo:         {t['reroute_ceo']}",
+        f"  stay_chair:          {t['stay_chair']}",
+        f"  unknown:             {t['unknown']}",
+    ]
+    actionable = sum(
+        1 for s in result["scopes"] for c in ("reroute_policy_auto", "reroute_hod", "reroute_ceo")
+        for i in s["categories"].get(c, [])
+        if i.get("approve_status") == "ready")
+    lines.append(f"  actionable now (ready approval stage): {actionable}")
+    if result.get("applied"):
+        lines.append(f"  applied: {len(result['applied'])} approval(s) re-routed")
+    if result.get("skipped"):
+        lines.append(f"  skipped: {len(result['skipped'])} (state moved since classify)")
+    if result.get("apply_errors"):
+        lines.append(f"  apply errors: {len(result['apply_errors'])}")
+    for scope in result["scopes"]:
+        lines.append(f"\n== {scope['scope']} ({scope.get('total', 0)}) ==")
+        for cat in REROUTE_BUCKETS:
+            items = scope["categories"].get(cat, [])
+            if not items:
+                continue
+            ids = ", ".join(i["id"] for i in items[:samples])
+            more = f" (+{len(items) - samples} more)" if len(items) > samples else ""
+            lines.append(f"  {cat}: {len(items)}  e.g. {ids}{more}")
+    lines.append(
+        "\nreroute-legacy re-runs the Sprint-4 router read-only over each starved "
+        "work's latest plan. --apply (chair only) retargets READY approve stages "
+        "(hod/ceo approver, or the policy_auto decision + execute stage); claimed "
+        "approvals and works with no live approval are never touched. The JSON "
+        "manifest under var/reports/triage/ is the reversal record."
+    )
+    return "\n".join(lines)
+
+
+def _apply_one_reroute(conn: sqlite3.Connection, db_path: Path, scope_label: str,
+                       item: dict[str, Any], actor: str) -> dict[str, Any]:
+    """One approve-stage mutation inside the caller's transaction. Returns the
+    applied record; raises on any inconsistency (the caller isolates per row)."""
+    from holon.core import db as _db
+    from holon.core.ids import new_id
+
+    approve_id = item["approve_id"]
+    a = conn.execute(
+        "SELECT id, parent_id, status, approver, grade, task_class, dept_id,"
+        " root_id, depth, requested_by, title, intent, acceptance, project_ref,"
+        " workdir, priority, risk, max_attempts, lane, assignee"
+        " FROM tasks WHERE id=?", (approve_id,)).fetchone()
+    if a is None or a["status"] != "ready":
+        return {"skipped": f"approve {approve_id} is "
+                f"{a['status'] if a else 'gone'}, not ready"}
+    work = conn.execute(
+        "SELECT * FROM tasks WHERE id=?", (a["parent_id"],)).fetchone()
+    if work is None:
+        raise ValueError(f"work {a['parent_id']} missing")
+
+    bucket = item.get("_bucket")
+
+    if bucket == "reroute_policy_auto":
+        plan = _latest_plan_body(conn, str(work["id"])) or {}
+        note = (f"{item.get('policy_rule') or 'policy_auto'}: "
+                f"{item.get('route_reason') or 'routine owned-process work'} "
+                "(reroute-legacy sweep)")[:500]
+        conn.execute(
+            "UPDATE tasks SET status='done', outcome='approve',"
+            " decided_by='policy:process_autonomy', decided_at=?,"
+            " decision_note=?, updated_at=? WHERE id=?",
+            (_db.now(), note, _db.now(), approve_id))
+        _db.log_event(conn, "task", approve_id, "ready", "done", actor, note,
+                      trace_id=str(work["root_id"] or work["id"]))
+        # the execute stage `submit_plan` would have minted beside it
+        n = conn.execute(
+            "SELECT count(*) FROM tasks WHERE parent_id=? AND stage='execute'",
+            (work["id"],)).fetchone()[0] + 1
+        sid = new_id("task")
+        ts = _db.now()
+        conn.execute(
+            "INSERT INTO tasks (id, root_id, parent_id, depth, stage, dept_id,"
+            " assignee, approver, requested_by, source, title, intent,"
+            " acceptance, task_class, project_ref, workdir, priority, risk,"
+            " status, attempt, max_attempts, created_at, updated_at, lane)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, work["root_id"], work["id"], (work["depth"] or 0) + 1, "execute",
+             work["dept_id"],
+             plan.get("assignee") or work["assignee"], None,
+             work["requested_by"], "kernel",
+             f"execute{'#' + str(n) if n > 1 else ''}: {work['title']}",
+             work["intent"], work["acceptance"], work["task_class"],
+             work["project_ref"], work["workdir"], work["priority"],
+             work["risk"], "ready", 1, work["max_attempts"], ts, ts,
+             work["lane"]))
+        conn.execute("INSERT INTO task_needs VALUES (?,?)", (sid, approve_id))
+        _db.log_event(conn, "task", sid, None, "ready", actor,
+                      f"execute stage of {work['id']} (reroute-legacy)",
+                      trace_id=str(work["root_id"] or work["id"]))
+        return {"approve_id": approve_id, "action": "policy_auto",
+                "execute_stage": sid, "prior": {"status": "ready",
+                "approver": a["approver"], "grade": a["grade"]}}
+
+    # hod / ceo: retarget the approver, exactly `_reroute_ready`'s write shape
+    if bucket == "reroute_hod":
+        dept = _dept_row(conn, work["dept_id"])
+        target_emp = dept["head_id"] if dept else None
+    else:
+        target_emp = _executive_head(conn)
+    if not target_emp:
+        return {"skipped": f"no {bucket} seat resolvable in this shard"}
+    new_approver = f"emp:{target_emp}"
+    if new_approver == a["approver"]:
+        return {"skipped": "already routed there"}
+    conn.execute("UPDATE tasks SET approver=?, assignee=?, updated_at=? WHERE id=?",
+                 (new_approver, target_emp, _db.now(), approve_id))
+    _db.log_event(conn, "task", approve_id, a["approver"], new_approver, actor,
+                  f"reroute-legacy {bucket}: {item.get('route_reason', '')}"[:500],
+                  trace_id=str(work["root_id"] or work["id"]))
+    return {"approve_id": approve_id, "action": bucket,
+            "from": a["approver"], "to": new_approver, "grade": a["grade"],
+            "prior": {"status": "ready", "approver": a["approver"],
+                      "grade": a["grade"]}}
+
+
+def apply_reroute(home: Path | str, result: dict[str, Any], *,
+                  actor: str = "chair") -> dict[str, Any]:
+    """Perform the reroute for every actionable row. The caller MUST have
+    written the reversal manifest already — this function mutates shard DBs.
+
+    Only `ready` approve stages move: `claimed` rows have a live body on them
+    (the `Kernel.reroute_approvals` rule), and works whose latest approval is
+    already decided have nothing to re-route — they need a fresh plan, which
+    is the ordinary pipeline's job, not this sweep's.
+    """
+    from holon.core import db as _db
+
+    applied: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for scope in result["scopes"]:
+        db_path = Path(scope["db"])
+        candidates = []
+        for bucket in ("reroute_policy_auto", "reroute_hod", "reroute_ceo"):
+            for item in scope["categories"].get(bucket, []):
+                if item.get("approve_status") == "ready" and item.get("approve_id"):
+                    candidates.append((bucket, item))
+        if not candidates:
+            continue
+        conn = _db.connect(db_path)
+        try:
+            for bucket, item in candidates:
+                it = dict(item)
+                it["_bucket"] = bucket
+                try:
+                    with _db.write_txn(conn):
+                        rec = _apply_one_reroute(conn, db_path, scope["scope"], it, actor)
+                    rec.update({"scope": scope["scope"], "work_id": item["id"],
+                                "bucket": bucket})
+                    (skipped if "skipped" in rec else applied).append(rec)
+                except Exception as e:  # one bad row must not stop the batch
+                    errors.append({"scope": scope["scope"], "work_id": item["id"],
+                                   "bucket": bucket,
+                                   "error": f"{type(e).__name__}: {e}"[:300]})
+        finally:
+            conn.close()
+    result["applied"] = applied
+    result["skipped"] = skipped
+    result["apply_errors"] = errors
+    result["apply"] = True
+    return result
+
+
 __all__ = [
     "MOOT_BUCKETS",
     "MOOT_CATEGORIES",
+    "REROUTE_BUCKETS",
     "TRIAGE_CATEGORIES",
+    "apply_reroute",
     "close_moot",
     "manifest_path",
     "moot_manifest_path",
     "moot_triage_all",
     "moot_triage_scope",
     "render_moot_text",
+    "render_reroute_text",
     "render_text",
+    "reroute_all",
+    "reroute_manifest_path",
+    "reroute_scope",
     "shard_dbs",
     "triage_all",
     "triage_scope",
     "write_manifest",
     "write_moot_manifest",
+    "write_reroute_manifest",
 ]

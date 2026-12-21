@@ -505,6 +505,50 @@ def cmd_backup(args, k):
                   + (f" (secrets: {out.get('secrets_bundle_mode')})"
                      if out.get("secrets_bundle_mode") else ""))
 
+@command("backup-r2", "any",
+         "off-device backup to Cloudflare R2's free tier (pure-stdlib SigV4; zero git "
+         "duplication — SQLite snapshots + an ENCRYPTED secrets bundle + a manifest, "
+         "capped at 8 GiB of the 10 GB tier). Credentials come from the environment or "
+         "~/.config/holon/r2.env (0600); secrets upload is REFUSED without an "
+         "age/gpg recipient. Mutating runs are chair/kernel only",
+         arg("--dry-run", action="store_true",
+             help="build the bundles and report sizes + remote usage; upload nothing"),
+         arg("--status", action="store_true",
+             help="show remote bucket usage against the 8 GiB cap (read-only)"),
+         arg("--restore-latest", metavar="DIR", path=True,
+             help="download the newest manifest's bundle set into DIR and unpack it"),
+         arg("--tier", choices=("daily", "weekly"), default="daily",
+             help="retention tier for this upload (default daily)"),
+         mutates=True)
+def cmd_backup_r2(args, k):
+    from holon.integrity import backup_r2
+    mutating = not (args.status or args.dry_run)
+    if mutating and args.principal.kind not in ("chair", "kernel"):
+        raise PermissionError("`backup r2` uploads are a chair/kernel command")
+    if args.status:
+        out = backup_r2.r2_status()
+        _out(args, out, f"R2 {out['bucket']}: {out['objects']} objects, "
+                        f"{out['bytes'] / 1024 ** 3:.2f} GiB "
+                        f"({out['free_tier_pct']}% of the 10 GB tier, "
+                        f"cap {out['cap_bytes'] / 1024 ** 3:.0f} GiB)")
+        return
+    if args.restore_latest:
+        out = backup_r2.r2_restore_latest(dest=Path(args.restore_latest))
+        _out(args, out, f"restored {len(out['restored'])} artifact(s) to {out['dest']}"
+                        + (f" — {out['notes'][0]}" if out.get("notes") else ""))
+        return
+    out = backup_r2.r2_backup(k, dry_run=args.dry_run, tier=args.tier)
+    lines = [f"{b['kind']}: {b['name']} ({b['bytes'] / 1024 ** 2:.1f} MiB)"
+             for b in out["bundles"]]
+    lines.append(f"remote before: {out['remote_bytes_before'] / 1024 ** 3:.2f} GiB, "
+                 f"projected after: {out['projected_bytes'] / 1024 ** 3:.2f} GiB "
+                 f"(cap 8 GiB)")
+    if out["prune"]["delete"]:
+        lines.append(f"prune: {len(out['prune']['delete'])} old object(s) to stay under cap")
+    _out(args, out, "\n".join(lines)
+         + ("\n(dry run — nothing uploaded)" if out["dry_run"]
+            else f"\nuploaded {len(out['uploaded'])} object(s) under {out['tier']}/"))
+
 @command("gc", "chair", "collect what [retention] says is expired: run directories of closed work "
          "(a gold standard's and a judged run's result.json and trajectory.json are kept) and old "
          "messages. Dry run by default; --apply refuses without a recent backup",
@@ -525,6 +569,56 @@ def cmd_gc(args, k):
                     f"{out['messages_deleted']} messages, archived "
                     f"{out.get('dispatches_archived', 0)} dispatches + "
                     f"{out.get('outputs_archived', 0)} output bodies")
+
+@command("memory migrate-to-v2", "chair",
+         "move memory.db to its canonical v2 shard (var/db/memory/memory.db) via an "
+         "online .backup(), verified table-by-table; the legacy "
+         "capabilities/memory/memory.db is NEVER deleted — it stays as the quarantine "
+         "copy until you retire it. Dry run by default; --apply performs the copy",
+         arg("--dry-run", action="store_true"), arg("--apply", action="store_true"))
+def cmd_memory_migrate_v2(args, k):
+    if args.dry_run and args.apply:
+        raise UsageError("pass --dry-run or --apply, not both")
+    from holon.capabilities import memory as mem
+    out = mem.migrate_to_v2(k.home, apply=bool(args.apply))
+    _out(args, out, f"memory migrate-to-v2: {out['status']}"
+         + (f" — {out.get('reason', '')}" if out.get("reason") else "")
+         + ("" if out.get("apply") else " (dry run; --apply writes the shard)"))
+
+@command("approval reroute-legacy", "any",
+         "re-run the Sprint-4 approval router read-only over every starved "
+         "approval wait (holding + venture/service shards) and bucket what each "
+         "plan's approval SHOULD route to today: reroute_policy_auto / "
+         "reroute_hod / reroute_ceo / stay_chair / unknown. Dry run by default "
+         "and always writes the reversal manifest under var/reports/triage/; "
+         "--apply (CHAIR ONLY) retargets READY approve stages — claimed "
+         "approvals and works with no live approval are never touched",
+         arg("--scope", default="all",
+             help="holding | venture:<slug> | service:<slug> | all (comma-sep allowed)"),
+         arg("--apply", action="store_true",
+             help="perform the re-route (chair only; default is a dry-run)"),
+         arg("--format", dest="fmt", choices=("text", "json"), default="text",
+             help="output format"),
+         mutates=True)
+def cmd_approval_reroute_legacy(args, k):
+    if args.apply and args.principal.kind != "chair":
+        raise PermissionError("`approval reroute-legacy --apply` is a chair command")
+    from holon.integrity import approval_triage as at
+    scopes = [s.strip() for s in str(args.scope or "all").split(",") if s.strip()]
+    result = at.reroute_all(k.home.root, scopes=scopes, config=k.config)
+    # The manifest lands BEFORE any mutation: it is the reversal record.
+    mpath = at.write_reroute_manifest(result, at.reroute_manifest_path(k.home.root))
+    result["manifest_path"] = str(mpath)
+    if args.apply:
+        actor = args.principal.actor or "chair"
+        result = at.apply_reroute(k.home.root, result, actor=actor)
+        at.write_reroute_manifest(result, mpath)
+    if args.fmt == "json":
+        text = json.dumps(result, indent=2, sort_keys=True, default=str)
+    else:
+        text = at.render_reroute_text(result) + f"\nmanifest: {mpath}"
+    _out(args, result, text)
+    return 0
 
 @command("keys list", "chair", "the Chair key files in the default key dir, and which belong to this "
          "instance -- a scratch instance's key outlives it; deletion is yours, by hand",
