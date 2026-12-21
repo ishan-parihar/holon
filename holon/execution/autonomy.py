@@ -271,6 +271,22 @@ def resolve_plan_approval(ctx: dict) -> ApprovalDecision:
     if (mode in _POLICY_AUTO_MODES and eligible_actor and not denied
             and (bound or routine)
             and (grade is None or grade_cap is None or grade <= int(grade_cap))):
+        # C-02: `writes_fingerprint=None` is a fail-open hole. `Work._stale`
+        # skips write-drift checking entirely when the plan carries no
+        # fingerprint, so an execute stage minted from a plan that declared no
+        # hashable write paths would run in the zero-friction lane with its
+        # writes unguarded. The zero-friction lane requires the guard: a plan
+        # that cannot be fingerprinted is HOD business, not policy business.
+        # (`apply` plans never take this lane anyway — submit_plan checks — so
+        # they are not penalised here.)
+        if not plan.get("apply") and not plan.get("writes_fingerprint"):
+            return ApprovalDecision(
+                "hod",
+                "policy_auto.missing_writes_fingerprint: the plan declares no "
+                "hashable write paths, so execute would run with write-drift "
+                "checking disabled — a HOD reads it instead of the zero-friction lane",
+                f"hod:{ctx.get('dept_slug') or 'dept'}", grade,
+                "policy_auto.missing_writes_fingerprint")
         return ApprovalDecision(
             "policy_auto",
             ("bound to an active owned process" if bound else "routine in-domain work")

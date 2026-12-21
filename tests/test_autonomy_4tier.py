@@ -32,7 +32,8 @@ def _ctx(**over):
         "dept_slug": "eng",
         "actor_altitude": "emp",
         "task": {"task_class": None, "risk": "normal", "dept_id": "d1"},
-        "plan": {"kind": "plan", "writes": ["scripts/x.py"]},
+        "plan": {"kind": "plan", "writes": ["scripts/x.py"],
+                 "writes_fingerprint": "fp-test"},
         "grade": 2,
         "grade_cap": 3,
         "process_bound": True,
@@ -159,6 +160,29 @@ class ResolvePlanApproval(unittest.TestCase):
         d = resolve_plan_approval(_ctx(grade=2, grade_cap=2))
         self.assertEqual(d.route, "policy_auto")
 
+    def test_missing_writes_fingerprint_is_hod_business_not_policy_auto(self):
+        """C-02: `writes_fingerprint=None` fails `_stale` open — the zero-friction
+        lane may not mint an execute stage whose writes nothing re-hashes."""
+        d = resolve_plan_approval(_ctx(plan={"writes_fingerprint": None}))
+        self.assertEqual(d.route, "hod")
+        self.assertEqual(d.decider_label, "hod:eng")
+        self.assertEqual(d.policy_rule, "policy_auto.missing_writes_fingerprint")
+        self.assertIn("missing_writes_fingerprint", d.reason)
+
+    def test_unfingerprintable_writes_are_hod_business(self):
+        """Writes that are all non-path (URLs) fingerprint to None — same hole."""
+        d = resolve_plan_approval(_ctx(
+            plan={"writes": ["https://example.com/x"], "writes_fingerprint": None}))
+        self.assertEqual(d.route, "hod")
+        self.assertEqual(d.policy_rule, "policy_auto.missing_writes_fingerprint")
+
+    def test_apply_plan_without_fingerprint_is_not_penalised(self):
+        """`apply` plans never take the policy_auto lane (submit_plan checks), so
+        the fingerprint gate must not retarget them to the HOD either."""
+        d = resolve_plan_approval(_ctx(
+            plan={"apply": True, "writes_fingerprint": None}))
+        self.assertEqual(d.route, "policy_auto")
+
     def test_decision_is_frozen(self):
         d = resolve_plan_approval(_ctx())
         self.assertIsInstance(d, ApprovalDecision)
@@ -227,6 +251,16 @@ class FourTierLive(KernelCase):
         approval = out["approval"]
         self.assertEqual(approval["approver"], f"emp:{self.hod}",
                          "dept-governance work queues at the department head, not the Chair")
+
+    def test_unfingerprintable_plan_routes_to_the_hod_live(self):
+        """C-02 end to end: `writes=[]` -> `writes_fingerprint=None` -> the approve
+        stage parks at the HOD, never auto-decided by the policy."""
+        work, out = self._plan_as(self.ed, writes=[])
+        approval = out["approval"]
+        self.assertEqual(approval["status"], "ready",
+                         "an unfingerprintable plan must wait for a person, not auto-approve")
+        self.assertEqual(approval["approver"], f"emp:{self.hod}")
+        self.assertNotEqual(approval.get("decided_by"), "policy:process_autonomy")
 
     def test_department_task_class_routes_to_the_ceo(self):
         work = self.add(dept="eng", task_class="department")

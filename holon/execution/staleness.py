@@ -32,10 +32,22 @@ def _git(args: list[str], cwd: Path) -> str | None:
     return out.stdout if out.returncode == 0 else None
 
 
+_HEAD_TAIL_BYTES = 64 * 1024
+
+
 def _hash_file(p: Path) -> str:
     st = p.stat()
     if st.st_size > MAX_FILE_BYTES:
-        return f"big:{st.st_size}:{st.st_mtime_ns}"
+        # C-13: never read a multi-GB file into RAM for a fingerprint, and never
+        # skip its content silently either — hash both ends plus the size, so a
+        # same-size rewrite still moves the fingerprint.
+        h = hashlib.sha256(f"big:{st.st_size}:{st.st_mtime_ns}:".encode())
+        with open(p, "rb") as f:
+            h.update(f.read(_HEAD_TAIL_BYTES))
+            if st.st_size > _HEAD_TAIL_BYTES:
+                f.seek(-_HEAD_TAIL_BYTES, os.SEEK_END)
+                h.update(f.read(_HEAD_TAIL_BYTES))
+        return "bigc:" + h.hexdigest()
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -208,6 +220,7 @@ class ValidationCache:
                            superseded_at TEXT
                        )"""
                 )
+                db.ensure_schema_version(conn, "aux:validation_cache", 1)
         finally:
             db.close(conn)
 

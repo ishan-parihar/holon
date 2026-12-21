@@ -138,6 +138,7 @@ class BudgetLedger:
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_budget_scope_ts ON budget_entries(scope, created_at)")
+            db.ensure_schema_version(conn, "aux:budgets", 1)
 
     @contextlib.contextmanager
     def _tx(self):

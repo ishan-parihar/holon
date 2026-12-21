@@ -20,6 +20,7 @@ Both listen on Linux abstract Unix sockets (no file to squat or chmod) and check
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -74,9 +75,173 @@ def _recv(f) -> dict | None:
 
 def listen(address: str) -> socket.socket:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.bind(_addr(address))
-    s.listen(16)
+    try:
+        s.bind(_addr(address))
+        s.listen(16)
+    except OSError:
+        s.close()   # claim_broker_socket retries this in a loop: a leaked fd per try
+        raise
     return s
+
+
+# ── taking the broker's socket back from a squatter ─────────────────────
+def _socket_owner_pid(address: str) -> int | None:
+    """The pid holding `address`'s abstract socket, found through /proc — or None.
+
+    An abstract socket leaves NO filesystem trace (that is why `var/sockets/` is
+    empty while a broker squats), so the only map from name to process is
+    `/proc/net/unix` (name -> inode) crossed with `/proc/*/fd` (inode -> pid).
+    Same-uid holders are visible; a foreign-uid squatter answers None and the
+    caller must refuse rather than guess.
+    """
+    # /proc/net/unix prints an abstract socket's name with a leading '@' and a
+    # filesystem socket's as its path — exactly the two spellings `address` takes.
+    # A CONNECTED client shows the server's name in its Path column too — with
+    # its own real inode — so only LISTEN-state rows (St 01) may name a holder;
+    # anything else is a caller, and reaping a caller would kill an agent's CLI.
+    want = {address}
+    inodes = set()
+    try:
+        with open("/proc/net/unix", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                # field order: Num RefCount Protocol Flags Type St Inode Path
+                if len(parts) >= 8 and parts[-1] in want and parts[5] == "01" \
+                        and parts[6] != "0":
+                    inodes.add(parts[6])
+    except OSError:
+        return None
+    if not inodes:
+        return None
+    tags = {f"socket:[{inode}]" for inode in inodes}
+    try:
+        for pid_dir in os.listdir("/proc"):
+            if not pid_dir.isdigit():
+                continue
+            fd_dir = f"/proc/{pid_dir}/fd"
+            try:
+                for fd in os.listdir(fd_dir):
+                    try:
+                        if os.readlink(f"{fd_dir}/{fd}") in tags:
+                            return int(pid_dir)
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+    except OSError:
+        return None
+    return None
+
+
+def _holder_is_orphaned(pid: int) -> bool:
+    """True when `pid`'s parent is dead or the user manager — i.e. it was reparented
+    when its supervisor died, and nothing will ever restart or drain it again.
+
+    Measured live 2026-12-20/21: `holon.service` was SIGKILLed repeatedly
+    (`status=9/KILL`), the broker child survived as an orphan reparented to
+    `systemd --user` (ppid 914), kept the abstract socket, and every respawn of
+    `holon broker` exited 1 on EADDRINUSE — the crash-loop this function exists
+    to end. A holder whose parent is ALIVE is somebody's live child: yielding to
+    it is what keeps two supervisors from fighting over one socket.
+    """
+    if pid <= 1 or pid == os.getpid():
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        # comm is parenthesised and may itself contain spaces/parens: fields after
+        # the LAST ')' are state, ppid, ...
+        ppid = int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return True   # the holder is already gone or unreadable: nothing owns it
+    if ppid <= 1:
+        return True
+    try:
+        comm = Path(f"/proc/{ppid}/comm").read_text().strip()
+    except OSError:
+        return True   # parent died between the two reads
+    # The user manager adopts orphans of dead user services; a live `python3
+    # -m holon supervisor run` parent means a live supervisor owns the holder.
+    return comm == "systemd"
+
+
+def _probe_holder(address: str, timeout: float = 8.0) -> dict | None:
+    """The squatter's own version reply, or None when it does not answer."""
+    try:
+        with connect(address, timeout=timeout) as conn:
+            _send(conn, {"argv": ["__holon_broker_version__"], "cwd": "/", "env": {},
+                         "timeout_s": 10, "token": None, "key": None, "files": {}})
+            reply = _recv(conn.makefile("rb")) or {}
+        if reply.get("code") != 0:
+            return None
+        return json.loads(reply.get("stdout") or "{}")
+    except Exception:
+        return None
+
+
+def claim_broker_socket(address: str, *, probe_timeout: float = 8.0,
+                        reap_timeout: float = 5.0) -> socket.socket:
+    """Bind the broker's socket, taking it back from an orphaned squatter.
+
+    `listen()` alone loses to any process that already holds the abstract name —
+    and an ORPHANED holder is invisible to every file-based check (no socket file,
+    the flock lives in the dead supervisor). The rule:
+
+      * holder has a LIVE parent          -> yield: its owner manages it; two
+        supervisors must never fight over one socket (a second `holon broker`
+        still fails, as `test_broker_process` requires).
+      * holder is ORPHANED (parent dead / user manager) or does not answer the
+        version probe -> SIGTERM, SIGKILL if it lingers, then bind. An orphan
+        serves nobody's supervision; a wedged one serves no requests.
+    """
+    try:
+        return listen(address)
+    except OSError as e:
+        if getattr(e, "errno", None) != errno.EADDRINUSE:
+            raise
+    pid = _socket_owner_pid(address)
+    if pid is None:
+        raise IsolationError(
+            f"{address} is already bound by a process this user cannot see; "
+            "find and stop it before starting the broker")
+    if not _holder_is_orphaned(pid):
+        info = _probe_holder(address, timeout=probe_timeout)
+        if info is not None:
+            digest = ((info.get("code") or {}).get("digest") or "?")[:12]
+            raise IsolationError(
+                f"{address} is already served by pid {pid} (code digest {digest}…, "
+                f"broker pid {info.get('pid')}): it has a live parent, so its owner "
+                "manages it — stop that broker first instead of starting a second")
+        raise IsolationError(
+            f"{address} is held by pid {pid}, which has a live parent but did not "
+            "answer the broker version probe; stop that broker first")
+    # ORPHANED OR WEDGED: reap it. SIGTERM first — a real broker's handler closes
+    # the socket inside its 0.5 s accept poll — then SIGKILL a survivor.
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    deadline = time.monotonic() + reap_timeout
+    while time.monotonic() < deadline:
+        try:
+            return listen(address)
+        except OSError as e:
+            if getattr(e, "errno", None) != errno.EADDRINUSE:
+                raise
+            time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    deadline = time.monotonic() + reap_timeout
+    while time.monotonic() < deadline:
+        try:
+            return listen(address)
+        except OSError as e:
+            if getattr(e, "errno", None) != errno.EADDRINUSE:
+                raise
+            time.sleep(0.1)
+    raise IsolationError(
+        f"{address} is still bound after reaping pid {pid}; another squatter holds it")
 
 
 def connect(address: str, timeout: float | None = 30) -> socket.socket:
@@ -255,7 +420,12 @@ def serve_broker(home: str, address: str, allowed_uids: set[int], stop: threadin
                  server: socket.socket | None = None) -> None:
     """Serve until `stop` is set. ponytail: one request at a time (cli.main swaps sys.stdout); requests take
     milliseconds, so a thread per request only matters if a slow agent command appears."""
-    srv = server or listen(address)
+    # `claim_broker_socket`, not bare `listen`: an orphaned broker (its supervisor
+    # SIGKILLed, reparented to the user manager) still holds the abstract name and
+    # no file-based check can see it — the crash-loop of 2026-12-20. The claim
+    # reaps orphans and yields to a live parent's broker; a test passing `server`
+    # keeps the old bind-it-yourself contract.
+    srv = server or claim_broker_socket(address)
     srv.settimeout(0.5)
     with srv:
         while not (stop and stop.is_set()):
