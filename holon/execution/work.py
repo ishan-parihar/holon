@@ -705,6 +705,18 @@ class Work:
                           " WHERE r.status='running' AND r.task_id IN (SELECT id FROM tasks"
                           " WHERE stage='repair')) < ?)")
                     args += [max_repair_in_flight]
+                # A WORKDIR IS SINGLE-FLIGHT. Guardrail snapshots, writes/reads
+                # fingerprints and verify baselines are per-run, but the tree is
+                # shared: two bodies in one workdir cannot be told apart —
+                # measured live 2026-12-21, an execute's declared report write
+                # landed inside a concurrent read-only plan's snapshot window
+                # and the plan was failed `result contract breach: plan run
+                # modified the working directory`. The dept cap counts RUNS,
+                # not trees; refuse a stage whose workdir an in-flight run
+                # already occupies. NULL/empty workdirs stay unconstrained.
+                q += (" AND (t.workdir IS NULL OR t.workdir='' OR t.workdir NOT IN "
+                      "(SELECT t2.workdir FROM runs r JOIN tasks t2 ON t2.id=r.task_id "
+                      "WHERE r.status='running' AND t2.workdir IS NOT NULL AND t2.workdir<>''))")
                 # An `approve` stage sorts one priority band ahead of everything else the same
                 # claimant could pick: approvals are the graph's only unblock, and measured live
                 # they starved behind routine work — an approver's wake found a repair or a

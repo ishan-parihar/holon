@@ -103,7 +103,31 @@ class Reassign(KernelCase):
 class SingleFlight(KernelCase):
     def test_the_concurrency_cap_is_checked_inside_the_claim(self):
         self.add(dept="eng")
-        self.add("second", dept="eng")
+        other = self.tmp / "other"
+        other.mkdir()
+        self.add("second", dept="eng", workdir=str(other))
         self.k.claim("plan", self.hod)
         self.assertIsNone(self.k.claim("plan", self.hod, max_running=1), "a second wake in the same tick must wait")
         self.assertIsNotNone(self.k.claim("plan", self.hod), "a pull-mode session decides for itself")
+
+    def test_a_workdir_is_single_flight_across_works(self):
+        """Two bodies on one tree cannot be told apart by the guardrail wall.
+
+        Measured live 2026-12-21: a codex `execute` and a codex `plan` ran
+        concurrently in `ventures/oss-growth`; the execute's report write
+        landed inside the plan's snapshot window and the plan was failed
+        `result contract breach: plan run modified the working directory` —
+        a read-only stage blamed for a sibling run's declared write. The
+        dept concurrency cap counts RUNS, not trees; the claim must refuse a
+        stage whose workdir an in-flight run already occupies."""
+        busy = self.add(dept="eng")                       # self.workdir
+        other_dir = self.tmp / "other"
+        other_dir.mkdir()
+        free = self.add("free", dept="eng", workdir=str(other_dir))
+        same = self.add("same tree", dept="eng")          # self.workdir again
+        c = self.k.claim("plan", self.hod, task_id=busy["id"])
+        self.assertIsNotNone(c)
+        self.assertIsNone(self.k.claim("plan", self.hod, task_id=same["id"]),
+                          "a second body may not claim a workdir a run occupies")
+        self.assertIsNotNone(self.k.claim("plan", self.hod, task_id=free["id"]),
+                             "a different workdir is unaffected")
