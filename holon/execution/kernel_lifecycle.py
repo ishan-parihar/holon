@@ -112,6 +112,7 @@ class LifecycleMixin:
             from holon.execution import plane_bridge as _pb
             if not _pb.enforce_execute_claim_gate(self, who, node, work, run):
                 return None
+            self._capture_execute_lint_baseline(run, work)
         try:   # G8: only the acting stage carries a department's secrets — a missing key file
             # must refuse an execute, never stop an observer from looking
             secrets_env = self._dept_secrets(self._dept_slug(node["dept_id"])) if node["stage"] == "execute" else {}
@@ -273,6 +274,62 @@ class LifecycleMixin:
         # un-isolated `node` made `run_driver` guard and run in the shared checkout
         # while the brief told the body to work in the worktree.
         return Claimed(run=self.work.get_run(run["id"]), node=brief_node, brief_dir=bdir, token=token, employee=emp)
+
+    def _lint_gate_scope(self, work: dict) -> str | None:
+        """The `dept_lint` scope an execute run's repo answers to, or None.
+
+        `dept:<slug>` resolves through `dept_lint.scope_root` to a venture,
+        service or plugin repo; a department with no repo behind it (the
+        holding executive, a legacy single-home instance) has nothing the gate
+        can diff, so the run carries no baseline and the gate stays off.
+        """
+        slug = self._dept_slug(work.get("dept_id"))
+        if not slug:
+            return None
+        scope = f"dept:{slug}"
+        try:
+            from holon.integrity import dept_lint
+            dept_lint.scope_root(self.home.root, scope)
+        except Exception:
+            return None
+        return scope
+
+    def _capture_execute_lint_baseline(self, run: dict, work: dict) -> None:
+        """Snapshot the repo's `dept_lint` errors at claim so `submit` can diff
+        them post-run (Wave-3 lint gate). Best-effort by design: a scope that
+        cannot be resolved or linted simply carries no baseline — the gate
+        never blocks a claim on its own inability to measure."""
+        scope = self._lint_gate_scope(work)
+        if scope is None:
+            return
+        try:
+            from holon.integrity import lint_gate
+            base = lint_gate.capture_lint_baseline(self.home.root, scope)
+            run_dir = self.home.run_dir(run["id"])
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "lint_baseline.json").write_text(json.dumps(base.to_dict()))
+        except Exception:
+            pass
+
+    def _lint_gate_diff(self, run_id: str, work: dict, env: dict):
+        """Post-run `dept_lint` diff for a repo-backed execute.
+
+        Returns the `LintDiffResult`, or None when the gate does not apply: the
+        body already failed, no baseline was captured, the scope has no repo,
+        or lint itself errored. The gate fails closed only on a REAL new error,
+        never on its own inability to measure."""
+        if env.get("outcome") == "failure":
+            return None
+        scope = self._lint_gate_scope(work)
+        if scope is None:
+            return None
+        try:
+            payload = json.loads(
+                (self.home.run_dir(run_id) / "lint_baseline.json").read_text())
+            from holon.integrity import lint_gate
+            return lint_gate.diff_lint_post_run(self.home.root, scope, payload)
+        except Exception:
+            return None
 
     def _run_workdir(self, run_id: str | None, work: dict | None) -> str | None:
         """The directory this run's work actually lives in.
@@ -883,6 +940,27 @@ class LifecycleMixin:
                     self._release_path_claims(run_id)
                     return {"promotion": promo, "stage": stage, "change_set": change_set_data,
                             "run": self.work.get_run(run_id), "outcome": "promotion_failed"}
+            # WAVE-3 LINT GATE. The promotion above has already landed the run's
+            # diff on the shared repo, so the `dept_lint` snapshot taken at
+            # claim can now be diffed: errors that pre-date the run are not its
+            # fault, but a NEW `dept_lint` error is — the result is rewritten to
+            # a bounded-retry failure carrying `{rule_id, path, why, fix_hint}`
+            # evidence instead of being accepted.
+            lint_diff = self._lint_gate_diff(run_id, work, env)
+            if lint_diff is not None and not lint_diff.passed:
+                ev = []
+                for f in lint_diff.new_errors:
+                    ev.append(
+                        f"{f.get('rule_id')} {f.get('path') or ''}: "
+                        f"{f.get('why') or f.get('message') or ''}"
+                        + (f" (fix: {f['fix_hint']})" if f.get("fix_hint") else ""))
+                note = (f"lint gate: {len(lint_diff.new_errors)} new dept_lint "
+                        f"error(s) in `{lint_diff.scope}`: " + " | ".join(ev))[:1800]
+                env = {**env, "outcome": "failure",
+                       "summary": f"lint gate rejected the result: "
+                                  f"{len(lint_diff.new_errors)} new dept_lint error(s)",
+                       "blockers": [*env.get("blockers", []), note],
+                       "lint_gate": lint_diff.to_dict()}
             out = self.work.submit_execute(run_id, env, exit_code)
             if change_set_data is not None:
                 out["change_set"] = change_set_data
