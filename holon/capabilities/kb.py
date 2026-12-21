@@ -35,8 +35,12 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 # upstream; `scripts/genome_apply_f1.py` is deprecated (do NOT run it on this build).
 # NEW in -5: opt-in schema_version=3 modules `objective` (OB001-OB009) and `dept` (PR001-PR007)
 # with structured `lint --json`/`--format json` findings for dept_lint.
+# LOCAL PATCH (2026-12-20, ci-green-2026-12): one same-quote f-string in `show` rewritten for
+# Python 3.11 -- upstream uses PEP 701 syntax that is a SyntaxError before 3.12, and this
+# distribution's CI matrix runs 3.11. Output is byte-identical; see genome.toml
+# `vendored_cli_patch`. Upstream artifact sha256 was 854fa570…; the patched file pins below.
 # guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
-GENOME_SHA256 = "854fa57027762293498c168cc371941de28d2bdfe0e27cf96fc9152810f8da2c"
+GENOME_SHA256 = "4d7ea67b2593a426d820d3ee02b8f7e939aaba97c2d5de84abbcc7105a3d06bb"
 READ_VERBS = ("find", "view", "ask", "wake", "show", "lint")
 WRITE_VERBS = ("new", "move", "set", "link")
 JSON_VERBS = ("find", "ask", "show", "new")  # the verbs with a --json form

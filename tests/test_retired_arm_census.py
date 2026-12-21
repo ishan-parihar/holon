@@ -26,7 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # The producer that defines the shape: it writes `ok` and, when the item is retired, `ok=None`.
 # A reader that tests `not r["ok"]` therefore reads "retired" as "failing".
-PRODUCERS = ("holon/execution/service.py",)
+# F6 split moved the smoke sweep out of service.py: the mark is now written in kernel_checks.py
+# (`{"ok": None, "retired": True, ...}`), which is the file this census must keep watching.
+PRODUCERS = ("holon/execution/kernel_checks.py",)
 
 # Every file that reads a `run_smoke`-shaped result. Adding a reader without adding it here fails
 # nothing, so the test also re-derives the list from the source below -- this list is the review

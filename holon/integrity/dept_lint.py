@@ -51,11 +51,6 @@ _FM_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
 _KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 
 
-def _slug_for(scope: str) -> str:
-    tail = scope.split(":", 1)[1] if ":" in scope else scope
-    return validate_slug(tail)
-
-
 def scope_root(home: Path, scope: str) -> tuple[Path, str]:
     """Resolve `holding|venture:<slug>|service:<slug>` (or a bare registry slug)
     to (repo_root, slug). Raises ValueError on unknown scopes."""

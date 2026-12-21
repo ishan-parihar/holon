@@ -544,12 +544,16 @@ class MeasuredWritesAgreeWithTheDatabaseCase(unittest.TestCase):
         self.assertFalse(m0["has_run"])
 
         row = k.wconn.execute("SELECT * FROM schedules WHERE id='sch_1'").fetchone()
-        fired = k._fire_recurring(row)
+        # `_fire_recurring` takes the schedule as a dict (every production caller hands it one --
+        # `take_due` and `schedules.get` both convert the Row); a bare sqlite3.Row has no `.get`,
+        # which is the AttributeError this line used to raise.
+        fired = k._fire_recurring(dict(row))
         self.assertIn("recurring_work", fired, "the firing must really create a work")
 
         # Two firings create stages, not runs: the dossier must still report zero, and it must
         # agree with the database rather than with an expectation that firings produce runs.
-        k._fire_recurring(k.wconn.execute("SELECT * FROM schedules WHERE id='sch_1'").fetchone())
+        k._fire_recurring(dict(k.wconn.execute(
+            "SELECT * FROM schedules WHERE id='sch_1'").fetchone()))
         db_runs = k.wconn.execute("SELECT count(*) FROM runs").fetchone()[0]
         m1 = dossier.build(k, subject)["measured_writes"]
         self.assertEqual(m1["runs_seen"], db_runs,
