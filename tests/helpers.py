@@ -25,6 +25,16 @@ ENV_KEYS = ("HOLON_CHAIR_KEY_FILE", "HOLON_CHAIR_KEY", "HOLON_KEY", "HOLON_RUN_T
             "HOLON_SYSTEMD_USER_DIR")
 
 
+def current_user() -> str:
+    """The login name, without needing a controlling terminal.
+
+    `os.getlogin()` raises `OSError` (Errno 25, "Inappropriate ioctl for device") on a runner
+    with no tty -- which is every CI job -- while `getpass.getuser()` falls back through
+    LOGNAME/USER to the passwd entry for the real uid, so it answers everywhere."""
+    import getpass
+    return getpass.getuser()
+
+
 class KernelCase(unittest.TestCase):
     """A fresh organization per test:
 

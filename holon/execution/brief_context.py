@@ -28,19 +28,6 @@ def _safe(fn, default=None):
         return default
 
 
-def _scope_label(slug: str | None, tp: TopologyPaths) -> str:
-    """`venture:<slug>` / `service:<slug>` / `plugin:<slug>` / `holding` for shard routing."""
-    if not slug:
-        return "holding"
-    if (tp.ventures / slug).is_dir():
-        return f"venture:{slug}"
-    if (tp.services / slug).is_dir():
-        return f"service:{slug}"
-    if (tp.plugins / slug).is_dir():
-        return f"plugin:{slug}"
-    return f"venture:{slug}"
-
-
 def _repo_root(tp: TopologyPaths, slug: str | None) -> Path | None:
     if not slug:
         return tp.holding if tp.holding.is_dir() else None

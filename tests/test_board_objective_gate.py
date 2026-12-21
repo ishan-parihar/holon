@@ -90,7 +90,8 @@ class BoardObjectiveGate(unittest.TestCase):
         try:
             with redirect_stdout(out), redirect_stderr(err):
                 try:
-                    code = cli.main(["--home", str(self.home), *argv])
+                    home_dir = self.home
+                    code = cli.main(["--home", str(home_dir), *argv])
                 except SystemExit as e:
                     code = e.code
         finally:

@@ -4216,8 +4216,19 @@ class TheTokenIsPerSurface(unittest.TestCase):
         highest-precedence first, and the loop that reads it ran `reversed` while the list was
         lowest-first -- so after the per-surface file was prepended it named the SHARED file as
         the source of a token that came from the surface one."""
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = _adapter._config(tmp, surface="dashboard")
+        # The per-surface file lives under Path.home()/.config/holon -- pinning HOME is what
+        # keeps this test off the operator's real credential dir (measured on CI: an ambient
+        # ~/.config/holon file decided the verdict). With HOME pinned, the surface file the
+        # test writes IS the highest-precedence source, and `_token_from` must name it.
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as home:
+            surface_dir = Path(home) / ".config" / "holon"
+            surface_dir.mkdir(parents=True)
+            (surface_dir / "telegram-dashboard.json").write_text(
+                json.dumps({"bot_token": "surface-token"}))
+            with mock.patch.dict("os.environ", {"HOME": home}):
+                cfg = _adapter._config(tmp, surface="dashboard")
+            self.assertEqual(cfg["bot_token"], "surface-token")
             self.assertEqual(cfg["_sources"][0], cfg["_token_from"],
                              f"the reported source is not the highest-precedence one: "
                              f"{cfg['_token_from']} vs {cfg['_sources']}")

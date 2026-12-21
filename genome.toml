@@ -18,7 +18,11 @@ pointer_ignore = "BRIEF.md holon.toml INDEX.md"   # AGENTS.md path refs that liv
 # strip) NATIVELY — `scripts/genome_apply_f1.py` is deprecated and a no-op.
 # Canonical source: agentic-systems/project-genome @ v2026.12.20-v3alpha1,
 # artifact sha256 854fa57027762293498c168cc371941de28d2bdfe0e27cf96fc9152810f8da2c.
-vendored_cli_patch = "none — canonical upstream build 2026.12.20-6 (F1 rules native; sha256 854fa570…)"
+# LOCAL PATCH 2026-12-20 (branch ci-green-2026-12): one same-quote f-string in `show` rewritten
+# for Python 3.11 (upstream uses PEP 701 syntax, a SyntaxError before 3.12; CI runs 3.11).
+# Patched-file sha256 4d7ea67b2593a426d820d3ee02b8f7e939aaba97c2d5de84abbcc7105a3d06bb;
+# printed output is byte-identical. Re-vendor upstream when the fix lands there.
+vendored_cli_patch = "py311-fstring: `show` relation-label join rewritten without nested same-quote f-string (PEP 701 -> 3.11-safe); output unchanged"
 # the gate this repo's own AGENTS.md names, as one command
 gate = "./scripts/gate.sh"
 # the judgement the repo's laws make mandatory

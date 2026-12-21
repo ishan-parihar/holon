@@ -18,7 +18,9 @@ from holon.planes.governance import board
 from holon.planes.immune import incidents
 from holon.planes.platform import control_config, git_sync, janitor, layout_manifest, topology_scaffold
 
-EXPECTED_GENOME_SHA256 = "854fa57027762293498c168cc371941de28d2bdfe0e27cf96fc9152810f8da2c"
+# genome 2026.12.20-6 upstream (sha256 854fa570…) plus the vendored_cli_patch f-string
+# rewrite for Python 3.11 -- the pinned bytes are the PATCHED file, see kb.GENOME_SHA256.
+EXPECTED_GENOME_SHA256 = "4d7ea67b2593a426d820d3ee02b8f7e939aaba97c2d5de84abbcc7105a3d06bb"
 
 
 def _git(cwd: Path, *argv: str) -> subprocess.CompletedProcess:

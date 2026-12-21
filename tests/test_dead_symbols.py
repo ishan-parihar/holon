@@ -71,13 +71,16 @@ class ADeletedSymbolStaysDeleted(unittest.TestCase):
                          "the hardcoded copy is the drift this replaces")
 
     def test_the_variation_class_literals_are_not_a_second_constant(self):
-        """`VARIATION_CLASS` is deleted; the literals it duplicated stay in `service.py`.
+        """`VARIATION_CLASS` is deleted; the literals it duplicated stay in `holon/execution`.
 
         Wiring them to a constant in `holon.integrity.balance` would make `holon.execution` import
         from `holon.integrity` for a string, which is a layering inversion -- so the deletion is
         the whole fix, and this pins that no second constant was introduced to replace it.
         """
-        src = (ROOT / "holon" / "execution" / "service.py").read_text()
+        # F6 split the kernel across service.py + kernel_*.py; the literals live in the
+        # package now, so the census reads all of holon/execution -- a VARIATION_CLASS
+        # reintroduced in ANY of them is still the second constant this forbids.
+        src = "".join(p.read_text() for p in sorted((ROOT / "holon" / "execution").glob("*.py")))
         self.assertIn('"playbook-refinement"', src)
         self.assertNotIn("VARIATION_CLASS", src)
 

@@ -84,11 +84,22 @@ class ReaderGuardCase(unittest.TestCase):
         doctor verified one bot while the digest left on another -- so the guard moves to the
         delegation, and the adapter's own resolution is held by the three tests above.
         """
+        # Phase-1 decoupling (4fdf934) moved the telegram probes out of doctor.py into the
+        # channel plugin (`adapters/telegram/channel.py`), which doctor reaches through
+        # `_channel_surfaces` -> `runtime_hooks.channels()`. The guard follows the mechanism:
+        # doctor must still DELEGATE (never resolve a token itself), and the plugin must still
+        # ask the adapter's own `probe --json` which bot a surface is.
         doc = (REPO / "holon" / "integrity" / "doctor.py").read_text()
-        self.assertIn('"probe"', doc,
-                      "doctor must ask the adapter which bot this surface is, not resolve a token")
+        self.assertIn("_channel_surfaces", doc,
+                      "doctor must reach channel plugins through the hook seam")
+        self.assertIn("channels()", doc,
+                      "doctor must enumerate registered channel plugins, not hardcode one")
         self.assertNotIn('json.loads(candidate.read_text()).get("bot_token")', doc,
                          "a second token resolution in doctor is the K-1 defect returning")
+        plugin = (REPO / "adapters" / "telegram" / "channel.py").read_text()
+        self.assertIn('"probe", "--json"', plugin,
+                      "the telegram channel plugin must ask the adapter's own probe which bot "
+                      "this surface is, not resolve a token itself")
 
     def test_the_backup_carries_the_config_dir_copy(self):
         src = (REPO / "holon" / "integrity" / "backup.py").read_text()
