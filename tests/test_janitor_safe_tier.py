@@ -182,6 +182,29 @@ class AssignedSecretFalsePositives(unittest.TestCase):
         )
         self.assertNotIn("assigned_secret", janitor._secret_alert_kinds(text))
 
+    def test_call_expressions_and_keywords_do_not_fire(self):
+        """Wave-2 residual sweep: `token = bot_token()` assigns a CALL, not a
+        literal, and `if not token: return False` assigns a keyword — neither can
+        hold a credential. Measured live 2026-12-21: 9 of the 15 remaining
+        SECRET_IN_REPO hits were exactly these shapes."""
+        text = (
+            "token = lr.token_from(token_file)\n"
+            "token = token.strip().upper()\n"
+            "token = resolver()\n"
+            "token = bot_token()\n"
+            "goal, out, cac, token = goal_file(), exports(), cache(), token_file() or \"\"\n"
+            "if not token: return False\n"
+            "if not token:\n    return None\n"
+        )
+        self.assertNotIn("assigned_secret", janitor._secret_alert_kinds(text))
+
+    def test_quoted_literals_and_url_params_still_fire(self):
+        text = (
+            "token = \"STRATEGY_ENUM = frozenset({\"\n"
+            "api_key = \"abc123def456ghi789\"\n"
+        )
+        self.assertIn("assigned_secret", janitor._secret_alert_kinds(text))
+
     def test_real_assigned_secrets_still_fire(self):
         for text in (
             "api_key = \"abc123def456ghi789\"\n",
