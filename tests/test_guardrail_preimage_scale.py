@@ -158,7 +158,8 @@ class PreimageSkipsAndSafety(unittest.TestCase):
         (self.wd / "scripts" / "ok.py").write_text("ok\n")
         n = run_policy.guardrail_preimage([self.wd], "employee", self.root / "pre")
         stashed = {str(p.relative_to(self.root / "pre")) for p in (self.root / "pre").rglob("*") if p.is_file()}
-        self.assertIn("guards/checks.toml", stashed)
+        # preimage slots are per-root: index 0 is the first (only) root
+        self.assertIn("0/guards/checks.toml", stashed)
         self.assertNotIn("scripts/ok.py", stashed)
         # the skip set: none of the bulk dirs' contents were copied
         for bad in (".git/objects/ab", "var/runs/policy.json",

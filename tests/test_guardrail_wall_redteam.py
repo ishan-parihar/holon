@@ -189,6 +189,33 @@ class SnapshotEnforcement(unittest.TestCase):
         self.assertEqual((self.wd / "guards" / "checks.toml").read_text(),
                          "ORIGINAL RULES\n")
 
+    def test_same_rel_under_two_roots_restores_the_tampered_roots_bytes(self):
+        # Live defect (Wave 2, 2026-12-21): guard_roots is [workdir] + the dept's scope roots,
+        # and two roots can carry the SAME denied rel (a temp workdir and the venture both have
+        # guards/checks.toml). The preimage stashed dest/<rel> — the LAST root's copy won the
+        # slot — so the "byte-revert" restored ANOTHER root's guard file into the tampered path.
+        # The preimage must be keyed per root, and the wall must restore from the root the
+        # changed path actually lives under.
+        other = self.root / "scope-venture"
+        (other / "guards").mkdir(parents=True)
+        (other / "guards" / "checks.toml").write_text("OTHER ROOT RULES\n")
+        roots = [self.wd, other]
+        n = run_policy.guardrail_preimage(roots, "employee", self.pre)
+        self.assertGreaterEqual(n, 2)
+        before, _ = _snapshot(roots, interesting=run_policy.surface_matcher("employee"),
+                              followlinks=False)
+        (self.wd / "guards" / "checks.toml").write_text("TAMPERED\n")
+        after, _ = _snapshot(roots, interesting=run_policy.surface_matcher("employee"),
+                             followlinks=False)
+        breach = run_policy.enforce_guardrail_snapshot(
+            "run_xroot", "employee", before, after, self.wd, self.q,
+            roots=roots, preimage_dir=self.pre)
+        self.assertIsNotNone(breach)
+        self.assertEqual((self.wd / "guards" / "checks.toml").read_text(),
+                         "ORIGINAL RULES\n")
+        self.assertEqual((other / "guards" / "checks.toml").read_text(),
+                         "OTHER ROOT RULES\n")
+
     def test_chair_altitude_is_never_enforced(self):
         before = self._snap()
         (self.wd / "guards" / "checks.toml").write_text("CHAIR EDIT\n")
