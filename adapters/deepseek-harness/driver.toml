@@ -23,6 +23,7 @@ result = "file"
 read_only = ""
 act_args = ""
 read_only_enforced = false
+sandbox_backend = "bwrap"   # kernel wraps runs in bubblewrap when the host allows it; see holon/execution/isolation.py
 build_cmd = "dsh --version"
 
 [env]

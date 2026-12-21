@@ -54,6 +54,16 @@ class DispatchMixin:
         # body unformatted, so every pool run shared one memory bank — the exact fallback
         # `prepare_run_dir` exists to prevent.
         drivers.prepare_run_dir(Path(brief["brief_md"]).parent, drv)
+        # Same sandbox decision `drivers.run` makes on the detached path: the pool's
+        # `command` IS what `_spawn_body` execs, so the wrap has to happen here, once,
+        # before the prepared dict leaves the kernel.
+        try:
+            from holon.execution import plane_bridge as _pb_sandbox
+            _alt = _pb_sandbox.actor_altitude_for(
+                self, f"emp:{emp['id']}", emp.get("dept_id"))
+        except Exception:
+            _alt = "emp"
+        cmd, sandbox_status = drivers.sandbox_wrap(drv, cmd, cwd, brief, altitude=_alt)
         env = {**drivers.run_env(self.home, brief, claimed.token,
                                  self.isolation.get("broker") if self.isolation else None),
                **drivers.driver_env(drv, brief), "PYTHONUNBUFFERED": "1"}
@@ -63,7 +73,7 @@ class DispatchMixin:
                 "result_path": brief["result_path"], "policy_json": str(claimed.brief_dir / "policy.json"),
                 "lease_until": claimed.run["lease_until"],
                 "trace_id": claimed.run.get("trace_id"), "dept": (emp or {}).get("dept_slug"),
-                "home": str(self.home.root),
+                "home": str(self.home.root), "sandbox": sandbox_status,
                 **({"isolation": {"agent_user": self.isolation["agent_user"],
                                    "runner": self.isolation.get("runner")}} if self.isolation else {})}
 

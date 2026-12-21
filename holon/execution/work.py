@@ -1166,11 +1166,22 @@ class Work:
                         "approval": self.get(approval["id"]), "route": route}
             if route and route.get("approver"):
                 approver = route["approver"]
+            # The route's WHY rides on the approve row while it waits: `decision_note` is
+            # NULL until a decision lands (both decide paths overwrite it), so a pending
+            # approval can say which router rule parked it (`chair.objective_path`,
+            # `policy_auto.missing_writes_fingerprint`, …) instead of only WHO must sign.
+            # `plan queue` returns `a.*`, so every surface — Telegram `/approvals`, the web
+            # console, `task show` — reads the same record rather than re-deriving it.
+            route_note = None
+            if route and route.get("route") != "policy_auto":
+                route_note = (f"{route.get('policy_rule') or route.get('route')}: "
+                              f"{route.get('reason') or ''}").strip(" :")[:480] or None
             approval = self._add_stage(work, "approve", [node["id"]], approver=approver,
                                        assignee=approver[4:] if approver.startswith("emp:") else None,
                                        grade=g["grade"], grade_floor=g["floor"],
                                        grade_proposed=g["proposed"],
-                                       grade_reasons=_dumps(g["reasons"]))
+                                       grade_reasons=_dumps(g["reasons"]),
+                                       decision_note=route_note)
         return {"node": self.get(node["id"]), "work": self.get(work["id"]), "approval": approval}
 
     def set_grade(self, approve_id: str, grade: int, approver: str, note: str) -> dict:

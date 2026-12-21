@@ -278,6 +278,88 @@ def _promote_skill(home: Path, cand: dict) -> dict:
     return {"promoted": True, "to": f"skills/{name}", "layers": len(srcs)}
 
 
+# ── The crystallization gate (W3-B.5 / C-12) ────────────────────────────────
+# `cap graduate` promotes department capabilities into wider layers; for the
+# EXECUTABLE kinds (a script, an automation) that promotion is exactly the
+# agentic->deterministic substitution `planes.evolution.crystallize` exists to
+# gate behind fixture replay and shadow parity. Approving one here without
+# that proof is the bypass C-12 named: the merge-audit verdict used to be the
+# only check, and it never asked whether the artifact had ever been shown
+# equivalent to the agent it replaces.
+#
+# The gate therefore applies to `script` and `automation` candidates only.
+# Skills and unit manifests carry no executable lane to flip — they are
+# reviewed content, and `_KERNEL_CORE` still holds every proposal that would
+# land in the kernel's own trees for a Chair call.
+#
+# Three answers: a matching trial that reached `graduated` (replay AND shadow
+# parity passed — the engine's own bar), an explicit `force_override_reason`
+# on the audit item or candidate (recorded as a Chair/HOD audit event, never
+# silent), or `hold` — the item stays pending for a person. A lazy import keeps
+# the DAG clean: `planes.evolution.crystallize` reaches only `core`, so this
+# edge cannot cycle, and `planes` is unranked in `integrity/imports.py`.
+_CRYSTALLIZE_GATED_KINDS = {"script", "automation"}
+_CRYSTALLIZE_PASSED = {"graduated"}   # lifecycle_stage promoted_script_lane / ea_resign_pending
+
+
+def _trial_matches(trial: dict, cand: dict) -> bool:
+    """Does this crystallization trial cover this graduation candidate?
+
+    The trial names a `script_path`; the candidate names a capability. The join
+    is deliberately conservative — a script candidate matches on its file stem,
+    an automation on its name appearing in the trial's repo/process/script —
+    because a false match would let an unproven artifact inherit another
+    process's parity evidence.
+    """
+    script_path = str(trial.get("script_path") or "")
+    stem = Path(script_path).stem
+    name = str(cand.get("name") or "")
+    kind = cand.get("kind")
+    if kind == "script":
+        cand_stem = name.rpartition("/")[2] or name
+        return bool(stem) and stem == cand_stem
+    if kind == "automation":
+        return bool(name) and (name in script_path or name in str(trial.get("process_id") or ""))
+    return False
+
+
+def _crystallize_gate(k, item: dict, cand: dict) -> tuple[str, str]:
+    """(verdict, reason) for one approve-bound graduation candidate.
+
+    verdict is "exempt" (kind carries no executable lane), "pass" (a matching
+    trial graduated through the engine), "override" (explicit reason supplied),
+    or "hold" (neither — the item waits for a person rather than slipping past
+    the gates silently).
+    """
+    if cand.get("kind") not in _CRYSTALLIZE_GATED_KINDS:
+        return "exempt", ""
+    override = str(item.get("force_override_reason")
+                   or cand.get("force_override_reason") or "").strip()
+    try:
+        from holon.planes.evolution import crystallize
+        trials = crystallize.list_trials(crystallize.default_crystallize_db_path(k.home.root))
+    except Exception as e:
+        # The gate cannot be evaluated: fail CLOSED. An unreadable trial store is
+        # not evidence of parity, and "we could not check" must not read as "checked".
+        if override:
+            return "override", f"trial store unreadable ({type(e).__name__}); override: {override}"
+        return "hold", (f"crystallize trial store unreadable ({type(e).__name__}) "
+                        f"and no force_override_reason — Chair call")
+    matches = [t for t in trials if _trial_matches(t, cand)]
+    passed = [t for t in matches if str(t.get("status")) in _CRYSTALLIZE_PASSED]
+    if passed:
+        return "pass", (f"crystallize trial {passed[0].get('id')} graduated "
+                        f"(replay+shadow parity on record)")
+    if matches:
+        state = ", ".join(sorted({str(t.get("status")) for t in matches}))
+        detail = f"matching trial(s) exist but none graduated (status: {state})"
+    else:
+        detail = "no crystallization trial covers this candidate"
+    if override:
+        return "override", f"{detail}; force_override_reason: {override}"
+    return "hold", f"{detail} and no force_override_reason — Chair call"
+
+
 def _graduation_verdict(k, cand: dict, *, min_runs: int, min_score: float,
                         recurring_runs: int, min_reuse: int) -> tuple[str, str]:
     """approve / reject / hold for one pending graduation item, deterministically."""
@@ -342,6 +424,28 @@ def audit(k) -> dict:
                                          actor="auditor:graduation", note=why)
             out["rejected"].append({"id": item["id"], "candidate": label, "reason": why})
             continue
+        # C-12: an approve-bound EXECUTABLE candidate must not slip past the
+        # crystallization engine's replay/shadow gates silently. The gate runs
+        # after the admission verdict so a reject never pays for a trial lookup.
+        gate, gate_why = _crystallize_gate(k, item, cand)
+        if gate == "hold":
+            out["held"].append({"id": item["id"], "candidate": label,
+                                "reason": f"{why}; {gate_why}"})
+            continue
+        if gate == "override":
+            # The override is a governance act, so it lands on the hash-chained
+            # record — an approval that bypassed the gates must never read as one
+            # that passed them.
+            try:
+                k.work._event("merge_audit", item["id"], None, "gate:override",
+                              f"{label}: {gate_why}", actor="auditor:graduation")
+            except Exception:
+                pass
+        if gate in ("pass", "override"):
+            # The verdict note carries the gate's answer either way: "passed via
+            # trial X" and "approved despite no trial, because <reason>" are both
+            # provenance a reader of the queue needs.
+            why = f"{why}; {gate_why}"
         promo: dict = {}
         if cand.get("kind") == "skill" and int(cand.get("reuse") or 0) >= min_reuse:
             promo = _promote_skill(home, cand)

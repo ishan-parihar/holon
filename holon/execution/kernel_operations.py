@@ -86,6 +86,19 @@ from holon.execution.schedules import Schedules, staffing_note, unstaffed_stages
 from holon.execution.work import CHECKING, HELD, Claimant, Rules, TransitionError, Work
 
 
+# Kernel/housekeeping-owned metadata inside a workdir: the genome tool's own
+# state and caches (`.genome/app-health.json`, `.genome/index.db` and its
+# `-wal`/`-shm` sidecars). A read-only body's breach check must never grade the
+# kernel's own bookkeeping as the body's write — measured live 2026-12-21, an
+# innocent `plan` run failed `modified the working directory` because
+# housekeeping rewrote `.genome/app-health.json` inside its snapshot window.
+HOUSEKEEPING_WRITE_PREFIXES = (".genome/app-health.json", ".genome/index.db")
+
+
+def _is_housekeeping_path(rel: str) -> bool:
+    return any(rel == p or rel.startswith(p) for p in HOUSEKEEPING_WRITE_PREFIXES)
+
+
 class OperationsMixin:
     def price_script(self, *, title: str, intent: str, command: str, dept_id: str, dept_slug: str | None,
                      task_class: str | None = None, risk: str = "normal", writes: list[str] | None = None,
@@ -1131,7 +1144,8 @@ class OperationsMixin:
                 guard_pre, _ = _snapshot(guard_roots, interesting=guard_match,
                                          followlinks=False)
 
-        out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation)
+        out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation,
+                          altitude=guard_alt)
         if out.get("usage"):
             u = dict(out["usage"])
             if u.get("cost") is None:
@@ -1199,6 +1213,20 @@ class OperationsMixin:
                         "guardrail": guard_breach,
                         "work": self.work.work_of(claimed.node["id"])}
         changed = staleness.changes(before, staleness.snapshot(Path(workdir), ignore)) if guard else []
+        if changed:
+            changed, housekeeping = self._attribute_read_only_changes(Path(workdir), changed)
+            if housekeeping:
+                # Concurrent kernel housekeeping (genome caches, HOD evolution
+                # intake writing `processes/PR-*.md`, janitor reports) runs under
+                # the OPERATOR uid while an isolated body runs under agent_user.
+                # Its writes are not the body's breach: record them where audits
+                # see them and grade only what the body could have written.
+                with write_txn(self.wconn):
+                    self.work._event(
+                        "task", claimed.node["id"], None, None,
+                        "housekeeping_concurrent_write: " + ", ".join(housekeeping[:10])
+                        + (f" and {len(housekeeping) - 10} more" if len(housekeeping) > 10 else ""),
+                        actor="kernel")
         breach = (f"{claimed.run['kind']} run modified the working directory (must be read-only): "
                   + ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else ""))
         if self.work.get_run(claimed.run["id"])["status"] != "running":  # the agent submitted itself (pull-in-push)
@@ -1222,6 +1250,54 @@ class OperationsMixin:
                             "budget ran out); its output is in driver.log",
                             actor=f"emp:{claimed.employee['id']}" if claimed.employee else None)
         return self.submit(claimed.run["id"], out["envelope"], out["exit_code"], driver_output=out)
+
+    def _agent_body_uid(self) -> int | None:
+        """The uid an isolated body writes as, or None when isolation is off.
+
+        None means attribution is impossible — the body ran as the kernel's own
+        user, so every change is the body's until proven otherwise (fail closed,
+        the pre-attribution behavior exactly).
+        """
+        iso = self.isolation
+        if not iso or not iso.get("agent_user"):
+            return None
+        try:
+            return pwd.getpwnam(iso["agent_user"]).pw_uid
+        except KeyError:
+            return None
+
+    def _attribute_read_only_changes(self, workdir: Path, changed: list[str]) -> tuple[list[str], list[str]]:
+        """Split a read-only stage's changed paths into (body breach, housekeeping).
+
+        Two layers, cheapest first:
+
+        1. **Path exclusion.** `.genome/app-health.json` and `.genome/index.db*`
+           are the genome tool's own state — the kernel's, never a body's declared
+           write — so they are housekeeping on any uid.
+        2. **UID attribution.** When isolation gives the body its own user, a
+           changed path whose `st_uid` is NOT the agent uid was written by someone
+           else (kernel housekeeping, evolution intake, the operator's own
+           processes) and is recorded as `housekeeping_concurrent_write`, never a
+           breach. A path owned by the agent uid — or one that cannot be stat'ed
+           (a deletion leaves no owner to check) — fails closed as a breach.
+        """
+        agent_uid = self._agent_body_uid()
+        breach: list[str] = []
+        housekeeping: list[str] = []
+        for rel in changed:
+            if _is_housekeeping_path(rel):
+                housekeeping.append(rel)
+                continue
+            if agent_uid is None:
+                breach.append(rel)
+                continue
+            try:
+                uid = os.lstat(workdir / rel).st_uid
+            except OSError:
+                breach.append(rel)  # deleted or vanished mid-check: cannot attribute, fail closed
+                continue
+            (breach if uid == agent_uid else housekeeping).append(rel)
+        return breach, housekeeping
 
     def export_department(self, dept: str, dest: str) -> dict:
         """G12: write one department's archive (see execution/portability.py)."""

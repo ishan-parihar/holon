@@ -23,6 +23,11 @@ row from 0008 for free, and a dream can itself be reverted.
 
 State lives in `dream_runs` / `dream_mutations` (migration 0009), so a cancelled or disapproved pass
 loses nothing: the proposals are rows, and the commit is a single reviewable step.
+
+GATE (W3-B.5): the heartbeat runs a pass only under `[dream] enabled` (default **false**;
+`auto_commit` stays a separate, also-default-false key). Empty `dream_runs` /
+`dream_mutations` on an instance that never set `[dream] enabled = true` is the gate
+holding — the mechanism is wired (`Kernel._dream_if_due`, BYLAWS §6), not broken.
 """
 from __future__ import annotations
 

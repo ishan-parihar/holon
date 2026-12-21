@@ -154,7 +154,7 @@ def _load_acp():
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module.AcpClient
+    return module
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -1616,11 +1616,93 @@ class Bot:
             # context, and this file is also run directly as a script (the unit's ExecStart) and
             # imported top-level by the tests. One loader, both contexts.
             cfg = self.k.config.get("conversational") or {}
-            c = _load_acp()(
+            c = _load_acp().AcpClient(
                 command=str(cfg.get("socket") or ""),
-                max_sessions=int(cfg.get("max_sessions") or 8))
+                max_sessions=int(cfg.get("max_sessions") or 8),
+                mediator=self._acp_mediator, home=self.k.home)
             self._acp_client = c
         return c
+
+    def _acp_mediator(self, employee: str, roles, key: str):
+        """Wave-3 B.2: compile the `holon enter` governance surface for one `/as` session.
+
+        Returns an `acp_client.SessionContext` — brief v2 markdown+payload, `policy.json`
+        (denied write globs + HOLON_* identity), the scope repo as workdir/guard root —
+        or None when the kernel cannot answer, in which case the session runs exactly as
+        it did before mediation existed (the `_auto_option` gate still applies).
+
+        Altitude is derived, never configured: the executive department's head is `ceo`,
+        any other department head is `hod`, everyone else `employee` — the same seats
+        `actor_altitude_for` names, read through `emp show`'s own `is_head`/`dept`.
+        """
+        try:
+            from holon.capabilities import brief as brief_mod
+            from holon.core import ids
+            from holon.execution import policy as pol
+            from holon.execution import session as sessions_mod
+            from holon.core.topology import TopologyPaths
+        except Exception:
+            return None
+        home = Path(self.k.home)
+        try:
+            emp = self.k.json("emp", "show", employee) or {}
+        except Exception:
+            return None
+        # `json()` answers {} for "no such employee" AND for "the kernel did not
+        # answer" — `ok` is the only thing that tells them apart, and a session
+        # mediated for an employee we could not identify is worse than none.
+        if not getattr(self.k, "ok", True):
+            return None
+        dept = str(emp.get("dept") or "")
+        is_head = bool(emp.get("is_head"))
+        altitude = ("ceo" if dept == vocab.EXECUTIVE and is_head
+                    else "hod" if is_head else "employee")
+        sid = f"ses_{ids.ulid()}"
+        sdir = home / "var" / "sessions" / sid
+        scope_label = ""
+        guard_root = None
+        workdir = ""
+        try:
+            brief = brief_mod.compile_brief_v2(
+                home, altitude=altitude, dept=dept or None,
+                task_hint=f"Telegram /as conversation (thread {key})")
+            scope_label = str(brief.get("scope") or "holding")
+            tp = TopologyPaths(home)
+            cand = sessions_mod._repo_root_for_scope(tp, scope_label)
+            guard_root = cand if (cand is not None and cand.is_dir()) else None
+            workdir = str(guard_root or home)
+        except Exception as e:
+            print(f"holon-telegram: brief compile for {employee} failed: {e}",
+                  file=sys.stderr)
+            brief = {"markdown": "", "altitude": altitude, "scope": scope_label}
+        policy_doc = {
+            "session_id": sid, "driver": "telegram_acp", "surface": "telegram_acp",
+            "employee": employee, "altitude": altitude, "scope": scope_label,
+            "dept": dept or None, "workdir": workdir,
+            "guard_root": str(guard_root) if guard_root else None,
+            "denied_write_globs": pol.denied_write_globs(altitude),
+            "enforce_guardrail": guard_root is not None and altitude != vocab.CHAIR,
+            "note": ("ACP transport carries no per-session env: HOLON_SESSION_ID, "
+                     "HOLON_ACTOR_ALTITUDE, HOLON_DEPT, HOLON_PROCESS travel in the "
+                     "injected context block and this file, not the process environment."),
+        }
+        policy_doc["policy_path"] = str(sdir / "policy.json")
+        try:
+            mod = _load_acp()
+            return mod.SessionContext(
+                session_id=sid, employee=employee, altitude=altitude,
+                scope=scope_label, dept=dept, driver="telegram_acp",
+                surface="telegram_acp",
+                brief_markdown=str(brief.get("markdown") or ""),
+                brief_payload=brief if isinstance(brief, dict) else {},
+                policy=policy_doc, session_dir=str(sdir), workdir=workdir,
+                guard_roots=[str(guard_root)] if guard_root else [],
+                home=str(home),
+                started_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        except Exception as e:
+            print(f"holon-telegram: session context for {employee} failed: {e}",
+                  file=sys.stderr)
+            return None
 
     def _agent_turn(self, text: str, topic: int, employee: str):
         """One turn in a bound agent's conversation, or None to fall through to kernel reads.
@@ -2418,8 +2500,15 @@ class Bot:
                 # `mine` goes on the RENDERED row, not on the kernel's: the row below is a new
                 # dict, and marking the source marked nothing. The arrow is the renderer's to
                 # draw -- it labels the owner once, and doing it here labelled every row twice.
+                # THE ROUTER'S WHY, NOT ONLY THE ROUTER'S WHO. `submit_plan` records the
+                # 4-tier decision on the approve row's `decision_note` while it waits
+                # (`chair.objective_path: plan writes into objectives/: …`), and it is
+                # overwritten when the decision lands — so a pending row always says
+                # which rule parked it. Absent on pre-Wave-3 rows and unrouted plans.
+                route_reason = str(a.get("decision_note") or "").strip()
                 rows.append({
-                    "text": f"G{a.get('grade')} · {a.get('work_title') or a.get('id')}",
+                    "text": (f"G{a.get('grade')} · {a.get('work_title') or a.get('id')}"
+                             + (f" — {route_reason}" if route_reason else "")),
                     "id": a.get("id"), "kind": _render.DECISION, "action": None,
                     "approver": a.get("approver"),
                     "mine": str(a.get("approver") or "") in (vocab.CHAIR, "")})
