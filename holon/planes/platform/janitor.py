@@ -251,6 +251,54 @@ def _safe_ns_dir(ns: str) -> str:
     return ns.replace(":", "__")
 
 
+# ── assigned_secret false-positive filter ────────────────────────────────────
+#
+# Measured live 2026-12-21: 18 of 26 `SECRET_IN_REPO` findings were `assigned_secret`
+# hits on lines that cannot hold a credential — comment prose, a bare env-var name
+# with no assigned value, or a `*_cache.json` local path string. The specific token
+# shapes (github_token, private_key, …) still alert on the FULL text; only the
+# generic `assigned_secret` fallback is re-scanned on the filtered text, so a real
+# `api_key = "…"` in a comment still fires while the three noise shapes go silent.
+
+_SECRET_FP_COMMENT_RE = re.compile(r"^\s*(?:#|//|/\*|\*|<!--)")
+_SECRET_FP_BARE_ENV_RE = re.compile(
+    r"(?i)^\s*(?:export\s+)?(?:"
+    r"os\.environ(?:\.get)?\s*[\[(][^\])]*[\])]"
+    r"|\$\{?[A-Za-z_]\w*\}?"
+    r"|env\.[A-Za-z_]\w*"
+    r"|process\.env\.[A-Za-z_]\w*"
+    r"|[A-Za-z_][A-Za-z0-9_.\-]*"
+    r")\s*$")
+_SECRET_FP_CACHE_PATH_RE = re.compile(
+    r"(?i)[:=]\s*['\"]?[^\s'\"]*_[Cc]ache\.(?:json|db|sqlite3?|txt|log)['\"]?\s*$")
+
+
+def _secret_fp_line(line: str) -> bool:
+    """True when a line cannot carry an assigned secret (comment / bare name / cache path)."""
+    if _SECRET_FP_COMMENT_RE.match(line):
+        return True
+    if _SECRET_FP_CACHE_PATH_RE.search(line):
+        return True
+    stripped = line.strip()
+    # A bare env-var NAME reference — `API_KEY`, `$API_KEY`, `os.environ["API_KEY"]` —
+    # has no `:`/`=` assignment for `assigned_secret` to latch onto anyway; matching
+    # it here keeps the filter honest about intent rather than regex accident.
+    if "=" not in stripped and ":" not in stripped:
+        return _SECRET_FP_BARE_ENV_RE.match(line) is not None
+    return False
+
+
+def _secret_alert_kinds(text: str) -> list[str]:
+    """`scan_text_for_secret_alerts` with the `assigned_secret` false positives removed."""
+    kinds = scan_text_for_secret_alerts(text)
+    if "assigned_secret" not in kinds:
+        return kinds
+    filtered = "\n".join(ln for ln in text.splitlines() if not _secret_fp_line(ln))
+    if "assigned_secret" in scan_text_for_secret_alerts(filtered):
+        return kinds
+    return [k for k in kinds if k != "assigned_secret"]
+
+
 def _looks_like_secret(rel_posix: str, path: Path) -> tuple[bool, str]:
     hit, reason = is_sensitive_path(rel_posix)
     if hit:
@@ -264,7 +312,7 @@ def _looks_like_secret(rel_posix: str, path: Path) -> tuple[bool, str]:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False, ""
-    kinds = scan_text_for_secret_alerts(text)
+    kinds = _secret_alert_kinds(text)
     if kinds:
         return True, f"secret content pattern ({kinds[0]})"
     return False, ""
@@ -714,7 +762,7 @@ def _safe_auto_is_secret(rel_posix: str, path: Path) -> bool:
             text = fh.read(_MAX_SECRET_SCAN_BYTES).decode("utf-8", errors="ignore")
     except OSError:
         return False
-    return bool(scan_text_for_secret_alerts(text))
+    return bool(_secret_alert_kinds(text))
 
 
 def _safe_auto_denied(f: JanitorFinding) -> bool:

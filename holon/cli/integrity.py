@@ -484,20 +484,26 @@ def cmd_watchdog(args, k):
         return 1
     _out(args, out, f"the heartbeat's clock is {hb}")
 
-@command("backup", "chair", "a consistent copy of this instance (databases, config, skills, bylaws; never secrets). "
-         "Refuses a destination inside $HOLON_HOME or on the instance's own device — a same-disk copy does "
-         "not survive the disk it protects; --allow-same-device overrides",
+@command("backup", "chair", "a consistent copy of this instance (databases, config, skills, bylaws, and the "
+         "credential stores under secrets/ at 0700/0600 — age/gpg-encrypted when "
+         "HOLON_BACKUP_SECRETS_RECIPIENT is set). Refuses a destination inside $HOLON_HOME or on the "
+         "instance's own device — a same-disk copy does not survive the disk it protects; "
+         "--allow-same-device overrides",
          arg("--to", required=True, metavar="DIR", path=True), arg("--with-runs", action="store_true", help="include run directories"),
          arg("--allow-same-device", action="store_true",
              help="permit a destination inside $HOLON_HOME or on the instance's filesystem (default refuses)"),
+         arg("--no-secrets", action="store_true",
+             help="exclude ~/.config/holon/ and web_auth.json — for an unencrypted external share"),
          arg("--backup-mode", choices=("auto", "full", "incremental"), default="auto",
              help="auto: incremental (git bundles + SQLite snapshots) on a multi_repo home, "
                   "full tree copy otherwise; full/incremental force one shape"))
 def cmd_backup(args, k):
     from holon.integrity import backup
     out = backup.backup(k, args.to, args.with_runs, off_device=not args.allow_same_device,
-                        mode=args.backup_mode)
-    _out(args, out, f"backed up {out['files']} files to {out['path']}")
+                        mode=args.backup_mode, include_secrets=not args.no_secrets)
+    _out(args, out, f"backed up {out['files']} files to {out['path']}"
+                  + (f" (secrets: {out.get('secrets_bundle_mode')})"
+                     if out.get("secrets_bundle_mode") else ""))
 
 @command("gc", "chair", "collect what [retention] says is expired: run directories of closed work "
          "(a gold standard's and a judged run's result.json and trajectory.json are kept) and old "
