@@ -21,7 +21,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -146,7 +146,7 @@ class Handler(AuthMixin, BaseHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
         # /api/v1/topology/<scope>
         if len(parts) >= 4 and parts[2] == "topology" and parts[3]:
-            scope = "/".join(parts[3:])
+            scope = unquote("/".join(parts[3:]))
             doc = projections.topology_scope(home, scope)
             if doc is None:
                 return self._err(404, "not_found", f"no such scope {scope!r}")
