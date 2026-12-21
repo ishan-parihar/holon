@@ -146,5 +146,75 @@ class SafeTierCandidates(unittest.TestCase):
             self.assertEqual(cands, [])
 
 
+class AssignedSecretFalsePositives(unittest.TestCase):
+    """Wave-1 Track 3: the 18/26 `assigned_secret` false positives go silent.
+
+    Comment-only lines, bare env-var name references without an assigned value,
+    and `*_cache.json` local path strings cannot hold a credential — while a
+    real `api_key = "…"` (even inside a comment) and every specific token shape
+    must still fire.
+    """
+
+    def test_comment_only_lines_do_not_fire(self):
+        text = (
+            "# set token: abcdef123456 here\n"
+            "// password = hunter2hunter2\n"
+            "/* secret: s3cr3ts3cr3t */\n"
+            "normal line\n"
+        )
+        self.assertNotIn("assigned_secret", janitor._secret_alert_kinds(text))
+
+    def test_bare_env_var_names_do_not_fire(self):
+        text = (
+            "API_KEY\n"
+            "export TOKEN_NAME\n"
+            "os.environ[\"DB_PASSWORD\"]\n"
+            "$SERVICE_SECRET\n"
+            "${ANOTHER_TOKEN}\n"
+        )
+        self.assertNotIn("assigned_secret", janitor._secret_alert_kinds(text))
+
+    def test_cache_json_path_strings_do_not_fire(self):
+        text = (
+            "token = ./var/cache/session_cache.json\n"
+            "secret: \"/data/x_cache.json\"\n"
+            "password=/tmp/run_cache.json\n"
+        )
+        self.assertNotIn("assigned_secret", janitor._secret_alert_kinds(text))
+
+    def test_real_assigned_secrets_still_fire(self):
+        for text in (
+            "api_key = \"abc123def456ghi789\"\n",
+            "token: s3cr3t-value-123\n",
+            "password=hunter2abc\n",
+            "api_key: abc123def456ghi789\n",
+        ):
+            self.assertIn("assigned_secret", janitor._secret_alert_kinds(text), text)
+
+    def test_specific_token_shapes_still_fire(self):
+        self.assertIn("github_token",
+                      janitor._secret_alert_kinds(
+                          "# see ghp_" + "a" * 30 + " for details\n"))
+        self.assertIn("bearer",
+                      janitor._secret_alert_kinds(
+                          "# Authorization: Bearer " + "b" * 30 + "\n"))
+
+    def test_scan_workspace_secret_finding_reduced(self):
+        """End-to-end: FP-shaped files no longer produce SECRET_IN_REPO."""
+        with tempfile.TemporaryDirectory() as td:
+            home, repo = _make_repo(Path(td))
+            fp = repo / "notes.md"
+            fp.write_text(
+                "# token: rotate-me-prose-not-a-secret\n"
+                "API_KEY\n"
+                "cache = ./var/cache/session_cache.json\n",
+                encoding="utf-8")
+            plan = janitor.scan_workspace(home, max_git_blob_mb=5.0,
+                                          repo_filter="demo-venture")
+            hits = [f for f in plan.findings
+                    if f.category == janitor.CAT_SECRET_IN_REPO]
+            self.assertEqual(hits, [])
+
+
 if __name__ == "__main__":
     unittest.main()
