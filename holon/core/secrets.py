@@ -189,6 +189,12 @@ _FILE_ALERT_ASSIGNED_SECRET_RE = re.compile(
     r"|(?:os\.(?:environ|getenv)|getenv|process\.env|self\.|args\.|cfg\.|config\.|"
     r"params\.|req\.|data\.|row\.|item\.|entry\.|obj\.|settings\.|headers\.|env\.|"
     r"str\(|len\(|bool\(|isinstance\(|getattr\(|dict\(|list\(|Path\(|re\.compile\()"
+    # A bare call expression (`token = bot_token()`, `token = token.strip().upper()`)
+    # assigns a reference, never a literal — Wave-2 residual sweep, 9 of 15 hits.
+    r"|['\"]?(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*\s*\("
+    # Python keywords are never credential literals (`if not token: return False`).
+    r"|['\"]?(?:return|import|except|finally|global|nonlocal|lambda|assert|continue)"
+    r"(?=[\s,)\].;\"'`!]|$)"
     r"|['\"]?[\w./-]*\.[A-Za-z]{1,6}(?=[\s,)\].;\"']|$))"
     r"([^\s,;)\]]{6,})"
 )
