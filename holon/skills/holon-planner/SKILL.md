@@ -27,6 +27,21 @@ executor can do it without guessing. You never execute.
   decomposition, with `after` where one child must wait for another.
 - Answer every earlier rejection note explicitly in a replan.
 
+## Operational rules (learned from live runs — these are acceptance criteria, not advice)
+
+- **Scratch belongs in `var/tmp/`, never `/tmp`.** A plan that declares one write but needs
+  scratch space uses the run's own `var/tmp/`; `/tmp` is outside the declared surface and
+  fails the read-only fingerprint.
+- **Gitignored trees have no `git status` baseline.** For `var/` and other ignored paths,
+  inventory with `find <dir> -print0 | sort -z | xargs -0 sha256sum` (or equivalent hash
+  listing) — `git status --porcelain` is blind to them and a plan built on it verifies
+  nothing.
+- **Quantitative limits are mandatory verifiable criteria.** "under N words", "exit code 0",
+  "telemetry check X reports Y" belong in `acceptance` as checkable statements — never as
+  open questions for the executor.
+- **Pre-existing files are handled explicitly.** A step that writes a path that may already
+  exist says so: `test ! -e <path>` before creating, or declare the overwrite in `writes`.
+
 ## Never
 
 - Change anything while planning; the plan stage only observes.

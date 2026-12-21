@@ -14,6 +14,12 @@
     read_only_enforced = false   # true if the harness itself denies writes on observe stages (an
                                  # observe alias/profile); the kernel's workdir guard still runs unless
                                  # the instance sets [planner] trust_harness_read_only = true
+    sandbox_backend = ""         # optional OS sandbox: "bwrap" wraps every run in bubblewrap —
+                                 # observe stages get a read-only world + private /tmp + the run
+                                 # dir writable; act stages keep workdir writable but re-bind the
+                                 # altitude's denied governance paths read-only. Empty/"none"
+                                 # opts out; an unavailable bwrap falls back honestly (the run's
+                                 # log records the probe, the guardrail wall still enforces).
     reads    = ["/path/its/harness/needs"]  # optional trees the harness itself must read and no
                                  driver [env] names: its bundle, its posture configs. The kernel
                                  grants them as reads (they are data, like [isolation] reads,
@@ -68,6 +74,7 @@ class Driver:
     read_only: str = ""
     act_args: str = ""
     read_only_enforced: bool = False   # the harness itself denies writes on observe stages
+    sandbox_backend: str = ""          # "bwrap" opts the driver into the OS sandbox wrapper
     scope_fingerprint: str = ""        # set by an installer that built sandboxes from [scope]; doctor compares
     usage_line: str = ""               # regex with tokens_in/tokens_out groups, matched on stdout and stderr;
                                         # when it matches, it is the run's usage (else the JSON summary's)
@@ -97,7 +104,7 @@ class Driver:
     def from_toml(cls, text: str, source: str) -> "Driver":
         data = tomllib.loads(text)
         unknown = set(data) - {"name", "command", "cwd", "timeout_s", "result", "read_only", "act_args",
-                               "read_only_enforced", "stages", "duties", "env", "scope_fingerprint", "usage_line",
+                               "read_only_enforced", "sandbox_backend", "stages", "duties", "env", "scope_fingerprint", "usage_line",
                                "build_cmd", "reads", "journal_ledger", "tokens_cumulative", "memory_isolated",
                                "instruction_file", "binary", "dormant", "boardroom_capable", "version_args",
                                "interactive"}
@@ -313,8 +320,86 @@ def prepare_run_dir(run_dir: Path, driver: "Driver") -> None:
             path.mkdir(parents=True, exist_ok=True)
 
 
+def _denied_overlay_paths(roots: list, altitude: str | None) -> list[str]:
+    """Concrete paths under `roots` the altitude's denied globs cover, for OS-level
+    `--ro-bind` overlays on an act stage. Only LITERAL prefixes become binds —
+    `**/objectives/**` yields `<root>/objectives`, `external_actions.contract.toml`
+    yields the file itself — while glob-file patterns (`signing_key*`, `checks.toml`)
+    cannot name one path and stay with the guardrail wall, which is the enforcement
+    of record anyway. A `**/` glob is checked at the root and one level down, which
+    covers a scope root's own subtree without a full walk."""
+    from holon.execution import policy as run_policy
+    prefixes = []
+    for g in run_policy.denied_write_globs(altitude):
+        rel = g[3:] if g.startswith("**/") else g
+        nested = g != rel
+        segs = []
+        for seg in rel.split("/"):
+            if any(c in seg for c in "*?["):
+                break
+            segs.append(seg)
+        if segs:
+            prefixes.append(("/".join(segs), nested))
+    out = []
+    for root in roots:
+        root = Path(root)
+        for rel, nested in prefixes:
+            cand = root / rel
+            if cand.exists():
+                out.append(str(cand))
+            if nested and root.is_dir():
+                try:
+                    for child in root.iterdir():
+                        c2 = child / rel
+                        if child.is_dir() and c2.exists():
+                            out.append(str(c2))
+                except OSError:
+                    pass
+    return list(dict.fromkeys(out))
+
+
+def sandbox_wrap(driver: "Driver", cmd: str, cwd: str, brief: dict, *,
+                 altitude: str | None = None) -> tuple[str, dict]:
+    """The driver's `sandbox_backend` decision, applied to a rendered command.
+
+    Returns `(command, status)`; `status["applied"]` is the honest answer — False
+    means the command runs exactly as rendered (no backend opted in, unknown
+    backend, or bwrap unusable on this host), and `status["detail"]` says which.
+    Callers put the status on the run's log so a sandbox that silently did not
+    happen cannot be mistaken for one that did.
+
+    Posture decides the writable set: an observe stage gets the run's own
+    directory (its result has to land somewhere) plus HOME — the harness's own
+    state dirs live there and the process's real uid still fences them — while
+    act stages add the workdir and the scope's roots, with the denied governance
+    paths re-bound read-only over them."""
+    backend = (driver.sandbox_backend or "").strip().lower()
+    if backend in ("", "none", "off", "false"):
+        return cmd, {"backend": "none", "applied": False,
+                     "detail": "driver does not opt in (sandbox_backend unset)"}
+    if backend != "bwrap":
+        return cmd, {"backend": backend, "applied": False,
+                     "detail": f"unknown sandbox_backend {driver.sandbox_backend!r}"}
+    from holon.execution import policy as run_policy
+    st = run_policy.sandbox_backend()
+    if st.get("backend") != "bwrap":
+        return cmd, {**st, "applied": False}
+    run_dir = str(Path(brief["brief_md"]).parent)
+    writable = [run_dir, os.environ.get("HOME") or ""]
+    denied: list[str] = []
+    if vocab.POSTURE[brief["stage"]] == "act":
+        scope = brief.get("scope") or {}
+        writable += [str(brief.get("workdir") or cwd)] + [str(r) for r in scope.get("roots") or []]
+        denied = _denied_overlay_paths(
+            [str(brief.get("workdir") or cwd)] + [str(r) for r in scope.get("roots") or []],
+            altitude)
+    return run_policy.wrap_readonly_sandbox(cmd, cwd, writable_paths=writable,
+                                            denied_paths=denied, status=st)
+
+
 def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive=None,
-        alive_every_s: float = 15.0, isolation: dict | None = None) -> dict:
+        alive_every_s: float = 15.0, isolation: dict | None = None,
+        altitude: str | None = None) -> dict:
     """Invoke the harness and return {'exit_code', 'envelope' | None, 'log_path', 'stdout_tail'}.
     `alive()` is called every `alive_every_s` while the harness process runs (the kernel renews the
     run's lease with it), so a lease expires only when the dispatcher itself has died. When it returns
@@ -331,6 +416,7 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
     cmd, cwd = render(driver, brief)
     if not Path(cwd).is_dir():
         cwd = str(Path(brief["brief_md"]).parent)
+    cmd, sandbox_status = sandbox_wrap(driver, cmd, cwd, brief, altitude=altitude)
     log_path = Path(brief["brief_md"]).parent / "driver.log"
     # A harness that buffers its stdout when the pipe is not a terminal loses everything it had
     # written when it is killed before a flush — which is exactly the output a stall must leave.
@@ -347,9 +433,20 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
         env = {**clean, **run_env(home, brief, token), **driver_env(driver, brief), "PYTHONUNBUFFERED": "1"}
         exit_code, stdout, stderr = execute(cmd, cwd, env,
                                             deadline_for(driver, brief["stage"]), alive, alive_every_s)
-    return collect_output(driver, result_path=brief["result_path"], log_path=log_path,
-                          cmd=cmd, cwd=cwd, exit_code=exit_code, stdout=stdout, stderr=stderr,
-                          started=started)
+    out = collect_output(driver, result_path=brief["result_path"], log_path=log_path,
+                         cmd=cmd, cwd=cwd, exit_code=exit_code, stdout=stdout, stderr=stderr,
+                         started=started)
+    # The sandbox decision is part of the run's record: `applied: false` with the
+    # probe's detail is how a reader tells "no OS sandbox on this host" from
+    # "the sandbox silently did nothing".
+    try:
+        log_path.write_text(log_path.read_text() +
+                            f"\n[sandbox] backend={sandbox_status.get('backend')} "
+                            f"applied={sandbox_status.get('applied')} "
+                            f"{sandbox_status.get('detail') or ''}\n")
+    except OSError:
+        pass
+    return out
 
 
 def collect_output(driver: Driver, *, result_path: str, log_path: Path, cmd: str, cwd: str,
