@@ -365,6 +365,52 @@ def cmd_graph_decompose(args, k):
     _out(args, res, content if args.dry_run else f"scaffolded {oid} (state=draft) at {dest}")
 
 
+def _render_probe_text(report: dict) -> str:
+    counts = report.get("counts") or {}
+    lines = [
+        f"kpi probes: {report.get('probes', 0)} evaluated, {report.get('measured', 0)} measured "
+        f"({report.get('mode')} mode)",
+        "counts: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"),
+    ]
+    for r in report.get("rows", []):
+        actual = "N/A" if r.get("actual") is None else f"{r['actual']:g}"
+        tgt = "N/A" if r.get("target") is None else f"{r['target']:g}"
+        err = f" [{r['error_code']}: {r['error'][:80]}]" if r.get("error") else ""
+        applied = " applied" if r.get("applied") else ""
+        lines.append(
+            f"  {r['repo']}:{r['kpi_id']:<10} {r['status']:<13} "
+            f"actual={actual:<10} target={tgt:<10}{applied}{err}")
+    return "\n".join(lines)
+
+
+@command("graph probe", "any",
+         "evaluate live KPI-* probes (dry-run by default; --record appends telemetry, "
+         "--apply also rewrites probe frontmatter)",
+         arg("--scope", default=None,
+             help="limit to one repo namespace, e.g. venture:trading-ops or holding"),
+         arg("--apply", action="store_true",
+             help="persist kpi_actual/kpi_measured_at/kpi_status into probe frontmatter"),
+         arg("--record", action="store_true",
+             help="append measurement rows to var/telemetry/kpi_history.jsonl (no frontmatter)"),
+         arg("--dry-run", action="store_true",
+             help="evaluate only; zero writes (the default)"),
+         arg("--include-paused", action="store_true",
+             help="evaluate paused probes too (reported, never frontmatter-applied)"),
+         mutates=False)
+def cmd_graph_probe(args, k):
+    from holon.graph import kpi_runner
+    home = Path(k.home.root)
+    dry_run = bool(args.dry_run) or not (args.apply or args.record)
+    if not dry_run and getattr(args, "mode", None) == "ro":
+        raise PermissionError(
+            "--mode ro: probe recording/apply writes var/telemetry and probe "
+            "frontmatter; pass --dry-run for a read-only evaluation")
+    report = kpi_runner.run_kpi_probes(
+        home, scope=args.scope, apply=bool(args.apply) and not args.dry_run,
+        dry_run=dry_run, include_paused=bool(args.include_paused))
+    _out(args, report, _render_probe_text(report))
+
+
 @command("graph check-adr", "any",
          "check ADR frontmatter casing drift and waiver hygiene (read-only unless --fix)",
          arg("--path", default="docs/decisions", help="directory containing AD-*.md files"),

@@ -24,6 +24,7 @@ def install_plane_hooks(*, force: bool = False) -> dict[str, bool]:
     Returns `{hook_name: True}` for hooks registered by this call (and `False`
     for hooks left untouched because they were already bound and `force=False`).
     """
+    from holon.graph.kpi_runner import run_kpi_probes
     from holon.graph.task_link import validate_task_binding
     from holon.planes.evolution.scheduler import (
         record_op,
@@ -47,6 +48,7 @@ def install_plane_hooks(*, force: bool = False) -> dict[str, bool]:
         "evolution.record_review_completed": record_review_completed,
         "services.child_specs": _services.child_specs,
         "services.status_rows": _services.status_rows,
+        "graph.run_kpi_probes": run_kpi_probes,
     }
 
     applied: dict[str, bool] = {}

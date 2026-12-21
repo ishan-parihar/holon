@@ -31,6 +31,9 @@ PLANE_HOOK_NAMES: tuple[str, ...] = (
     # asks for enabled `service.toml` ChildSpecs without importing L3 `planes`.
     "services.child_specs",
     "services.status_rows",
+    # Phase 17A: the live KPI-* probe runner — L3 (`planes.evolution.cycle`) and
+    # any L2 scheduler reach `holon.graph.kpi_runner` through this slot.
+    "graph.run_kpi_probes",
 )
 
 
