@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tomllib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -368,8 +369,110 @@ SCRIPT_IGNORED_PATHS = ("/", "/bin", "/usr", "/usr/bin", "/usr/local", "/usr/loc
                         "/dev", "/dev/null", "/proc", "/sys", "/tmp", "/var", "/var/tmp")
 
 
+def _walk_snapshot(root: Path, out: dict[str, tuple[int, int]], cap: int,
+                   max_depth: int, interesting=None, followlinks: bool = True) -> bool:
+    """The os.walk half of `_snapshot`: (path -> (mtime_ns, size)) under `root`.
+
+    `interesting(rel)` — when given — keeps only the paths the caller cares
+    about (the guardrail wall passes the altitude's denied-surface matcher, so
+    a non-git workdir costs the denied tree, not the whole tree). Directories
+    are recorded too: a created `checks.toml/` DIRECTORY is itself a denied
+    write. (st_dev, st_ino) is the visited set: with followlinks=True two
+    spellings of one target collapse to one entry, and with False a bind mount
+    or hardlinked ancestor cannot walk forever.
+    """
+    seen: set[tuple[int, int]] = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=followlinks):
+        dp = Path(dirpath)
+        try:
+            st = dp.stat()
+            key = (st.st_dev, st.st_ino)
+        except OSError:
+            dirnames[:] = []
+            continue
+        if key in seen:
+            dirnames[:] = []
+            continue
+        seen.add(key)
+        try:
+            rel = dp.relative_to(root).as_posix()
+        except ValueError:
+            rel = ""
+        depth = 0 if rel in ("", ".") else len(Path(rel).parts)
+        if depth >= max_depth:
+            dirnames[:] = []
+        if interesting is not None and dp.name == ".git":
+            # `.git` is thousands of objects the globs never name — except
+            # `hooks`, the one subtree every non-chair altitude is denied.
+            # Descend ONLY there; every other entry is filtered at record time.
+            dirnames[:] = [d for d in dirnames if d == "hooks"]
+        for name in dirnames + filenames:
+            if len(out) >= cap:
+                return True
+            child = dp / name
+            if interesting is not None:
+                try:
+                    crel = child.relative_to(root).as_posix()
+                    if not interesting(crel):
+                        continue
+                except Exception:
+                    pass
+            try:
+                # `stat`, not `lstat`: a write THROUGH a link changes the TARGET,
+                # and the target's timestamp is what says so.
+                st = child.stat()
+            except OSError:
+                continue
+            out[str(child)] = (st.st_mtime_ns, st.st_size)
+    return False
+
+
+def _interesting_snapshot(root: Path, interesting, cap: int,
+                          max_depth: int) -> dict[str, tuple[int, int]]:
+    """Guardrail-mode snapshot: only the paths `interesting` names.
+
+    A git worktree is enumerated by `git ls-files` (tracked + untracked +
+    ignored, plus `.git/hooks` — see `policy.worktree_files`), so the stat cost
+    is the denied surface, not the tree. Everything else — and any git
+    failure — falls back to the bounded walk with the same filter.
+    """
+    out: dict[str, tuple[int, int]] = {}
+    try:
+        from holon.execution import policy as _run_policy
+        rels = _run_policy.worktree_files(root)
+    except Exception:
+        rels = None
+    if rels is not None:
+        for rel in rels:
+            if len(out) >= cap:
+                break   # the denied surface is small by construction; the cap is the backstop
+            rel = rel.lstrip("/")
+            try:
+                if not interesting(rel):
+                    continue
+            except Exception:
+                pass   # an unanswerable path is kept: fail closed
+            p = root / rel
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                out[str(p)] = (st.st_mtime_ns, st.st_size)
+                continue
+            # A directory git knows as one entry is a gitlink/submodule: the old
+            # walk descended into it, so the filtered walk does too.
+            _walk_snapshot(p, out, cap, max_depth, interesting=interesting,
+                           followlinks=False)
+        return out
+    _walk_snapshot(root, out, cap, max_depth, interesting=interesting,
+                   followlinks=False)
+    return out
+
+
 def _snapshot(roots: list[Path], cap: int | None = None,
-              max_depth: int | None = None) -> tuple[dict[str, tuple[int, int]], bool]:
+              max_depth: int | None = None, interesting=None,
+              followlinks: bool = True) -> tuple[dict[str, tuple[int, int]], bool]:
     """What exists under `roots` now: path -> (mtime in ns, size), and whether the cap was reached.
 
     Bounded on BOTH axes — entries and depth — because the token-less lane's whole promise is that
@@ -383,6 +486,13 @@ def _snapshot(roots: list[Path], cap: int | None = None,
     responses. The cap stays a constant: an unbounded snapshot would make the heartbeat's own
     latency a function of the operator's disk, which the record refuses. What changes is that the
     caller is told whether the cap was reached, and prints the count beside the cap.
+
+    `interesting` switches to guardrail mode: only paths the predicate names are
+    recorded, git worktrees take the `git ls-files` fast path, and `followlinks`
+    defaults stay the script lane's (it FOLLOWS links on purpose — a write
+    through a symlinked dir was measured escaping an unlinked scan). The
+    guardrail callers pass followlinks=False: the wall diffs what the run could
+    see, and a link's target is not this repo's file.
     """
     # Resolved inside, not in the signature: a default argument is evaluated once at definition
     # time, so `cap=SCRIPT_WRITE_SCAN_MAX` froze the constant and a test that lowered it to force a
@@ -404,34 +514,16 @@ def _snapshot(roots: list[Path], cap: int | None = None,
                 out[str(root)] = (st.st_mtime_ns, st.st_size)
             except OSError:
                 pass
+            if interesting is not None:
+                out.update(_interesting_snapshot(root, interesting, cap, max_depth))
+                continue
             # Symlinked DIRECTORIES are followed. Measured 2026-11-13: `os.walk` does not descend
             # into one by default, so a command that wrote through a link in its workdir wrote
             # where nothing looked -- and a link is the cheapest way to step outside the area the
-            # scan covers. The cycle guard keeps a link that points at its own ancestor from
-            # walking forever; the entry cap keeps the cost bounded.
-            seen: set[str] = set()
-            for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
-                try:
-                    real = os.path.realpath(dirpath)
-                except OSError:
-                    real = dirpath
-                if real in seen:
-                    dirnames[:] = []
-                    continue
-                seen.add(real)
-                depth = len(Path(dirpath).relative_to(root).parts)
-                if depth >= max_depth:
-                    dirnames[:] = []
-                for name in dirnames + filenames:
-                    if len(out) >= cap:
-                        return out, True
-                    try:
-                        # `stat`, not `lstat`: a write THROUGH a link changes the TARGET, and the
-                        # target's timestamp is what says so.
-                        st = (Path(dirpath) / name).stat()
-                    except OSError:
-                        continue
-                    out[str((Path(dirpath) / name))] = (st.st_mtime_ns, st.st_size)
+            # scan covers. The (st_dev, st_ino) visited set keeps a link that points at its own
+            # ancestor from walking forever; the entry cap keeps the cost bounded.
+            if _walk_snapshot(root, out, cap, max_depth, followlinks=followlinks):
+                capped = True
         except OSError:
             continue
     return out, capped
