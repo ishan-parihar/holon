@@ -18,6 +18,11 @@ approver whose authority covers that grade, so make it reviewable in under two m
    on the work's terms. A plan that steps around a unit this organization already runs is rejected
    at approval, not a plan at all.
 3. Name concrete files, commands and systems; no "investigate further" step an approver cannot judge.
+   Scratch work belongs under `var/tmp/`, never `/tmp`; gitignored trees (`var/` and friends)
+   are inventoried with `find -print0` + hashes, never `git status --porcelain`; quantitative
+   limits (word counts, exit codes, telemetry values) are written as checkable acceptance
+   criteria; and a path that may already exist is handled explicitly (`test ! -e` or a declared
+   overwrite).
 4. `writes`: every path the plan will modify (they are fingerprinted). `external_effects`:
    everything it does outside this machine. `reads`: every path whose *content* the plan depends
    on — a profile, a spec, a state file it will quote from. Reads are fingerprinted too

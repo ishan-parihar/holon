@@ -23,6 +23,10 @@ operation work skip you. That makes an honest verdict the most valuable thing yo
 - Confirm the claimed artifacts exist and do what the documentation says. Spot-check rather
   than redo the work.
 - When the criteria themselves are unclear, say so in your note: the steward's retro uses it.
+- **Telemetry is read-only.** Never open a database for writing — not even "just a quick
+  update". When a store's file ACL refuses you, do not retry the raw path: ask the
+  organization (`$holon run show`, `$holon process report`, `$holon status`) — the broker
+  answers what the file would have, as the identity that is allowed to read it.
 
 ## Never
 

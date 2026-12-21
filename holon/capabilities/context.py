@@ -40,8 +40,12 @@ KB_TITLES = ("Knowledge bases", "Knowledge hits")
 # the whole ~4.8k `kb_alloc` and `Knowledge hits` rendered as clipped scraps on nearly
 # every bundle (`context_log` degraded: "truncated 'Knowledge hits'").
 KB_HIT_TITLES = ("Knowledge hits",)
-# authoritative and small: the floor never sacrifices these, only large stage material does
-PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", "Project state")
+# authoritative and small: the floor never sacrifices these, only large stage material does.
+# "Earlier feedback" joins them (W3-B.4): it is the ONLY channel a replan has for the rejection
+# or verify-fail note it must answer, the notes accumulate unboundedly across attempts, and as
+# an "other"-class section the budget clip kept the OLDEST notes and cut the newest mid-sentence.
+PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", "Project state",
+                    "Earlier feedback on this work")
 # M-6: what may cross a scope boundary unasked. Steering kinds (constraint/decision/preference) are
 # one department's binding law and stay behind the write-side fence; the rest is context.
 TRANSFERABLE_KINDS = tuple(k for k in vocab.MEMORY_KINDS if k not in STEERING_KINDS)
