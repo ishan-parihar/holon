@@ -173,6 +173,15 @@ class SseSoak(_ServerCase):
         c.close()
 
     def test_unauthenticated_events_never_sees_a_byte(self):
+        # This case needs the lockscreen ON: under `off` the origin gate has
+        # already vouched for loopback and `/api/v1/events` streams like every
+        # other `/api/v1/*` read (see test_web_sse_and_alerts for both modes).
+        old = os.environ.get("HOLON_WEB_LOCKSCREEN_MODE")
+        os.environ["HOLON_WEB_LOCKSCREEN_MODE"] = "always"
+        self.addCleanup(
+            lambda: os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None)
+            if old is None else os.environ.__setitem__(
+                "HOLON_WEB_LOCKSCREEN_MODE", old))
         c = self._conn()
         c.request("GET", "/api/v1/events")
         r = c.getresponse()
