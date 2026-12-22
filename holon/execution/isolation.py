@@ -1677,6 +1677,23 @@ def setup_plan(k) -> dict:
             parent = p.parent
             if parent != parent.parent and parent.is_dir():
                 chains.add(parent)
+    # A REFUSED secret root is still a DECLARED target — the driver that named it
+    # needs to reach it (measured live 2026-12-22: a driver home under
+    # `var/harnesses/` holding credential-shaped files was refused and the deny
+    # sweep then fenced its parent with `---`; every run of that driver died on
+    # EACCES before the harness could open its own home).
+    # Traversal is not access: `_chain` yields ancestors only, never the refused
+    # dir itself, which keeps its `---` scrub — the same argument the hop walk
+    # below makes. Without this the refusal converts "no recursive grant" into
+    # "the declared target is unreachable", which is not what refusal means.
+    for ref in secret_refusals:
+        rp = Path(ref["path"])
+        if rp.is_relative_to(top):
+            chains |= set(_chain(rp, top))
+        else:
+            parent = rp.parent
+            if parent != parent.parent and parent.is_dir():
+                chains.add(parent)
     # A target reached through a symlink chain is WALKED through every REAL directory on
     # the pre-resolved way, and the kernel path-walk needs `x` on each one. `reach()` returns
     # resolved paths, so the dir holding a symlinked hop is in no chain and no target set —
