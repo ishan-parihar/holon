@@ -859,7 +859,7 @@ def _compact_manifest(m: list[dict]) -> dict:
                 # the documented marker for that. Grouped by first token it would otherwise be a
                 # 75th family a reader tries to run. `_compact_text` reads `line == "(globals)"`.
                 row["globals"] = True
-                row["help"] = " ".join(str(head["help"]).split())[:36]
+                row["help"] = " ".join(str(head["help"]).split())[:24]
             else:
                 # A single-command family's one-line help is the family's ONLY description, but
                 # measured 2026-12-21 the full prose pushed the index to 8,610 B (> the 7,200 B

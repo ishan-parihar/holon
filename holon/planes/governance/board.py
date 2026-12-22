@@ -493,6 +493,32 @@ def generate_board_pack(
     dag_measured = sum(1 for r in dag_attainment.values() if r["attainment"] is not None)
     dag_unmeasured = len(dag_attainment) - dag_measured
 
+    # Phase 23A KPI honesty view: probe-state census, 7d series deltas, and the
+    # OB track split (outcome vs hygiene/reliability). All read-only; the series
+    # DB is a derived store, so a missing file simply yields zero trends.
+    from holon.graph import kpi_runner as _kpi_runner  # L1, lazy: no import cycle
+
+    kpi_health: dict[str, int] = {
+        "ok": 0, "miss": 0, "stale": 0, "unmeasured": 0,
+        "error": 0, "paused": 0, "unconfigured": 0,
+    }
+    probe_nodes = sorted(
+        (n for n in graph.entities.values() if n.kind == "probe"),
+        key=lambda n: (n.ns, n.id))
+    for p in probe_nodes:
+        s = dag_engine.kpi_probe_status(p)
+        kpi_health[s] = kpi_health.get(s, 0) + 1
+    kpi_trends: list[tuple[Any, dict[str, Any]]] = []
+    for p in probe_nodes:
+        tr = _kpi_runner.get_kpi_trend(root, p.ns, p.id, window_days=7)
+        if tr["samples"]:
+            kpi_trends.append((p, tr))
+    unmeasured_gaps = [f for f in gap_report.findings if f.code == "GAP_UNMEASURED"]
+    ob_tracks: dict[str, list[Any]] = {"outcome": [], "hygiene": [], "reliability": []}
+    for n in graph.entities.values():
+        if n.kind == "objective" and n.state in dag_engine.NON_TERMINAL_STATES:
+            ob_tracks.setdefault(dag_engine.objective_track(n), []).append(n)
+
     # Section 4: Decision Queue (highest priority — human-gated ONLY)
     s4_lines = ["## 4. Decision Queue (Human-Gated Only)", ""]
     if decisions:
@@ -546,6 +572,44 @@ def generate_board_pack(
             s3b_lines.append(f"- ... +{len(dag_proposals) - 10} more (see `evidence/dag.json`)")
     else:
         s3b_lines.append("- (none — every leaf objective has an enacting process)")
+
+    # KPI Health Summary + 7d deltas + GAP_UNMEASURED + OB track split (23A).
+    s3b_lines.append("")
+    s3b_lines.append(
+        "- KPI health: "
+        f"ok={kpi_health['ok']} miss={kpi_health['miss']} stale={kpi_health['stale']} "
+        f"unmeasured={kpi_health['unmeasured']} error={kpi_health['error']}"
+        + (f" paused={kpi_health['paused']}" if kpi_health["paused"] else "")
+        + (f" unconfigured={kpi_health['unconfigured']}" if kpi_health["unconfigured"] else ""))
+    if kpi_trends:
+        s3b_lines.append("- 7d KPI deltas (`var/telemetry/kpi_series.db`):")
+        for p, tr in kpi_trends[:10]:
+            latest, prev = tr.get("latest") or {}, tr.get("prev") or {}
+            delta = tr.get("delta")
+            if delta is not None:
+                s3b_lines.append(
+                    f"  - `{p.id}` ({p.ns}): Δ7d={delta:+.2f} "
+                    f"({prev.get('actual')} → {latest.get('actual')}, n={tr['samples']})")
+            else:
+                s3b_lines.append(
+                    f"  - `{p.id}` ({p.ns}): 7d n={tr['samples']} (delta n/a)")
+        if len(kpi_trends) > 10:
+            s3b_lines.append(f"  - ... +{len(kpi_trends) - 10} more")
+    if unmeasured_gaps:
+        ids = ", ".join(f"`{f.entity_id}`" for f in unmeasured_gaps[:10])
+        s3b_lines.append(
+            f"- GAP_UNMEASURED ({len(unmeasured_gaps)}): {ids}"
+            + (" ..." if len(unmeasured_gaps) > 10 else ""))
+    track_parts = []
+    for t in ("outcome", "hygiene", "reliability"):
+        obs = ob_tracks.get(t) or []
+        if not obs:
+            continue
+        meas = sum(1 for n in obs
+                   if (dag_attainment.get(n.qid) or {}).get("attainment") is not None)
+        track_parts.append(f"{t}={len(obs)} ({meas} measured)")
+    if track_parts:
+        s3b_lines.append("- OB tracks: " + " | ".join(track_parts))
 
     # Section 5: Autonomous Changes FYI
     s5_lines = ["## 5. Autonomous Changes FYI (No Approval Needed)", ""]
@@ -613,6 +677,13 @@ def generate_board_pack(
             "frontier": dag_frontier,
             "attainment": dag_attainment,
             "missing_process_proposals": dag_proposals,
+            "kpi_health": kpi_health,
+            "kpi_trends": [
+                {"kpi_id": p.id, "ns": p.ns, **{k: tr[k] for k in
+                 ("samples", "delta", "latest", "prev", "consecutive_misses")}}
+                for p, tr in kpi_trends
+            ],
+            "unmeasured_gaps": [f.to_dict() for f in unmeasured_gaps],
             "depth_violations": [
                 {"qid": q, "depth": d} for q, d in dag_engine.depth_violations(dag_idx)
             ],
@@ -661,6 +732,8 @@ def generate_board_pack(
             "frontier": dag_frontier["counts"],
             "attainment_measured": dag_measured,
             "attainment_unmeasured": dag_unmeasured,
+            "kpi_health": kpi_health,
+            "unmeasured_gaps": len(unmeasured_gaps),
             "top_bottlenecks": dag_bottlenecks[:5],
             "missing_process_proposals": len(dag_proposals),
         },
