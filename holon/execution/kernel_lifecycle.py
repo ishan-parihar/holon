@@ -186,7 +186,7 @@ class LifecycleMixin:
         plan_out = None
         if node["stage"] == "execute":
             approved = self.work.approved_plan(node["parent_id"] or node["id"])
-            plan_out = (approved or {}).get("output", {}).get("body") if approved else None
+            plan_out = ((approved or {}).get("output") or {}).get("body") if approved else None
         iso_cfg = self.config.get("isolation") or {}
         brief_node = node
         if node["stage"] == "execute" and work.get("workdir"):

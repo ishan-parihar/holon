@@ -104,6 +104,31 @@ class Home:
     def runtime_dir(self) -> Path:
         return self.root / "execution" / "runtime"
 
+    @property
+    def secrets_home(self) -> Path:
+        """Where this instance's out-of-instance secrets live.
+
+        `HOLON_SECRETS_DIR` wins outright — the directory-level twin of
+        `HOLON_CHAIR_KEY_FILE`. The PRIMARY instance (`~/holon`, the layout every
+        unit, doc and default already assumes — `keys.py`, `mcp.py`) keeps the
+        historical `~/.config/holon`, outside the instance tree so harness
+        profiles that deny `~/.config` never hand an agent the Chair key. EVERY
+        OTHER home keeps `<root>/.secrets`: measured live 2026-12-22, `holon init`
+        on a scratch `HOLON_HOME` minted a fresh `<instance>.chair` into the LIVE
+        `~/.config/holon/keys/` — credential-shaped strays accumulating in the
+        operator's real key namespace (185 files at the time of the fix), one per
+        scratch instance ever initialized on the machine. `.secrets` is already a
+        sensitive-path segment (`holon.core.secrets`), so the secret scanners and
+        the isolation walk treat it exactly like `secrets/` or `keys/`.
+        """
+        env = os.environ.get("HOLON_SECRETS_DIR")
+        if env:
+            return Path(env).expanduser()
+        primary = Path("~/holon").expanduser().resolve()
+        if self.root.expanduser().resolve() == primary:
+            return Path("~/.config/holon").expanduser()
+        return self.root / ".secrets"
+
     @staticmethod
     def _multi_repo(root: Path) -> bool:
         """`layout_mode()` without a module-level import cycle (topology is L0 too,

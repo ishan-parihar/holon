@@ -372,7 +372,7 @@ def _encrypt_file(src: Path, dst_base: Path, recipient: str) -> Path:
 def _stage_secret_pieces(k, stage: Path, secrets_home: Path | None = None) -> list[Path]:
     """Collect ~/.config/holon/** + web_auth.json + holon.toml into `stage/secrets/`."""
     pieces: list[tuple[Path, str]] = []
-    src_home = (secrets_home or _backup._secrets_home()).expanduser()
+    src_home = (secrets_home or _backup._secrets_home(k)).expanduser()
     if src_home.is_dir():
         for p in sorted(src_home.rglob("*")):
             if p.is_file() and not p.is_symlink():
