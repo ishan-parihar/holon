@@ -1463,6 +1463,13 @@ class AReachThatSpawnsOncePerRootIsNotPerScope(unittest.TestCase):
 
     def _instance(self):
         from tests.test_lifecycle_behaviour import _instance
+        # `_instance` repoints HOLON_CHAIR_KEY_FILE at a throwaway mkdtemp and
+        # never restores it — leaked into the next test file, it fails
+        # KeyHygiene's "the process floor holds" assertion. Restore on cleanup.
+        prior = os.environ.get("HOLON_CHAIR_KEY_FILE")
+        self.addCleanup(lambda: os.environ.__setitem__("HOLON_CHAIR_KEY_FILE", prior)
+                        if prior is not None
+                        else os.environ.pop("HOLON_CHAIR_KEY_FILE", None))
         return _instance()
 
     def test_a_root_named_by_two_scopes_is_asked_about_once(self):
