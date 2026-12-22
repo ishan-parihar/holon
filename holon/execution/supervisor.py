@@ -1182,7 +1182,12 @@ class Supervisor:
         self._last_drift = 0.0
         self.reloads = 0
         self._shutdown_deadline: float | None = None
-        self._run_finished = False
+        # True until a run actually starts: the shutdown watchdog's `os._exit`
+        # must never fire for a supervisor that was stopped without ever
+        # running — in a test process that exit kills the whole suite
+        # silently (measured 2026-12-22: a chunked unittest run exited 0
+        # mid-suite with no summary).
+        self._run_finished = True
         # `state_fn` contributes daemon-local counters the snapshot cannot see from a
         # second process (the KernelWriter's queue/flush latency) — `supervisor status`
         # merges it with the on-disk half in `runtime_log.saturation`.
@@ -1318,14 +1323,17 @@ class Supervisor:
     def run(self, max_seconds: float | None = None) -> dict:
         """The supervision loop. Runs until `request_stop()` (SIGTERM/SIGINT) or, when
         `max_seconds` is set, that long -- the bounded form the tests drive."""
+        self._run_finished = False
         if not self._acquire_supervisor_lock():
             self.events.append({"event": "supervisor_lock_held"})
+            self._run_finished = True
             return {"refused": "another supervisor holds var/locks/supervisor.lock",
                     "children": [], "events": self.events, "reloads": self.reloads,
                     "dispatched": 0, "broken": []}
         try:
             return self._run_loop(max_seconds)
         finally:
+            self._run_finished = True
             self._release_supervisor_lock()
 
     def _run_loop(self, max_seconds: float | None) -> dict:

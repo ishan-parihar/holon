@@ -9,6 +9,7 @@ the detached-spawn cap, the inline integrity probe, and stale-adoption GC.
 
 import fcntl
 import os
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -21,7 +22,8 @@ from unittest import mock
 from tests.helpers import KernelCase
 
 from holon.core.db import iso as _iso
-from holon.execution.supervisor import ChildManager, ChildSpec, Supervisor
+from holon.execution.supervisor import (ChildManager, ChildSpec, Supervisor,
+                                        install_signal_handlers)
 
 
 def _sleep_child(argv_extra=()):
@@ -281,6 +283,35 @@ class WatchdogCoupling(unittest.TestCase):
             healthy.request_stop()
             t.join(timeout=2)
             self.assertGreaterEqual(len(pings), 1, "a ticking supervisor pings")
+
+
+class ShutdownWatchdogEscape(unittest.TestCase):
+    """The hard-stop watchdog must never fire for a supervisor that was
+    stopped without ever running. `os._exit(0)` inside a test process kills
+    the whole suite silently — measured 2026-12-22: a chunked unittest run
+    exited 0 mid-suite with no `Ran N tests` summary, and the defect only
+    shows when enough supervisor tests share one process."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="holon-sup-"))
+        self.home = self.tmp / "home"
+        self.home.mkdir(parents=True)
+
+    def _sup(self, **kw):
+        return Supervisor(self.home, child_manager=ChildManager(self.home),
+                          tick_fn=lambda: {}, tick_every_s=999, **kw)
+
+    def tearDown(self):
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    def test_a_stop_without_a_run_does_not_exit_the_process(self):
+        sup = self._sup()
+        install_signal_handlers(sup, hard_stop_s=0.2)
+        sup.request_stop()
+        time.sleep(0.5)   # past the hard-stop deadline: the bug exits HERE
+        self.assertTrue(sup._run_finished,
+                        "a never-run supervisor reads finished, so the watchdog stands down")
 
 
 class SchedulePolicies(KernelCase):
