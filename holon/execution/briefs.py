@@ -136,7 +136,7 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
           dept: str | None = None, employee: dict | None = None, identity_md: str | None = None,
           token: str | None = None, scope: dict | None = None, policy: dict | None = None,
           secrets: dict[str, str] | None = None, telemetry: dict | None = None,
-          run_telemetry: dict | None = None) -> Path:
+          run_telemetry: dict | None = None, shard: str | None = None) -> Path:
     stage = run["kind"]
     d = home.run_dir(run["id"])
     d.mkdir(parents=True, exist_ok=True)
@@ -264,6 +264,12 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
         "identity_md": str(d / "identity.md") if identity_md else None, "result_path": str(result_path),
         "workdir": workdir, "holon": holon, "lease_until": run.get("lease_until"), "token": token,
         "envelope": str(d / "envelope.schema.json"), "skill": skill, "scope": scope or {"name": "org"},
+        # The work-DB shard this run lives on (`venture:<slug>` etc., None/"holding" on the
+        # holding shard). `drivers.run_env` stamps it as HOLON_SCOPE so the body's `holon`
+        # calls — broker-forwarded or in-process MCP — resolve the run token against the
+        # shard that minted it instead of always the holding DB (2026-12-22: scoped runs
+        # could not submit at all; approve seats cannot write result.json).
+        "shard": shard,
         "policy": str(d / "policy.json") if policy else None,
         "secrets": secrets or {},   # G8: dept key files, resolved at claim; 0600 like the token above
         "resolved_skills": resolved_skills,   # OPEN-3: the skill set this run loaded, for skill evidence

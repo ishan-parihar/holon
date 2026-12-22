@@ -35,6 +35,12 @@ runs on `venture:oss-growth`.
   `complete: false`. The same unreadable dir anywhere else still denies.
   Separately, the hermes driver's `umask 0077` prefix means every respawned
   `gateway.sock` is born `0600`, not `0670`.
+- **Scoped-run submission**: runs on a venture/service/plugin shard now carry
+  `HOLON_SCOPE` in their environment (`brief.shard` → `run_env`), so `holon`,
+  `holon_submit` and the MCP server resolve `HOLON_RUN_TOKEN` against the shard
+  that minted it. Previously every call resolved against holding only and was
+  refused `run token is unknown or its run has ended` — survivable for stages
+  that can write `result.json`, fatal for lockdown seats like `approve`.
 
 
 ## v2.1.0 — 2026-12-22

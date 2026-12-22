@@ -254,7 +254,7 @@ class LifecycleMixin:
                             self.identity(emp["id"]) if emp else None, token, scope=scope,
                             policy=policy_doc, secrets=secrets_env,
                             telemetry=self._context_telemetry(ctx_meta),
-                            run_telemetry=exec_telemetry)
+                            run_telemetry=exec_telemetry, shard=self.shard_id)
         # **WHAT THIS RUN HAD IN SCOPE, AS ROWS.** The auditor's first question is "which bricks
         # were exercised today", and nothing could answer it: the ledger records that a stage ran,
         # not which capabilities were on offer. The brief lists them, and reconstructing the answer

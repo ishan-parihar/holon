@@ -542,7 +542,16 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         # `--scope/--shard`: retarget the Kernel at another shard's work DB. The
         # flag resolves BEFORE the read-only fallback below so `--mode ro`
         # opens the TARGET shard read-only, never the holding one by accident.
-        _scope_db, _scope_shard = _resolve_cli_scope(home, args.target_scope)
+        # HOLON_SCOPE is the same selector carried in a scoped run's environment
+        # (drivers.run_env stamps it from brief["shard"]): without it a body's
+        # `holon`/`holon_submit` resolves its run token against holding only and
+        # is refused `run token is unknown or its run has ended`. An explicit
+        # flag wins, and a command that owns `--scope` for its own semantics
+        # (`permit propose`) keeps it — the env never retargets those.
+        _scope_arg = args.target_scope
+        if not _scope_arg and not _owns_scope_flag(cmd):
+            _scope_arg = os.environ.get("HOLON_SCOPE") or None
+        _scope_db, _scope_shard = _resolve_cli_scope(home, _scope_arg)
         if _scope_db is not None:
             _effective_work_db = _scope_db
             _kernel_db_arg: Path | None = _scope_db

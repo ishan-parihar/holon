@@ -299,6 +299,14 @@ def run_env(home: Home, brief: dict, token: str | None, broker: str | None = Non
         env["HOLON_TRACE_ID"] = brief["trace_id"]
     if token:
         env["HOLON_RUN_TOKEN"] = token
+    # The shard this run's rows live on. Without it every `holon` call the body makes —
+    # broker-forwarded or in-process MCP — resolves HOLON_RUN_TOKEN against the holding
+    # DB and is refused `run token is unknown or its run has ended` (measured live
+    # 2026-12-22 on a venture approve run, which then had no writable result.json to
+    # fall back to). `holding`/`legacy`/absent means the default DB: no variable.
+    shard = brief.get("shard")
+    if shard and ":" in str(shard):
+        env["HOLON_SCOPE"] = str(shard)
     if broker:  # isolation: the agent's `holon` talks to the broker, not to the databases
         env["HOLON_BROKER"] = broker
     env.update(brief.get("secrets") or {})   # G8: the department's key files, resolved at claim

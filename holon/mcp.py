@@ -302,6 +302,19 @@ def _run_stage() -> str | None:
         from holon.core.paths import Home
         from holon.execution.service import Kernel
         home = Home.resolve(Path(os.environ.get("HOLON_HOME", "~/holon")))
+        # A scoped run's token lives on its shard's work DB, not holding: without this the
+        # stage read fails and the server publishes the unnarrowed tool surface to an
+        # observe-stage body (the same shard blindness `HOLON_SCOPE` fixes on the CLI).
+        work_db = shard = None
+        scope = os.environ.get("HOLON_SCOPE") or ""
+        if ":" in scope:
+            kind, _, slug = scope.partition(":")
+            from holon.core.topology import TopologyPaths
+            tp = TopologyPaths(home.root)
+            mk = {"venture": tp.venture_db, "service": tp.service_db,
+                  "plugin": tp.plugin_db}.get(kind)
+            if mk is not None:
+                work_db, shard = mk(slug), scope
         # G4, 2026-10-30: this helper only reads one run's stage, and it was opening the
         # kernel read-WRITE as the CHAIR -- the widest principal the distribution has, with
         # the write door open, to answer a question about which stage a token's run is at.
@@ -311,7 +324,8 @@ def _run_stage() -> str | None:
         # because a run token is not the Chair, and `readonly=True` because nothing writes.
         # `principal(token)` still resolves the token: the principal comes from the token,
         # not from the constructor's actor.
-        k = Kernel(home, actor="anonymous", readonly=True)
+        k = Kernel(home, actor="anonymous", readonly=True,
+                   work_db_path=work_db, shard_id=shard)
         try:
             p = k.auth.principal(token)
             run = k.work.get_run(p.run_id) if p.run_id else None

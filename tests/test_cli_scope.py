@@ -126,5 +126,97 @@ class CliScopeTests(unittest.TestCase):
         self.assertIn("RO check", buf.getvalue())
 
 
+class RunScopeEnvTests(unittest.TestCase):
+    """HOLON_SCOPE: the shard a scoped run lives on, stamped into the body's env.
+
+    Measured live 2026-12-22: every `holon`/`holon_submit` call an isolated venture body
+    made resolved its run token against the HOLDING shard only, so `whoami`, `submit` and
+    every MCP tool answered `run token is unknown or its run has ended` — and an approve
+    run, which cannot write result.json under its lockdown seat, failed outright.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="holon-run-scope-"))
+        self._old = os.environ.get("HOLON_CHAIR_KEY_FILE")
+        os.environ["HOLON_CHAIR_KEY_FILE"] = str(self.tmp / "keys" / "chair.key")
+        (self.tmp / "keys").mkdir()
+        from holon.planes.platform.topology_scaffold import init_workspace, scaffold_venture
+        init_workspace(self.tmp / "ws", init_git=False)
+        scaffold_venture(self.tmp / "ws", "alpha", init_git=False)
+        (self.tmp / "ws" / "holon.toml").write_text(
+            '[healing]\ndoctor_every_min = 0\nallow_unisolated_exec = true\n')
+        self.home = Home(self.tmp / "ws")
+        self.tp = TopologyPaths(self.home.root)
+        self._scope_env = os.environ.get("HOLON_SCOPE")
+        os.environ.pop("HOLON_SCOPE", None)
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("HOLON_CHAIR_KEY_FILE", None)
+        else:
+            os.environ["HOLON_CHAIR_KEY_FILE"] = self._old
+        if self._scope_env is None:
+            os.environ.pop("HOLON_SCOPE", None)
+        else:
+            os.environ["HOLON_SCOPE"] = self._scope_env
+
+    def cli(self, *argv) -> int:
+        from holon.cli import main
+        return main(["--home", str(self.home.root), *argv])
+
+    def _brief(self, shard):
+        return {"run_id": "run_1", "task_id": "tsk_1", "stage": "approve",
+                "brief_md": str(self.home.run_dir("run_1") / "BRIEF.md"),
+                "result_path": str(self.home.run_dir("run_1") / "result.json"),
+                "shard": shard}
+
+    def test_run_env_stamps_scope_for_scoped_shard(self):
+        from holon.execution import drivers
+        env = drivers.run_env(self.home, self._brief("venture:alpha"), token="hrt_t")
+        self.assertEqual(env.get("HOLON_SCOPE"), "venture:alpha")
+
+    def test_run_env_omits_scope_for_holding_and_legacy(self):
+        from holon.execution import drivers
+        for shard in (None, "holding", "legacy"):
+            with self.subTest(shard=shard):
+                brief = self._brief(shard)
+                if shard is None:
+                    brief.pop("shard")
+                env = drivers.run_env(self.home, brief, token="hrt_t")
+                self.assertNotIn("HOLON_SCOPE", env)
+
+    def test_holon_scope_env_redirects_writes_to_the_shard(self):
+        os.environ["HOLON_SCOPE"] = "venture:alpha"
+        rc = self.cli("task", "add", "Via env scope", "--intent", "i", "--json")
+        self.assertEqual(rc, 0)
+        vdb, hdb = self.tp.venture_db("alpha"), self.tp.holding_db
+        self.assertEqual(_rows(vdb, "SELECT COUNT(*) FROM tasks WHERE title='Via env scope'")[0][0], 1)
+        holding = (_rows(hdb, "SELECT COUNT(*) FROM tasks WHERE title='Via env scope'")[0][0]
+                   if hdb.exists() else 0)
+        self.assertEqual(holding, 0)
+
+    def test_explicit_scope_flag_beats_the_env(self):
+        os.environ["HOLON_SCOPE"] = "venture:alpha"
+        rc = self.cli("--scope", "holding", "task", "add", "Flag wins",
+                      "--intent", "i", "--json")
+        self.assertEqual(rc, 0)
+        hdb = self.tp.holding_db
+        self.assertEqual(_rows(hdb, "SELECT COUNT(*) FROM tasks WHERE title='Flag wins'")[0][0], 1)
+
+    def test_broker_argv_carries_holon_scope(self):
+        from holon.execution import isolation
+        os.environ["HOLON_SCOPE"] = "venture:alpha"
+        self.assertEqual(isolation._scope_argv(["task", "list"]),
+                         ["--scope", "venture:alpha", "task", "list"])
+        # an explicit selector — flag or command-owned --scope — is never overridden
+        for argv in (["--scope", "venture:beta", "task", "list"],
+                     ["task", "list", "--shard=venture:beta"],
+                     ["permit", "propose", "--scope", "dept-x"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(isolation._scope_argv(list(argv)), list(argv))
+        os.environ.pop("HOLON_SCOPE")
+        self.assertEqual(isolation._scope_argv(["task", "list"]), ["task", "list"])
+
+
 if __name__ == "__main__":
     unittest.main()
