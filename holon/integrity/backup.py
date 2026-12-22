@@ -280,7 +280,8 @@ def prune(dest: str, keep: int = 3) -> list[dict]:
 
 
 def _copy_tree_tolerant(src: Path, dst: Path,
-                        skip=None) -> tuple[list[str], list[dict]]:
+                        skip=None, foreign: list | None = None,
+                        foreign_prefixes: tuple = ()) -> tuple[list[str], list[dict]]:
     """Copy a tree, RECORDING what it cannot open instead of failing the whole tree.
 
     MEASURED LIVE 2026-11-26: the last backup carried **34,610 files** and reported
@@ -306,6 +307,25 @@ def _copy_tree_tolerant(src: Path, dst: Path,
     carried: list[str] = []
     denied: list[dict] = []
 
+    def _denied_or_foreign(path: str, e: Exception) -> None:
+        """A PermissionError under a `foreign_prefixes` path is FOREIGN-OWNED,
+        not denied: harness-private homes (`var/harnesses/<h>/`) hold agent-owned
+        caches the operator cannot open BY DESIGN — the agent user owns them and
+        the kernel never shares them back. They are recorded under `foreign` so
+        the manifest still says exactly what was not carried, but they do not
+        fail `complete`: a backup that can only ever read its own uid's files
+        would otherwise report partial forever over ephemeral skill caches
+        (measured live 2026-12-22: 27 denied paths under one harness's skills/).
+        Every other error — and every PermissionError outside the prefixes —
+        stays `denied`, because an unreadable file the backup user SHOULD reach
+        is exactly what `complete: false` exists to say."""
+        entry = {"path": path, "error": f"{type(e).__name__}: {e}"[:200]}
+        if (foreign is not None and isinstance(e, PermissionError)
+                and any(path.startswith(p) for p in foreign_prefixes)):
+            foreign.append(entry)
+        else:
+            denied.append(entry)
+
     def _copy(d: Path, rel: str) -> bool:
         target = dst / rel
         target.mkdir(parents=True, exist_ok=True)
@@ -318,7 +338,7 @@ def _copy_tree_tolerant(src: Path, dst: Path,
         try:
             entries = list(os.scandir(d))
         except (PermissionError, OSError) as e:
-            denied.append({"path": rel or str(d), "error": f"{type(e).__name__}: {e}"[:200]})
+            _denied_or_foreign(rel or str(d), e)
             return False
         for entry in entries:
                 here = Path(entry.path)
@@ -350,7 +370,7 @@ def _copy_tree_tolerant(src: Path, dst: Path,
                 try:
                     _shutil.copy2(here, target / entry.name)
                 except (PermissionError, OSError) as e:
-                    denied.append({"path": sub, "error": f"{type(e).__name__}: {e}"[:200]})
+                    _denied_or_foreign(sub, e)
                     continue
                 useful = True
         # TREE-RELATIVE, ALWAYS: the root is named "" so the caller can promise the tree itself,
@@ -963,6 +983,9 @@ def _backup_incremental(k, out: Path, with_runs: bool = False, *,
     # ── 4. non-repo trees, tolerantly, with snapshots/repos excluded ───────
     carried: list[str] = []
     denied: list[dict] = []
+    # Agent-owned files under the harness-private homes are unreadable to the
+    # backup user BY DESIGN — recorded, never denied (see `_denied_or_foreign`).
+    foreign: list[dict] = []
     trees = [t for t in instance_trees(k) if t not in repo_top_levels]
     if with_runs:
         # `--with-runs` means the same thing in both modes: the run directories
@@ -982,7 +1005,8 @@ def _backup_incremental(k, out: Path, with_runs: bool = False, *,
             continue
         try:
             got, refused = _copy_tree_tolerant(
-                src, out / t, skip=_incremental_skip(t, snap_rels))
+                src, out / t, skip=_incremental_skip(t, snap_rels),
+                foreign=foreign, foreign_prefixes=("harnesses/",) if t == "var" else ())
             carried.append(t)
             carried.extend(f"{t}/{g}" for g in got if g)
             denied.extend({"tree": t, **d} for d in refused)
@@ -1005,7 +1029,8 @@ def _backup_incremental(k, out: Path, with_runs: bool = False, *,
     manifest = {
         "instance_id": k.auth.instance_id, "created_at": now(), "with_runs": with_runs,
         "mode": "incremental",
-        "complete": not failures, "failures": failures, "denied": denied, "links": links,
+        "complete": not failures, "failures": failures, "denied": denied,
+        "foreign_unreadable": foreign, "links": links,
         "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
                        for db, conn in (("work", k.wconn), ("memory", k.mconn))},
         "trees": carried,
@@ -1143,6 +1168,7 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
     # PER-FILE DENIALS, not per-tree: one harness session cache the operator cannot open must not
     # make an otherwise-complete backup read as broken. See `_copy_tree_tolerant`.
     denied: list[dict] = []
+    foreign: list[dict] = []   # agent-owned, unreadable BY DESIGN — recorded, not denied
     for t in trees:
         src = k.home.root / t
         if not src.is_dir():
@@ -1166,7 +1192,9 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
             # backup that cannot resolve it has nothing to say about it -- it is a fact
             # about the SOURCE tree, not a failure of the copy. The links are listed in the
             # manifest so they are visible rather than silently carried.
-            got, refused = _copy_tree_tolerant(src, out / t)
+            got, refused = _copy_tree_tolerant(
+                src, out / t, foreign=foreign,
+                foreign_prefixes=("harnesses/",) if t == "var" else ())
             # The manifest names INSTANCE-relative tree paths (`operations/live`), not bare
             # directory names: the restore and doctor both read these keys.
             carried.append(t)
@@ -1192,7 +1220,8 @@ def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False,
     manifest = {
         "instance_id": k.auth.instance_id, "created_at": now(), "with_runs": with_runs,
         "mode": "full",
-        "complete": not failures, "failures": failures, "denied": denied, "links": links,
+        "complete": not failures, "failures": failures, "denied": denied,
+        "foreign_unreadable": foreign, "links": links,
         "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
                        for db, conn in (("work", k.wconn), ("memory", k.mconn))},
         "trees": carried,
