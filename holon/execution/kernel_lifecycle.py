@@ -245,10 +245,16 @@ class LifecycleMixin:
             brief_node, work, scope, plan_out,
             run_policy.per_run_budget(self.config, slug, emp["id"] if emp else None),
             altitude=run_altitude)
+        # A verify brief carries the kernel's OWN measurement of the execute run it
+        # judges — the isolated verifier cannot read the operator-owned driver.log,
+        # so without this block it verifies telemetry it cannot see (2026-12-22).
+        exec_telemetry = (self._verify_execution_telemetry(node["parent_id"] or node["id"], node)
+                          if node["stage"] == "verify" else None)
         bdir = briefs.build(self.home, run, brief_node, md, self.skills, slug, emp,
                             self.identity(emp["id"]) if emp else None, token, scope=scope,
                             policy=policy_doc, secrets=secrets_env,
-                            telemetry=self._context_telemetry(ctx_meta))
+                            telemetry=self._context_telemetry(ctx_meta),
+                            run_telemetry=exec_telemetry)
         # **WHAT THIS RUN HAD IN SCOPE, AS ROWS.** The auditor's first question is "which bricks
         # were exercised today", and nothing could answer it: the ledger records that a stage ran,
         # not which capabilities were on offer. The brief lists them, and reconstructing the answer
@@ -697,6 +703,84 @@ class LifecycleMixin:
                 self.work.set_run_telemetry(run_id, data)
         except Exception:
             pass   # telemetry must never be the reason a submit or a sweep fails
+
+    def _verify_execution_telemetry(self, work_id: str, verify_node: dict) -> dict | None:
+        """The execute run this verify stage judges, as the KERNEL measured it.
+
+        An isolated verifier cannot read the operator-owned `runs/<id>/driver.log`
+        — correctly — so its brief used to carry no run telemetry at all, and a
+        verifier that tried to confirm the harness even ran was guessing
+        (measured live 2026-12-22: verify runs failed acceptance citing a
+        driver.log they could never have opened). The kernel reads its own
+        runtime dir and attests the numbers; the verifier checks the executor's
+        claims against them instead of taking them on faith. Every field is
+        read defensively: telemetry must never be the reason a claim fails.
+        """
+        try:
+            needs = self.work.needs(verify_node["id"])
+            if not needs:
+                return None
+            ex_id = needs[0]
+            row = self.wconn.execute(
+                "SELECT * FROM runs WHERE task_id=? AND kind='execute' "
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1", (ex_id,)).fetchone()
+            if row is None:
+                return None
+            run = dict(row)
+            tel: dict = {
+                "run_id": run["id"], "driver": run.get("driver"),
+                "status": run.get("status"), "exit_code": run.get("exit_code"),
+                "duration_s": run.get("duration_s"),
+                "tokens_in": run.get("tokens_in"), "tokens_out": run.get("tokens_out"),
+                "tokens_total": run.get("tokens_total"),
+            }
+            # driver.log: bytes prove the harness ran; the tail digest lets a
+            # verifier match an excerpt without being handed the log itself.
+            log_path = run.get("log_path")
+            if log_path:
+                try:
+                    p = Path(log_path)
+                    size = p.stat().st_size
+                    tel["driver_log_bytes"] = size
+                    with p.open("rb") as fh:
+                        fh.seek(max(0, size - 4096))
+                        tel["driver_log_tail_digest"] = (
+                            "sha256:" + hashlib.sha256(fh.read()).hexdigest()[:16])
+                except OSError:
+                    pass
+            # The execute stage's own result row carries the lint-gate verdict
+            # the submit path computed; absent means the gate never ran.
+            body = (self.work.output(ex_id) or {}).get("body") or {}
+            lg = body.get("lint_gate")
+            tel["lint_gate_status"] = (
+                ("passed" if lg.get("passed") else "failed") if isinstance(lg, dict)
+                else "not_run")
+            # The approved plan's writes fingerprint vs the tree NOW: True means
+            # the declared write paths moved since approval — the execute's own
+            # writes landing is the expected case; False on a 'success' result
+            # is the suspicious one. None when the plan declared no writes.
+            plan = self.work.approved_plan(work_id)
+            pbody = ((plan or {}).get("output") or {}).get("body") or {}
+            fp = pbody.get("writes_fingerprint")
+            if fp:
+                ex_task = self.work.get(ex_id)
+                tel["declared_writes_changed"] = (
+                    staleness.fingerprint(ex_task.get("workdir"),
+                                          pbody.get("writes") or []) != fp)
+            else:
+                tel["declared_writes_changed"] = None
+            # Housekeeping writes the read-only attribution already excused —
+            # recorded as kernel events on the execute task, replayed here so
+            # the verifier sees them without reading the event log.
+            tel["housekeeping_concurrent_writes"] = [
+                str(r[0]).split(":", 1)[1].strip()
+                for r in self.wconn.execute(
+                    "SELECT note FROM events WHERE entity='task' AND entity_id=? "
+                    "AND note LIKE 'housekeeping_concurrent_write:%' "
+                    "ORDER BY seq DESC LIMIT 20", (ex_id,))]
+            return tel
+        except Exception:
+            return None
 
     def _driver_build(self, driver_name: str) -> str | None:
         """The harness build that ran (H10): the driver's build_cmd, run once per driver per
