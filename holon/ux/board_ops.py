@@ -160,9 +160,7 @@ def _acquire_record_lock(path: Path):
         fcntl = None
     if fcntl is not None:
         fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        if not _try_flock_nb(fd):
             os.close(fd)
             raise ObjectivePromoteError(
                 f"{path.name} is locked by an in-flight genome write "

@@ -843,11 +843,16 @@ def _compact_manifest(m: list[dict]) -> dict:
         subs = sorted((c for c in m if c["command"].split(" ")[0] == f),
                       key=lambda c: (len(c["command"]), c["command"]))
         head = subs[0]
+        tier = head.get("tier", "ops")
         if len(subs) == 1:
             is_scaffold = f == "_globals"
             row = {"line": "(globals)" if is_scaffold else f,
-                   "actor": _ACTOR_CODE.get(head["actor"], head["actor"]),
-                   "tier": head.get("tier", "ops")}
+                   "actor": _ACTOR_CODE.get(head["actor"], head["actor"])}
+            # `tier` rides only when it differs from the `ops` default: 68 of 96 families are
+            # ops, and carrying the word on every row cost ~800 B of a 7,200 B budget
+            # (test_rt06). `.get("tier", "ops")` readers see the same answer either way.
+            if tier != "ops":
+                row["tier"] = tier
             if is_scaffold:
                 # not a command and not a door: `manifest()`'s own docstring says the
                 # synthetic row "would be a command that cannot be invoked", and the `_` prefix is
@@ -866,10 +871,12 @@ def _compact_manifest(m: list[dict]) -> dict:
         else:
             # `subs` is ONE space-joined string, not a list: 270 tails cost ~2,300 B as a list
             # of quoted strings and ~1,970 B joined — the same names, less JSON syntax.
-            families.append({"line": f,
-                             "actor": _ACTOR_CODE.get(head["actor"], head["actor"]),
-                             "tier": head.get("tier", "ops"),
-                             "subs": " ".join(c["command"][len(f) + 1:] for c in subs)})
+            row = {"line": f,
+                   "actor": _ACTOR_CODE.get(head["actor"], head["actor"])}
+            if tier != "ops":
+                row["tier"] = tier
+            row["subs"] = " ".join(c["command"][len(f) + 1:] for c in subs)
+            families.append(row)
     return {"families": families, "commands": len(m),
             "schema": "full arguments per command: `holon help --command-id <cmd>`"}
 

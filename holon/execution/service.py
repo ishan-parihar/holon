@@ -76,6 +76,7 @@ from holon.execution.kernel_lib import (
     _abs,
     _command_positions,
     _disk_refusals,
+    _interesting_snapshot,
     _is_system_path,
     _keep_both_ends,
     _kernel_owns,
@@ -85,6 +86,7 @@ from holon.execution.kernel_lib import (
     _since_days,
     _smoke_payload,
     _snapshot,
+    _walk_snapshot,
     _writes_between,
     command_resolves,
     config_owners,
@@ -106,6 +108,7 @@ from holon.execution.kernel_lifecycle import LifecycleMixin
 from holon.execution.kernel_skills import SkillsMixin
 from holon.execution.kernel_memory_ops import MemoryOpsMixin
 from holon.execution.kernel_operations import OperationsMixin
+from holon.execution.kernel_surface import SurfaceMixin
 
 
 class Kernel(
@@ -117,6 +120,7 @@ class Kernel(
     SkillsMixin,
     MemoryOpsMixin,
     OperationsMixin,
+    SurfaceMixin,
 ):
     def __init__(self, home: Home, actor: str = CHAIR, readonly: bool = False,
                  allow_behind: bool = False, work_db_path: Path | str | None = None,

@@ -19,10 +19,15 @@ STREAK = "[grading]\nnovelty_min_verified = 0\n[autonomy]\npromote_after = 2\n"
 def streak(case, n=2):
     out = None
     for i in range(n):
-        t = case.add(f"tidy {i}", dept="eng", task_class="ops", risk="low")
-        c = case.k.claim("plan", case.hod, task_id=t["id"])
+        # `improvement` is HOD-altitude work: the 4-tier router sends its approval
+        # to the department head — an employee decider whose verified record is
+        # what earns the widening. The CEO authors the plan so the head is not
+        # deciding their own work ("nobody decides their own plan").
+        t = case.add(f"tidy {i}", dept="eng", task_class="improvement", risk="low",
+                     assignee=case.ceo)
+        c = case.k.claim("plan", case.ceo, task_id=t["id"])
         case.k.submit(c.run["id"], case.plan_env(grade="G1", writes=[], assignee=case.dev1))
-        c = case.k.claim("approve", case.ceo)
+        c = case.k.claim("approve", case.hod)
         case.k.submit(c.run["id"], {"decision": "approve", "note": "fine"})
         c = case.k.claim("execute", case.dev1)
         case.k.submit(c.run["id"], case.exec_env())
@@ -59,10 +64,12 @@ class AutonomousPromotion(KernelCase):
     config = STREAK + "mode = \"autonomous\"\n"
 
     def test_autonomous_mode_widens_without_a_proposal(self):
+        before = self.k.org.authority_of(f"emp:{self.hod}", "improvement")
         change = streak(self)["authority_change"]
         self.assertTrue(change["applied"])
-        self.assertEqual((change["from"], change["to"]), (2, 3), "autonomous: the CEO starts at G2 and earns G3")
-        self.assertEqual(self.k.org.authority_of(f"emp:{self.ceo}", "ops"), 3)
+        self.assertEqual(change["to"], before + 1,
+                         "autonomous: the head's verified record earns the next grade with no proposal")
+        self.assertEqual(self.k.org.authority_of(f"emp:{self.hod}", "improvement"), before + 1)
 
 
 class DelegatedWidening(KernelCase):

@@ -186,7 +186,8 @@ def _seed_moot_db(path: Path, rows: list[dict], needs: list[tuple] | None = None
 class MootClassificationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
+        root = self.tmp.name
+        self.home = Path(root)
         self.db = self.home / "var" / "db" / "holding.db"
 
     def tearDown(self):

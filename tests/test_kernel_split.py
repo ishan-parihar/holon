@@ -5,6 +5,7 @@ test modules all import `load_config`, `command_resolves`, `CONFIG_KEYS`, `Kerne
 FROM `service`. A moved name that is not imported back is an ImportError in a heartbeat path,
 not a lint finding."""
 
+import types
 import unittest
 
 import holon.execution.kernel_checks as checks
@@ -18,8 +19,12 @@ class TheSplitKeepsTheOldImportSurface(unittest.TestCase):
     """Every module-level name `kernel_lib` defines must also resolve on `service`."""
 
     def test_every_kernel_lib_name_is_reachable_from_service(self):
+        # imported modules (`stat`) are not names the split moved — the contract
+        # is the functions and constants callers import
         missing = [n for n in dir(kernel_lib)
-                   if not n.startswith("__") and not hasattr(service, n)]
+                   if not n.startswith("__")
+                   and not isinstance(getattr(kernel_lib, n), types.ModuleType)
+                   and not hasattr(service, n)]
         self.assertEqual(missing, [],
                          "names moved to kernel_lib that service.py does not re-export: "
                          f"{missing}")
