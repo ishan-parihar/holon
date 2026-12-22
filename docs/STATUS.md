@@ -1,6 +1,6 @@
 ---
 status: living
-date: 2026-12-21
+date: 2026-12-22
 description: "The operator's live index: where Holon sits, deployments, standing decisions (do not re-open), rules, open decisions, what is next. Update in the same commit as any change it describes."
 tags: [status, index, living]
 ---
@@ -22,7 +22,20 @@ which decisions the Chair has already made (do not re-open them), and what comes
 in the same commit as any change it describes. Hosts, ids and keys stay out of it (AGENTS.md).
 The emitted decision/regression registry is [`docs/RECORDS.md`](RECORDS.md) (`scripts/genome`).
 
-Last updated: 2026-12-21 (**Holon v2.0.0 — the re-architecture is merged and live.** Sprints 0–8 of
+Last updated: 2026-12-22 (**Holon v2.1.0 — Wave 3 integrated and live.** Tracks A+B+C merged
+`--no-ff` onto `main` (`4d62c14`, `740849e`, `11a3c37`): universal `--scope` across
+`holding`/`venture:`/`service:`/`plugin:` with cross-shard delegation (migration `0050`),
+mediated `/as` sessions + opt-in `sandbox_backend = "bwrap"` bubblewrap wrapping, memory.db v2
+migration with a 60-day `gc` retention floor, fail-closed `backup-r2` SigV4 client, and the
+`dept_lint` post-run gate wired into execute acceptance (new errors reject, pre-existing pass).
+Live cutover: pre-cutover backup verified `complete:true`, `holon.service` migrated `0050` on all
+shards (FK check clean) and `memory.db` v2 (integrity + FTS verified, the live
+daemon holds `var/db/memory/memory.db` open, legacy retained as quarantine),
+service restarted clean. Two defects the live sweep caught and this commit fixes: `backup-r2 load_config` raised
+`KeyError` before its fail-closed `R2Error`, and `/api/v1/topology/<scope>` 404'd every colon
+scope (percent-encoding). See `CHANGELOG.md` v2.1.0 and `/tmp/HOLON_W3_INTEGRATION_REPORT.md`.)
+
+Last updated before that: 2026-12-21 (**Holon v2.0.0 — the re-architecture is merged and live.** Sprints 0–8 of
 the `rearch/s8-v2-release` line landed on `main` and are tagged `v2.0.0`; the pre-retirement safety
 point is tag `pre-v2-legacy-web` at `fad5c18`. What changed for the operator: the web console is now
 a Svelte SPA served by `adapters/web/server.py` behind the same auth gate, with `/api/v1/*`
