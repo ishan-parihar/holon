@@ -485,6 +485,20 @@ class WorksWithoutStageLinks(KernelCase):
         self.k.verify(t["id"], "pass", "ok")
         self.assertEqual(self.status(t), "done")
 
+    def test_an_execute_claim_on_a_needs_less_work_with_no_plan_output_does_not_crash(self):
+        """The sibling of the IndexError, same imported shape: `approved_plan`
+        returns `output=None` when the plan stage has no outputs row, and the
+        execute brief's `(approved or {}).get("output", {}).get("body")` read
+        `None.get` — measured live 2026-12-22 as `AttributeError: 'NoneType'
+        object has no attribute 'get'` crashing a holding wake dispatch
+        (`dsp_01MAEZ71GP8C71ZEFR690B1QWF`, 13:31Z)."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1)
+        self._unlink(t)
+
+        c = self.k.claim("execute", self.dev1)
+        self.assertIsNotNone(c, "an execute claim must tolerate a plan with no output row")
+
     def test_a_needs_less_approve_with_no_plan_refuses_cleanly(self):
         """The other edge: an approve stage with neither a needs link nor any earlier done
         plan resolves to None / NotFound — a refusal a caller can read, never an
