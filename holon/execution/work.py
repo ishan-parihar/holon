@@ -246,6 +246,23 @@ class Work:
     def needs(self, node_id: str) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT needs_id FROM task_needs WHERE task_id=?", (node_id,))]
 
+    def linked_stage(self, node: dict, stage: str) -> dict | None:
+        """The stage `node` was opened to judge, resolved through `task_needs` first.
+
+        Works imported before the link existed — or written by a path that never wrote it —
+        carry stages with NO needs rows at all (measured live 2026-12-22: every stage of one
+        work, 61 approve stages on the holding shard, hundreds across the venture shards).
+        Indexing `needs(...)[0]` on those crashed a wake's verify claim with IndexError
+        AFTER the run row was already open. For them the link is reconstructed by order:
+        the latest DONE `stage` created before `node`. `None` when neither resolves — a
+        caller refuses or skips; it never indexes an empty list."""
+        needs = self.needs(node["id"])
+        if needs:
+            return self.get(needs[0])
+        prior = [s for s in self.stages(node["parent_id"], stage, "done")
+                 if s["created_at"] <= node["created_at"]]
+        return prior[-1] if prior else None
+
     def output(self, node_id: str) -> dict | None:
         o = _row(self.conn.execute("SELECT * FROM outputs WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
                                    (node_id,)).fetchone())
@@ -257,7 +274,9 @@ class Work:
         """The latest plan stage whose approval succeeded, with its output and approval."""
         for a in reversed(self.stages(work_id, "approve", "done")):
             if a["outcome"] == "approve":
-                plan = self.get(self.needs(a["id"])[0])
+                plan = self.linked_stage(a, "plan")
+                if plan is None:
+                    continue
                 return {**plan, "output": self.output(plan["id"]), "approval": a}
         return None
 
@@ -265,7 +284,10 @@ class Work:
         return self.latest(work_id, "approve", "ready") or self.latest(work_id, "approve", "claimed")
 
     def plan_for_approval(self, approve_id: str) -> dict:
-        plan = self.get(self.needs(approve_id)[0])
+        node = self.get(approve_id)
+        plan = self.linked_stage(node, "plan")
+        if plan is None:
+            raise NotFound(f"{approve_id} has no plan stage to review")
         return {**plan, "output": self.output(plan["id"])}
 
     def resolve_approval(self, ref: str) -> dict:
@@ -1194,7 +1216,9 @@ class Work:
                 raise TransitionError(f"{approve_id} is not a pending approval")
             self.conn.execute("UPDATE tasks SET grade=?, approver=?, assignee=? WHERE id=?",
                               (grade, approver, approver[4:] if approver.startswith("emp:") else None, approve_id))
-            self.conn.execute("UPDATE tasks SET grade=? WHERE id=?", (grade, self.needs(approve_id)[0]))
+            plan = self.linked_stage(a, "plan")
+            if plan is not None:
+                self.conn.execute("UPDATE tasks SET grade=? WHERE id=?", (grade, plan["id"]))
             self._event("task", approve_id, f"G{a['grade']}", f"G{grade}", f"regraded -> {approver}: {note}")
         return self.get(approve_id)
 
@@ -1222,7 +1246,9 @@ class Work:
             policy = False
         if not policy and decider != vocab.CHAIR and decider != approval["approver"]:
             raise TransitionError(f"{decider} may not decide {approval['id']} (requires {approval['approver']})")
-        author = self.output(self.needs(approval["id"])[0])["body"].get("author")
+        plan = self.linked_stage(approval, "plan")
+        author = ((self.output(plan["id"]) or {"body": {}})["body"].get("author")
+                  if plan is not None else None)
         if author and decider == f"emp:{author}":
             raise TransitionError("nobody decides their own plan")
         return decider
@@ -1400,7 +1426,9 @@ class Work:
                 if node["stage"] != "verify" or node["status"] not in ("ready", "claimed"):
                     raise TransitionError(f"{node['id']} is not a pending verification")
                 work, actor = self.get(node["parent_id"]), self.actor
-            ex = self.get(self.needs(node["id"])[0])
+            ex = self.linked_stage(node, "execute")
+            if ex is None:
+                raise TransitionError(f"{node['id']} has no execute stage to verify")
             executor = self.conn.execute("SELECT employee_id FROM runs WHERE task_id=? AND kind='execute' "
                                          "ORDER BY started_at DESC LIMIT 1", (ex["id"],)).fetchone()
             if actor != vocab.CHAIR and executor and executor[0] and actor == f"emp:{executor[0]}":
@@ -1443,8 +1471,10 @@ class Work:
             v = self.latest(work_id, "verify", "ready")
             if v is None:
                 raise TransitionError(f"{work_id} has no verification pending")
-            self.conn.execute("UPDATE outputs SET verifier_note=?, verified_by=? WHERE task_id=? "
-                              "AND kind='execute'", (note, by, self.needs(v["id"])[0]))
+            ex = self.linked_stage(v, "execute")
+            if ex is not None:
+                self.conn.execute("UPDATE outputs SET verifier_note=?, verified_by=? WHERE task_id=? "
+                                  "AND kind='execute'", (note, by, ex["id"]))
             self._set(v["id"], "cancelled", note, "kernel")
             self._finish(self.get(work_id), "failed" if failed else "done", note, "kernel")
         return self.get(work_id)

@@ -1240,7 +1240,9 @@ class LifecycleMixin:
                     "UPDATE tasks SET blocked_reason=?, updated_at=? WHERE id=? AND blocked_reason=?",
                     (CHECKING, now(), v["id"], HELD)).rowcount:
                 return {"post_execute": "already running"}
-        ex = self.work.get(self.work.needs(v["id"])[0])
+        ex = self.work.linked_stage(v, "execute")
+        if ex is None:
+            return {}
         o = self.work.output(ex["id"])
         env, run = {**o["body"], "documentation": o["documentation"]}, self.work.get_run(o["run_id"])
         out: dict = {}
