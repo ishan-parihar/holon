@@ -216,7 +216,12 @@ class ACapIsOfWorkNotOfAttempts(KernelCase):
 
     def _run(self, with_result: bool):
         """One run in the eng department, optionally producing a result."""
-        work = self.add(dept="eng")
+        # a workdir is single-flight: each unclosed run holds its tree, so every
+        # call gets its own directory
+        self._run_n = getattr(self, "_run_n", 0) + 1
+        wd = self.tmp / f"eng-run-{self._run_n}"
+        wd.mkdir()
+        work = self.add(dept="eng", workdir=str(wd))
         claimed = self.k.claim("plan", self.hod, task_id=work["id"])
         rid = claimed.run["id"]
         if with_result:

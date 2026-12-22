@@ -274,7 +274,10 @@ class BylawsManifest(KernelCase):
                         "must keep it to ~1 line per unit")
         self.assertIn("You may read (never write)", (c.brief_dir / "BRIEF.md").read_text(),
                       "the brief lists a pooled root as a read, not a place to work")
-        w2 = self.add("fresh plan", dept="ops", task_class="demo")
+        # the execute claim above is still an open run on self.workdir — a
+        # workdir is single-flight, so the next work gets its own tree
+        fresh_dir = self.tmp / "fresh-plan-work"; fresh_dir.mkdir()
+        w2 = self.add("fresh plan", dept="ops", task_class="demo", workdir=str(fresh_dir))
         pc = self.k.claim("plan", self.maker, task_id=w2["id"])
         self.assertIn("Capabilities", (pc.brief_dir / "context.md").read_text(),
                       "the planner chooses tools and grades knowing what its department pools (R-01)")

@@ -300,7 +300,12 @@ GOLDEN_TASK_SHOW_JSON = """{
     "lane": "full",
     "objective_id": null,
     "playbook": null,
-    "playbook_version": null
+    "playbook_version": null,
+    "target_shard": null,
+    "origin_shard": null,
+    "origin_task_id": null,
+    "delegation_status": null,
+    "external_assignee_ref": null
   },
   "stages": [
     {
@@ -342,6 +347,11 @@ GOLDEN_TASK_SHOW_JSON = """{
       "objective_id": null,
       "playbook": null,
       "playbook_version": null,
+      "target_shard": null,
+      "origin_shard": null,
+      "origin_task_id": null,
+      "delegation_status": null,
+      "external_assignee_ref": null,
       "output": null
     }
   ],

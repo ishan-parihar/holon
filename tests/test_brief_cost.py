@@ -23,7 +23,11 @@ class TheBriefCarriesTheCostRule(KernelCase):
         c = self.k.claim("plan", self.hod, task_id=self.k.work.latest(plan_work["id"], "plan")["id"])
         plan_text = (c.brief_dir / "BRIEF.md").read_text()
 
-        exec_work = self.add("Build the thing", dept="eng", task_class="ops", risk="low")
+        # the plan claim above is still an open run on self.workdir — a workdir
+        # is single-flight, so the second work gets its own tree
+        build_dir = self.tmp / "build-work"; build_dir.mkdir()
+        exec_work = self.add("Build the thing", dept="eng", task_class="ops", risk="low",
+                             workdir=str(build_dir))
         self.plan_and_approve(exec_work, planner=self.hod, assignee=self.dev1, writes=[])
         c = self.k.claim("execute", self.dev1, task_id=self.k.work.latest(exec_work["id"], "execute")["id"])
         exec_text = (c.brief_dir / "BRIEF.md").read_text()

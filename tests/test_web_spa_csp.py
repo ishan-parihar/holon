@@ -64,7 +64,8 @@ class SpaCspTest(unittest.TestCase):
         (dist / "_app" / "immutable" / "assets" / "0.X.css").write_text(
             "body{color:#fff}\n", encoding="utf-8")
         self._old_home = os.environ.get("HOLON_HOME")
-        os.environ["HOLON_HOME"] = str(self.home)
+        home = self.home  # a Path, never a Home object
+        os.environ["HOLON_HOME"] = str(home)
         web_server._STATE.webauth = None
         web_server._STATE.sse_clients = 0
         web_server._STATE.jwt_session_token = None

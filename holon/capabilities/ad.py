@@ -158,6 +158,10 @@ def _guards(dist: Path) -> dict[str, str]:
     if not tests.is_dir():
         return out
     for f in sorted(tests.glob("test_*.py")):
+        # a module name is itself a guard citation: old ledger rows say "guarded by
+        # `test_web_api_v1` and `test_web_sse_and_alerts`", naming the suites, not a
+        # single function — the module exists, so the claim has teeth
+        out[f.stem] = f.name
         for m in re.findall(r"def (test_\w+)", f.read_text(errors="replace")):
             out[m] = f.name
     return out

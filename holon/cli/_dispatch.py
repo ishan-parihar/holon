@@ -126,7 +126,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "policy", "trace", "observe", "ux", "permit")),
     ("Setup & Reference", (
         "init", "config", "contract", "migrate", "mcp", "ad", "kb", "help",
-        "guide", "backup", "restore", "gc", "keys", "web")),
+        "guide", "backup", "backup-r2", "restore", "gc", "keys", "web")),
 )
 
 

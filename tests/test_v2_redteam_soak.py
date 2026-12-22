@@ -53,7 +53,8 @@ class _ServerCase(unittest.TestCase):
         self.home = self._make_home(Path(self._td.name))
         self._old_env = {k: os.environ.get(k) for k in
                          ("HOLON_HOME", "HOLON_WEB_LOCKSCREEN_MODE")}
-        os.environ["HOLON_HOME"] = str(self.home)
+        home = self.home  # a Path (see _make_home), never a Home object
+        os.environ["HOLON_HOME"] = str(home)
         if self.lockscreen_off:
             os.environ["HOLON_WEB_LOCKSCREEN_MODE"] = "off"
         else:

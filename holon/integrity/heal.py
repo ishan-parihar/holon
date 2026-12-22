@@ -293,7 +293,7 @@ def _agent_action(finding: dict, roots: list[Path]) -> dict:
     return {"kind": "agent", "key": key(finding), "check": finding.get("check"),
             "subject": finding.get("subject") or "", "path": dead,
             "replacement": replacement, "fix": fix,
-            # A channel plugin's `heal_restart_checks` entry (e.g. telegram.serve) is a
+            # A channel plugin's `heal_restart_checks` entry (a chat channel's serve check) is a
             # deterministic restart act exactly like a base AUTO_RESTART_CHECKS member --
             # without the second clause a plugin-declared restart could never be auto_capable
             # and always fell through to opening repair work instead of restarting the unit.
