@@ -2558,7 +2558,7 @@ def run(k) -> list[dict]:
         # whose steps carried the command, so the doctor reported a schedule healthy that the
         # kernel's pre-flight would refuse -- two readers, one question, two answers.
         for cmd in operation_commands(body):
-            if cmd and not command_resolves(cmd):
+            if cmd and not command_resolves(cmd, k.home):
                 add("error", "schedule.dead",
                     f"enabled schedule {sid} ({title.removeprefix('Operation: ')}) runs `{cmd}`, "
                     "which does not resolve on this machine: its next firing is refused and the "

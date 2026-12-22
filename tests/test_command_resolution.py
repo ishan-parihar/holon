@@ -86,14 +86,25 @@ class ResolutionCase(unittest.TestCase):
     def test_the_safety_valves_accept_rather_than_guess(self):
         """A gate whose false positives cancel work must bail on anything it cannot read cleanly.
 
-        A redirection, a quote the whitespace split has broken, and a `$(...)` substitution all
+        A redirection, an unbalanced quote, and a `$(...)` substitution all
         resolve to "the shell decides", not to a refusal.
         """
         for cmd in ("echo hi > /tmp/holon-resolution-probe.txt",
                     "echo hi 2>&1",
-                    '"/path with space/prog" --flag',
                     "echo $(date)"):
             self.assertIsNone(svc.unresolved_command_token(cmd), cmd)
+
+    def test_a_quoted_program_path_is_checked_honestly(self):
+        """v2.1.2 narrowed the quote valve: `shlex` reads the segment the way the shell will,
+        so a quoted absolute program is a real path check, not an automatic 'shell decides'.
+        A quoted path that EXISTS resolves; one that does not is named, like its unquoted twin.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            prog = Path(tmp) / "prog with space"
+            prog.write_text("#!/bin/sh\n")
+            self.assertTrue(svc.command_resolves(f'"{prog}" --flag'))
+        self.assertEqual(svc.unresolved_command_token('"/path with space/prog" --flag'),
+                         "/path with space/prog")
 
 
 class ScratchStepCase(KernelCase):

@@ -1474,7 +1474,7 @@ class DispatchMixin:
     def _command_resolves(self, cmd: str) -> bool:
         """Does this command resolve on this machine? The module-level rule, kept as a method
         because `_fire_recurring` and `run_script` both call it on the kernel."""
-        return command_resolves(cmd)
+        return command_resolves(cmd, self.home)
 
     def _fire_recurring(self, s: dict) -> dict:
         """A fresh instance of the recurring plan, unless its work was cancelled (the schedule is turned off),
