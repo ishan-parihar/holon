@@ -134,8 +134,15 @@ class Driver:
             groups = set(re.compile(data.get("usage_line", "")).groupindex)
         except re.error as e:
             raise DriverError(f"{source}: usage_line: {e}") from None
-        if data.get("usage_line") and not {"tokens_in", "tokens_out"} <= groups:
-            raise DriverError(f"{source}: usage_line needs (?P<tokens_in>…) and (?P<tokens_out>…) groups")
+        if data.get("usage_line"):
+            # A driver may report the in/out split, ONE cumulative total, or both.
+            # `tokens_total` alone is the honest shape for a harness that prints a
+            # single figure ("tokens used\n228,704"): faking a split would lie.
+            has_split = {"tokens_in", "tokens_out"} <= groups
+            if not has_split and "tokens_total" not in groups:
+                raise DriverError(
+                    f"{source}: usage_line needs (?P<tokens_in>…)+( ?P<tokens_out>…) "
+                    "or a (?P<tokens_total>…) group")
         return cls(**data, source=source)
 
 
@@ -231,8 +238,19 @@ def render(driver: Driver, brief: dict) -> tuple[str, str]:
     quoted["holon"] = values["holon"]  # already a shell-ready command
     for k in ("stage", "duty", "role", "posture", "employee_slug", "scope"):
         quoted[k] = values[k]  # identifiers: safe, and used inside larger tokens (e.g. alias names)
-    quoted["read_only"] = driver.read_only if vocab.POSTURE[stage] == "observe" else ""
-    quoted["act_args"] = driver.act_args if vocab.POSTURE[stage] == "act" else ""
+    # The posture fragments take the SAME placeholders as the command, shell-quoted
+    # the same way: `--add-dir {brief_dir}` in act_args must resolve to THIS run's
+    # directory, not sit literal in the rendered command (measured need 2026-12-22:
+    # a sandboxed harness whose writable set is its own flag surface could not be
+    # told the run dir per-run any other way).
+    posture_vals = {k: v for k, v in quoted.items()}
+    try:
+        quoted["read_only"] = (driver.read_only.format(**posture_vals)
+                               if vocab.POSTURE[stage] == "observe" else "")
+        quoted["act_args"] = (driver.act_args.format(**posture_vals)
+                              if vocab.POSTURE[stage] == "act" else "")
+    except (KeyError, IndexError, ValueError) as e:
+        raise DriverError(f"driver {driver.name}: bad placeholder in posture args: {e}") from None
     try:
         cmd = driver.command.format(**quoted)
         cwd = driver.cwd.format(**values)
@@ -601,8 +619,9 @@ def usage_of(outer: dict | None) -> dict | None:
     if tin is not None and isinstance(u.get("cache_read_input_tokens"), int):
         tin += u["cache_read_input_tokens"]
     tout = u.get("output_tokens") if isinstance(u.get("output_tokens"), int) else None
+    ttotal = u.get("total_tokens") if isinstance(u.get("total_tokens"), int) else None
     cost = next((outer[k] for k in ("total_cost_usd", "cost") if isinstance(outer.get(k), (int, float))), None)
-    return {"tokens_in": tin, "tokens_out": tout, "cost": cost}
+    return {"tokens_in": tin, "tokens_out": tout, "tokens_total": ttotal, "cost": cost}
 
 
 def usage_from_lines(pattern: str, text: str, cumulative: bool = False) -> dict | None:
@@ -616,20 +635,44 @@ def usage_from_lines(pattern: str, text: str, cumulative: bool = False) -> dict 
     hits = list(re.finditer(pattern, text)) if pattern else []
     if not hits:
         return None
+
+    def _num(m, name):
+        """One named group's integer, comma/underscore-stripped; None when the
+        pattern does not declare the group or the line left it empty."""
+        if name not in m.re.groupindex:
+            return None
+        raw = m[name]
+        if raw is None:
+            return None
+        try:
+            return int(str(raw).replace(",", "").replace("_", ""))
+        except ValueError:
+            return None
+
+    def _row(m):
+        return {"tokens_in": _num(m, "tokens_in"),
+                "tokens_out": _num(m, "tokens_out"),
+                "tokens_total": _num(m, "tokens_total"),
+                "cost": (float(m["cost"]) if (m.re.groupindex.get("cost") and m["cost"]) else None)}
     # A COST GROUP IS OPTIONAL, AND WHEN THE HARNESS PRINTS ONE IT IS THE ONLY COST THERE IS.
     # Measured 2026-11-24: 2360 runs, 0 with a cost, and `metrics.unpriced` on 10 departments --
     # because this returned a hardcoded None and `run` takes cost from the JSON envelope only when
     # per-call lines matched. A harness stopped before its summary (the documented case: the agent
     # already submitted) therefore yielded tokens and never a cost, so
     # `cost_per_verified_result` had no sample and its bound could not fire.
-    costs = [float(m["cost"]) for m in hits if m.re.groupindex.get("cost") and m["cost"]]
     if cumulative:
-        last = hits[-1]
-        return {"tokens_in": int(last["tokens_in"]),
-                "tokens_out": int(last["tokens_out"]),
-                "cost": float(last["cost"]) if (last.re.groupindex.get("cost") and last["cost"]) else None}
-    return {"tokens_in": sum(int(m["tokens_in"]) for m in hits),
-            "tokens_out": sum(int(m["tokens_out"]) for m in hits),
+        return _row(hits[-1])
+    costs = [r["cost"] for r in (_row(m) for m in hits) if r["cost"] is not None]
+    tin = [_num(m, "tokens_in") for m in hits]
+    tout = [_num(m, "tokens_out") for m in hits]
+    ttot = [_num(m, "tokens_total") for m in hits]
+    return {"tokens_in": sum(v for v in tin if v is not None) if any(v is not None for v in tin) else None,
+            "tokens_out": sum(v for v in tout if v is not None) if any(v is not None for v in tout) else None,
+            # A per-call TOTAL line cannot be summed into a run total any more honestly
+            # than the split can: cumulative drivers take the LAST line above. For a
+            # non-cumulative pattern the total is only meaningful as a single final
+            # figure, so it is recorded only when the pattern matched exactly once.
+            "tokens_total": (ttot[-1] if len(ttot) == 1 and ttot[0] is not None else None),
             "cost": sum(costs) if costs else None}
 
 

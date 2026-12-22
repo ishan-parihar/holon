@@ -4,7 +4,13 @@
 # dangerous commands; execute gets --yolo because its plan was approved. Hermes has no read-only
 # mode, so the kernel's working-directory guard is the read-only check for observe stages.
 name = "hermes"
-command = "hermes chat -Q -q {briefing} -s holon-employee --max-turns 60 {read_only}{act_args}"
+binary = "hermes"
+# umask 0077: the auto-started gateway binds gateway.sock at 0777&~umask — under
+# the inherited 0022 it was born 0670 and hermes itself refused it
+# (`unsafe_control_permissions ... expected 0600`, measured live 2026-12-22).
+# --format stream-json emits the terminal {"type":"result","tokens":{...}}
+# record: the run's honest usage, which -Q's text mode never prints.
+command = "umask 0077; exec hermes chat -Q -q {briefing} -s holon-employee --max-turns 60 {read_only}{act_args} --format stream-json"
 cwd = "{workdir}"
 timeout_s = 3600
 result = "stdout-json"   # result.json when the agent wrote it, else the last JSON object it printed
@@ -13,10 +19,14 @@ act_args = "-t file,terminal,skills,web,clarify,code_execution --yolo"
 read_only_enforced = false
 sandbox_backend = "bwrap"   # kernel wraps runs in bubblewrap when the host allows it; see holon/execution/isolation.py
 boardroom_capable = true
+# The stream-json terminal event is one line:
+#   {"type": "result", ..., "tokens": {"input": I, "output": O, "total": T, ...}}
+# usage_from_lines reads the split AND the harness's own total from it.
+usage_line = '"type":\s*"result".*"tokens":\s*\{\s*"input":\s*(?P<tokens_in>[0-9]+)\s*,\s*"output":\s*(?P<tokens_out>[0-9]+)\s*,\s*"total":\s*(?P<tokens_total>[0-9]+)'
 
 # `holon enter hermes` — governed interactive session. `hermes chat -q` on a real
 # TTY seeds an interactive session with the query as its first turn; --query-file
 # carries the compiled brief verbatim (no shell interpretation of its text).
 [interactive]
-command = "hermes chat --query-file {brief_path}"
+command = "umask 0077; exec hermes chat --query-file {brief_path}"
 brief_mode = "file"

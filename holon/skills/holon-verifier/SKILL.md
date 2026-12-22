@@ -27,6 +27,10 @@ operation work skip you. That makes an honest verdict the most valuable thing yo
   update". When a store's file ACL refuses you, do not retry the raw path: ask the
   organization (`$holon run show`, `$holon process report`, `$holon status`) — the broker
   answers what the file would have, as the identity that is allowed to read it.
+- **The "Execution telemetry (kernel-attested)" block in your brief is the source of truth**
+  for run facts (`driver_log_bytes`, tokens, exit code, lint-gate status): the kernel
+  measured them itself. You cannot read the run's `driver.log`, and you do not need to —
+  a `driver_log_bytes` of `0` on a non-empty run is impossible by construction.
 
 ## Never
 
