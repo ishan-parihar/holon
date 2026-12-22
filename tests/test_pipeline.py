@@ -130,6 +130,40 @@ class DelegationChain(KernelCase):
         self.assertNotIn("kernel-attested",
                          (c2.brief_dir / "BRIEF.md").read_text())
 
+    def test_a_verify_fail_after_writes_goes_straight_to_replan(self):
+        """Verify-fail used to mint an execute stage that was born stale: the
+        plan's writes fingerprint no longer matched the tree the execute had
+        already written, so claim cancelled it `stale_plan` and minted a plan
+        anyway — a full doomed cycle per rework. Now it goes straight to
+        `plan` with `verify_failed_post_write_replan`."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1)   # declares writes=["hello.txt"]
+        c = self.k.claim("execute", self.dev1)
+        (self.workdir / "hello.txt").write_text("hello")   # the declared write landed
+        self.k.submit(c.run["id"], self.exec_env())
+        c = self.k.claim("verify", self.dev2)
+        self.k.submit(c.run["id"], {"verdict": "fail", "note": "criterion unmet"})
+        stages = self.pipeline_of(t)
+        self.assertEqual(stages[-1], ("plan", "ready"))
+        self.assertNotIn(("execute", "ready"), stages,
+                         "no doomed execute may be minted after the writes landed")
+        plan = self.k.work.latest(t["id"], "plan", "ready")
+        self.assertEqual(plan["blocked_reason"], "verify_failed_post_write_replan")
+
+    def test_a_verify_fail_before_any_write_still_retries_execute(self):
+        """The replan shortcut is for POST-write fails only: a plan that declared
+        no writes leaves the tree matching its fingerprint, so re-executing is
+        still meaningful and the ordinary retry stands."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1, writes=[])
+        c = self.k.claim("execute", self.dev1)
+        self.k.submit(c.run["id"], self.exec_env())
+        c = self.k.claim("verify", self.dev2)
+        self.k.submit(c.run["id"], {"verdict": "fail", "note": "criterion unmet"})
+        stages = self.pipeline_of(t)
+        self.assertEqual(stages[-1], ("execute", "ready"))
+        self.assertEqual(self.k.work.latest(t["id"], "execute")["attempt"], 2)
+
 
 class ExecutorWrites(KernelCase):
     """The plan's `writes` is what the approver read. An executor that produces more is not

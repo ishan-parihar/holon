@@ -1412,7 +1412,21 @@ class Work:
             if verdict == "pass":
                 self._finish(work, "done", f"verified: {note}", actor)
             else:
-                self._retry_or_fail(work, self.get(node["id"]), f"verification failed: {note}", actor)
+                reason = f"verification failed: {note}"
+                # A verify fail AFTER the execute moved the plan's declared state
+                # cannot be retried by re-executing: the plan's fingerprints no
+                # longer match the tree, so the next execute stage is born stale —
+                # the claim path would cancel it and mint a plan anyway. Go
+                # straight to the replan, named for what actually happened
+                # (measured live 2026-12-22: verify-fail -> execute -> stale_plan
+                # -> plan burned a full doomed cycle on every rework).
+                ex = self.latest(work["id"], "execute")
+                if ex is not None and self._stale(ex):
+                    self.rules.on_rework(work, self.get(node["id"]), reason)
+                    self._add_stage(work, "plan", [node["id"]],
+                                    blocked_reason="verify_failed_post_write_replan")
+                else:
+                    self._retry_or_fail(work, self.get(node["id"]), reason, actor)
         return {"node": self.get(node["id"]), "work": self.get(work["id"])}
 
     def skip_verification(self, work_id: str, note: str, by: str = "sampling",
