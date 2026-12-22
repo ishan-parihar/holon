@@ -135,7 +135,8 @@ def kernel_env(home: Home) -> dict[str, str]:
 def build(home: Home, run: dict, node: dict, context_md: str, library: Library | None = None,
           dept: str | None = None, employee: dict | None = None, identity_md: str | None = None,
           token: str | None = None, scope: dict | None = None, policy: dict | None = None,
-          secrets: dict[str, str] | None = None, telemetry: dict | None = None) -> Path:
+          secrets: dict[str, str] | None = None, telemetry: dict | None = None,
+          run_telemetry: dict | None = None) -> Path:
     stage = run["kind"]
     d = home.run_dir(run["id"])
     d.mkdir(parents=True, exist_ok=True)
@@ -184,6 +185,16 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
             "Use them to see the current state before you plan it. Anything that would change state "
             "is not yours at this stage: the executor runs with a different reach, so plan the "
             "change and let it make it.\n")
+    if run_telemetry:
+        # Kernel-attested, computed by the kernel for THIS verify stage's execute
+        # run — the isolated verifier cannot read the operator-owned driver.log,
+        # so this block is the only truthful telemetry it will ever see. It is a
+        # measurement, not a claim: the executor's own summary is in context.md.
+        md = md.rstrip() + "\n\n## Execution telemetry (kernel-attested)\n\n" + (
+            "Measured by the kernel for the execute run under verification "
+            f"(`{run_telemetry.get('run_id')}`). Trust these numbers over any the "
+            "result asserts; you cannot and need not open the run's own log.\n\n"
+            + "\n".join(f"- `{k}`: `{v}`" for k, v in run_telemetry.items())) + "\n"
     (d / "BRIEF.md").write_text(md)
     # R-09: the run carries the department-resolved library, so a body that loads skills from
     # disk sees one copy of every skill — a department fork is the only version it is offered.
@@ -243,6 +254,8 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
         # What the context bundle cost and cut, measured at compile — the run's telemetry row
         # reads it back so `runs.telemetry` records the prompt side, not just the token side.
         "context": telemetry,
+        # The kernel-attested execute-run telemetry a verify brief carried (None elsewhere).
+        "execution_telemetry": run_telemetry,
         "role": vocab.STAGE_ROLE[stage], "posture": vocab.POSTURE[stage],
         "employee_id": employee["id"] if employee else None, "employee_name": employee["name"] if employee else None,
         "employee_slug": slug(employee["name"]) if employee else None,

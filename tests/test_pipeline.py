@@ -100,6 +100,36 @@ class DelegationChain(KernelCase):
             Work(self.k.wconn, actor=f"emp:{self.dev2}").verify(t["id"], "pass", "looks good to me")
         self.assertIsNotNone(self.k.claim("verify", self.hod))
 
+    def test_the_verify_brief_carries_kernel_attested_run_telemetry(self):
+        """An isolated verifier cannot read the operator-owned driver.log — so the
+        kernel measures the execute run itself and attests the numbers in the
+        brief. Measured live 2026-12-22: verify runs failed acceptance citing a
+        `driver.log` they could never have opened, because the brief carried no
+        telemetry at all."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1)
+        c = self.k.claim("execute", self.dev1)
+        run_id = c.run["id"]
+        self.k.submit(run_id, self.exec_env())
+        # the harness's own log, as a real push-mode run leaves it
+        (self.home.run_dir(run_id) / "driver.log").write_text("x" * 14400)
+        c = self.k.claim("verify", self.dev2)
+        brief = (c.brief_dir / "BRIEF.md").read_text()
+        self.assertIn("Execution telemetry (kernel-attested)", brief)
+        self.assertIn(f"`run_id`: `{run_id}`", brief)
+        self.assertIn("`driver_log_bytes`: `14400`", brief)
+        self.assertIn("`housekeeping_concurrent_writes`", brief)
+        bj = json.loads((c.brief_dir / "brief.json").read_text())
+        self.assertEqual(bj["execution_telemetry"]["driver_log_bytes"], 14400)
+        self.assertEqual(bj["execution_telemetry"]["run_id"], run_id)
+        # and a stage that is NOT verify carries no such block
+        self.k.submit(c.run["id"], {"verdict": "pass", "note": "checked"})
+        t2 = self.add("second", dept="eng", task_class="demo")
+        c2 = self.k.claim("plan", self.hod, task_id=t2["id"])
+        self.assertIsNotNone(c2)
+        self.assertNotIn("kernel-attested",
+                         (c2.brief_dir / "BRIEF.md").read_text())
+
 
 class ExecutorWrites(KernelCase):
     """The plan's `writes` is what the approver read. An executor that produces more is not
