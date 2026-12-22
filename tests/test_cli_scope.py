@@ -217,6 +217,42 @@ class RunScopeEnvTests(unittest.TestCase):
         os.environ.pop("HOLON_SCOPE")
         self.assertEqual(isolation._scope_argv(["task", "list"]), ["task", "list"])
 
+    # ── the detached dispatch child inherits the spawning shard's scope ──
+    def _spawn_env(self, shard_id, work_db):
+        """The env `_spawn` hands its detached `holon dispatch` child, Popen stubbed."""
+        from unittest import mock
+        from holon.execution.service import Kernel
+        k = Kernel(self.home, work_db_path=work_db, shard_id=shard_id)
+        self.addCleanup(k.close)
+        captured = {}
+
+        class _Popen:
+            def __init__(self, cmd, **kw):
+                captured["cmd"], captured["env"] = cmd, kw.get("env")
+
+            def poll(self):
+                return 0
+
+        with mock.patch("holon.execution.kernel_dispatch.subprocess.Popen", _Popen):
+            self.assertTrue(k._spawn(["python3", "-m", "holon", "dispatch"]))
+        return captured
+
+    def test_detached_dispatch_child_carries_shard_scope(self):
+        """Measured live 2026-12-22: `KernelPool.tick_all` ticks every shard kernel, but
+        `_spawn` forked a bare `holon dispatch` with no scope — the child resolved
+        holding.db while its dispatch row lived on the venture shard. Synced employees
+        exist on both sides, so the child did not fail fast: it claimed HOLDING work
+        under a venture schedule's dispatch-id, the shard row was reaped `crashed`,
+        and the venture got nothing."""
+        out = self._spawn_env("venture:alpha", self.tp.venture_db("alpha"))
+        self.assertEqual(out["env"].get("HOLON_SCOPE"), "venture:alpha")
+
+    def test_detached_dispatch_child_leaves_holding_unscoped(self):
+        for shard_id, db in (("holding", self.tp.holding_db), (None, self.tp.holding_db)):
+            with self.subTest(shard_id=shard_id):
+                out = self._spawn_env(shard_id, db)
+                self.assertNotIn("HOLON_SCOPE", out["env"])
+
 
 if __name__ == "__main__":
     unittest.main()
