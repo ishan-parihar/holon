@@ -446,6 +446,58 @@ class Rework(KernelCase):
         self.assertEqual(self.k.work.get(t["id"])["assignee"], self.dev2)
 
 
+class WorksWithoutStageLinks(KernelCase):
+    """Stages of works imported before `task_needs` existed carry NO needs rows at all —
+    measured live 2026-12-22: every stage of one work, 61 approve stages on the holding
+    shard, hundreds across the venture shards. A wake's verify claim on one crashed
+    `approved_plan` with `IndexError: list index out of range` AFTER the run row was
+    already open (dispatch `dsp_01MAEK6AH7SZ40N8WC8QAW9BWP`, run orphaned `running`).
+    Every `needs(...)[0]` stage resolution now goes through `linked_stage`, which falls
+    back to stage order for works whose links were never written."""
+
+    def _unlink(self, work):
+        # the imported shape measured live: stages carry no task_needs AND no outputs rows
+        self.k.wconn.execute(
+            "DELETE FROM task_needs WHERE task_id IN "
+            "(SELECT id FROM tasks WHERE parent_id=?)", (work["id"],))
+        self.k.wconn.execute(
+            "DELETE FROM outputs WHERE task_id IN "
+            "(SELECT id FROM tasks WHERE parent_id=?)", (work["id"],))
+        self.k.wconn.commit()
+
+    def test_an_imported_work_with_no_needs_rows_still_resolves_its_links(self):
+        t = self.add(dept="eng", task_class="demo")
+        approval = self.plan_and_approve(t, assignee=self.dev1)
+        c = self.k.claim("execute", self.dev1)
+        self.k.submit(c.run["id"], self.exec_env())
+        self._unlink(t)
+
+        plan = self.k.work.approved_plan(t["id"])
+        self.assertIsNotNone(plan, "the approve->plan link survives the missing needs rows")
+        self.assertEqual(plan["stage"], "plan")
+        self.assertEqual(plan["approval"]["id"], approval["id"])
+        self.assertEqual(self.k.work.plan_for_approval(approval["id"])["id"], plan["id"])
+
+        # the claim path that crashed live: playbook_of -> approved_plan inside claim()
+        self.assertIsNotNone(self.k.claim("verify", self.hod),
+                             "a verify claim on a needs-less work must not crash")
+        # and the submit path: verify -> execute
+        self.k.verify(t["id"], "pass", "ok")
+        self.assertEqual(self.status(t), "done")
+
+    def test_a_needs_less_approve_with_no_plan_refuses_cleanly(self):
+        """The other edge: an approve stage with neither a needs link nor any earlier done
+        plan resolves to None / NotFound — a refusal a caller can read, never an
+        IndexError out of an empty list."""
+        from holon.execution.work import NotFound
+        t = self.add(dept="eng", task_class="demo")
+        a = self.k.work._add_stage(self.k.work.get(t["id"]), "approve", [])
+        self.k.work._set(a["id"], "done", "decided", "kernel", outcome="approve", decided_by="chair")
+        self.assertIsNone(self.k.work.approved_plan(t["id"]))
+        with self.assertRaises(NotFound):
+            self.k.work.plan_for_approval(a["id"])
+
+
 class OptionalStages(KernelCase):
     pipeline = ('[pipeline]\nretro = "never"\n'
                 '[healing]\ndoctor_every_min = 0\nlint_every_min = 0\n')
