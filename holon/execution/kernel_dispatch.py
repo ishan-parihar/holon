@@ -98,7 +98,8 @@ class DispatchMixin:
         if usage:
             self.work.set_run_usage(run_id, usage.get("tokens_in"), usage.get("tokens_out"),
                                     usage.get("cost"), tool_calls=usage.get("tool_calls"),
-                                    duration_s=usage.get("duration_s"))
+                                    duration_s=usage.get("duration_s"),
+                                    tokens_total=usage.get("tokens_total"))
         return self.submit(run_id, out.get("envelope") if out else None, exit_code,
                            driver_output={"stdout_tail": out.get("stdout_tail", ""),
                                           "stderr_tail": out.get("stderr_tail", ""),
@@ -391,7 +392,8 @@ class DispatchMixin:
                 if u:
                     self.work.set_run_usage(rid, u.get("tokens_in"), u.get("tokens_out"),
                                             u.get("cost"), tool_calls=u.get("tool_calls"),
-                                            duration_s=u.get("duration_s"), build=u.get("build"))
+                                            duration_s=u.get("duration_s"), build=u.get("build"),
+                                            tokens_total=u.get("tokens_total"))
                 self._persist_run_telemetry(rid)
             except Exception:
                 continue

@@ -53,7 +53,11 @@ COMMON = {
     }), doc="calls your harness refused under policy.json (H3): tool + reason + rule. The kernel treats "
             "them as blockers (rework or escalation), never breaches"),
     "usage": F("object", fields={
-        "tokens_in": F("num", lo=0), "tokens_out": F("num", lo=0), "cost": F("num", lo=0),
+        "tokens_in": F("num", lo=0), "tokens_out": F("num", lo=0),
+        "tokens_total": F("num", lo=0,
+                          doc="the harness's own total when it reports no in/out split — recorded "
+                              "as itself, never derived by adding the split (0051)"),
+        "cost": F("num", lo=0),
         "tool_calls": F("num", lo=0), "duration_s": F("num", lo=0),
         "build": F("str", doc="the harness build that ran (its version or revision string); pass rates "
                           "group by it and a regression opens incident work (H10)"),
