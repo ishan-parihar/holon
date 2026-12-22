@@ -280,7 +280,12 @@ def _logbook(home: Home, text: str, bundle: Bundle, limit: int = 5) -> None:
                              f"{(r['body'] or '').strip()[:240]}" for r in rows))
 
 
-def _render_output(node: dict, out: dict) -> str:
+def _render_output(node: dict, out: dict | None) -> str:
+    # `out` is None for works imported before outputs were recorded beside tasks
+    # (measured live 2026-12-22: a needs-less work's stages carry no outputs rows
+    # either). Say so plainly rather than crash the brief that was asking.
+    if out is None:
+        return "_No output was recorded for this stage._"
     body = dict(out["body"])
     lines = []
     for k, v in body.items():
