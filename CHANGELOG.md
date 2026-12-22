@@ -1,5 +1,42 @@
 # Changelog
 
+## v2.1.1 — 2026-12-22
+
+Live agentic-loop unblockers found by the first real `execute → verify → retro`
+runs on `venture:oss-growth`.
+
+- **Run telemetry**: drivers that print one cumulative figure (`codex exec`'s
+  `tokens used\n228,704`) now record it honestly — `runs.tokens_total`
+  (migration `0051`), `usage_from_lines`/`usage_of` support a `tokens_total`
+  group, and `tokens_in`/`tokens_out` stay NULL rather than faked. `hermes`
+  runs `--format stream-json` and reads the terminal result event's
+  input/output/total. `{…}` placeholders now expand inside `read_only`/
+  `act_args`, so per-run values like `{brief_dir}` reach the sandbox flags.
+- **Codex sandbox**: `act_args` gains
+  `-c sandbox_workspace_write.network_access=true --add-dir {brief_dir}` —
+  workspace-write's default-deny network was killing the AF_UNIX broker
+  (`Operation not permitted` on `holon heartbeat`) and the run dir was
+  read-only to the body (`result.json` → `Read-only file system`). Verified by
+  a live probe: broker socket connect OK, `--add-dir` write OK.
+- **Verify telemetry**: the verify-stage brief now carries a kernel-attested
+  `## Execution telemetry` block for the target execute run (run_id, driver,
+  status, exit_code, duration, driver_log_bytes, tail digest, tokens,
+  declared_writes_changed, lint gate, concurrent housekeeping writes) — the
+  isolated verifier no longer needs to read operator-owned driver.log.
+  `holon-verifier` SKILL.md points at it.
+- **Verify-fail routing**: a verify failure after the execute run already
+  wrote declared paths goes straight to `replan`
+  (`verify_failed_post_write_replan`) instead of minting a guaranteed-stale
+  execute; pre-write failures keep the execute retry path.
+- **Backup truthfulness**: `var/harnesses/<h>/` agent-owned caches the backup
+  user cannot open BY DESIGN are recorded as `foreign_unreadable` in the
+  manifest, not `denied` — the 27 live denied paths under
+  `var/harnesses/hermes/skills/` no longer flip every backup to
+  `complete: false`. The same unreadable dir anywhere else still denies.
+  Separately, the hermes driver's `umask 0077` prefix means every respawned
+  `gateway.sock` is born `0600`, not `0670`.
+
+
 ## v2.1.0 — 2026-12-22
 
 Wave 3 (`v2.1.0`): universal multi-venture scope, mediated sessions + optional

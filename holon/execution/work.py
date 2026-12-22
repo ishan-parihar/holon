@@ -807,10 +807,11 @@ class Work:
             dur = None
         self.conn.execute(
             "UPDATE runs SET status=?, ended_at=?, exit_code=?, tokens_in=coalesce(?, tokens_in),"
-            " tokens_out=coalesce(?, tokens_out), cost=coalesce(?, cost),"
+            " tokens_out=coalesce(?, tokens_out), tokens_total=coalesce(?, tokens_total),"
+            " cost=coalesce(?, cost),"
             " duration_s=coalesce(duration_s, ?) WHERE id=?",
             (status, ended, exit_code, metrics.get("tokens_in"), metrics.get("tokens_out"),
-             metrics.get("cost"), dur, run_id))
+             metrics.get("tokens_total"), metrics.get("cost"), dur, run_id))
         if cls is not None:
             # Why it failed, read from the harness's own log while the log is still the record of
             # the run. A run row that said only "failed" made every reader go to the log file
@@ -1035,17 +1036,19 @@ class Work:
 
     def set_run_usage(self, run_id: str, tokens_in: int | None, tokens_out: int | None, cost: float | None,
                       tool_calls: int | None = None, duration_s: float | None = None,
-                      build: str | None = None) -> None:
+                      build: str | None = None, tokens_total: int | None = None) -> None:
         """What the harness reported a run consumed (budgets and cost per verified result read it),
         and the harness build that ran it (pass rates group by build; a regression opens incident
         work — H10). Coalesced: the first value wins, so a usage the driver measured beats the
-        envelope's claim."""
+        envelope's claim. `tokens_total` is the harness's OWN total when it reports no in/out
+        split — recorded as itself, never derived from the split (0051)."""
         with write_txn(self.conn):
             self.conn.execute("UPDATE runs SET tokens_in=coalesce(?, tokens_in), tokens_out=coalesce(?, tokens_out),"
+                              " tokens_total=coalesce(?, tokens_total),"
                               " cost=coalesce(?, cost), tool_calls=coalesce(?, tool_calls),"
                               " duration_s=coalesce(?, duration_s), harness_build=coalesce(?, harness_build)"
                               " WHERE id=?",
-                              (tokens_in, tokens_out, cost, tool_calls, duration_s, build, run_id))
+                              (tokens_in, tokens_out, tokens_total, cost, tool_calls, duration_s, build, run_id))
 
     def _begin_submit(self, run_id: str, stage: str, exit_code: int | None, status: str = "succeeded",
                       **metrics: Any) -> tuple[dict, dict, dict, str | None]:
@@ -1409,7 +1412,21 @@ class Work:
             if verdict == "pass":
                 self._finish(work, "done", f"verified: {note}", actor)
             else:
-                self._retry_or_fail(work, self.get(node["id"]), f"verification failed: {note}", actor)
+                reason = f"verification failed: {note}"
+                # A verify fail AFTER the execute moved the plan's declared state
+                # cannot be retried by re-executing: the plan's fingerprints no
+                # longer match the tree, so the next execute stage is born stale —
+                # the claim path would cancel it and mint a plan anyway. Go
+                # straight to the replan, named for what actually happened
+                # (measured live 2026-12-22: verify-fail -> execute -> stale_plan
+                # -> plan burned a full doomed cycle on every rework).
+                ex = self.latest(work["id"], "execute")
+                if ex is not None and self._stale(ex):
+                    self.rules.on_rework(work, self.get(node["id"]), reason)
+                    self._add_stage(work, "plan", [node["id"]],
+                                    blocked_reason="verify_failed_post_write_replan")
+                else:
+                    self._retry_or_fail(work, self.get(node["id"]), reason, actor)
         return {"node": self.get(node["id"]), "work": self.get(work["id"])}
 
     def skip_verification(self, work_id: str, note: str, by: str = "sampling",

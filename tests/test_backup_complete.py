@@ -405,6 +405,62 @@ class BackupLiveDefects(unittest.TestCase):
             finally:
                 k2.close()
 
+    def test_agent_owned_harness_caches_are_foreign_unreadable_not_denied(self):
+        """`var/harnesses/<h>/` holds agent-owned caches the backup user cannot
+        open BY DESIGN. Measured live 2026-12-22: 27 denied paths under one
+        harness's `skills/` dirs flipped the backup to `complete: false`
+        forever — the files are ephemeral and re-fetched, so they are recorded
+        as `foreign_unreadable`, never `denied`. An unreadable dir anywhere
+        ELSE still denies: that is what `complete: false` exists to say."""
+        with tempfile.TemporaryDirectory() as td:
+            src_root = Path(td) / "src"
+            home, k = _multi_repo_kernel(src_root)
+            try:
+                _seed_instance_extras(src_root)
+                locked_harness = (src_root / "var" / "harnesses" / "fixture"
+                                  / "skills" / "web")
+                locked_harness.mkdir(parents=True)
+                (locked_harness / "SKILL.md").write_text("cache\n")
+                locked_harness.chmod(0)
+                bd = Path(td) / "bk"
+                bd.mkdir()
+                out = B.backup(k, str(bd), mode="incremental")
+                self.assertTrue(out["complete"], out["failures"])
+                man = json.loads((Path(out["path"]) / "manifest.json").read_text())
+                self.assertEqual(man.get("denied"), [])
+                foreign = man.get("foreign_unreadable") or []
+                self.assertTrue(any("harnesses/fixture" in f.get("path", "")
+                                    for f in foreign), foreign)
+            finally:
+                k.close()
+                os.chmod(locked_harness, 0o755)
+
+    def test_an_unreadable_dir_outside_harness_homes_still_denies(self):
+        """The foreign exemption is scoped to `var/harnesses/`: the same
+        PermissionError under `var/reports/` is a file the backup user SHOULD
+        reach, so it stays `denied` and fails `complete`."""
+        with tempfile.TemporaryDirectory() as td:
+            src_root = Path(td) / "src"
+            home, k = _multi_repo_kernel(src_root)
+            try:
+                _seed_instance_extras(src_root)
+                locked = src_root / "var" / "reports" / "locked"
+                locked.mkdir(parents=True)
+                (locked / "state.json").write_text("{}\n")
+                locked.chmod(0)
+                bd = Path(td) / "bk"
+                bd.mkdir()
+                out = B.backup(k, str(bd), mode="incremental")
+                self.assertFalse(out["complete"])
+                man = json.loads((Path(out["path"]) / "manifest.json").read_text())
+                denied_paths = [d.get("path", "") for d in man.get("denied", [])]
+                self.assertTrue(any("reports/locked" in p for p in denied_paths),
+                                denied_paths)
+                self.assertFalse(man.get("foreign_unreadable"))
+            finally:
+                k.close()
+                os.chmod(locked, 0o755)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -243,6 +243,11 @@
           "type": "object",
           "properties": {}
         },
+        "tokens_total": {
+          "type": "object",
+          "properties": {},
+          "description": "the harness's own total when it reports no in/out split — recorded as itself, never derived by adding the split (0051)"
+        },
         "cost": {
           "type": "object",
           "properties": {}

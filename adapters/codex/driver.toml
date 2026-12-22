@@ -7,12 +7,21 @@ cwd = "{workdir}"
 timeout_s = 3600
 result = "stdout-json"
 read_only = "--sandbox read-only"
-act_args = "--sandbox workspace-write"
+# workspace-write's default denies network, which includes the AF_UNIX broker
+# socket (measured live 2026-12-22: `holon heartbeat` died `Operation not
+# permitted` inside the sandbox). network_access is the harness's own opt-in for
+# exactly this; --add-dir makes THIS run's directory writable so result.json
+# lands instead of dying `Read-only file system` (same measurement).
+act_args = "--sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir {brief_dir}"
 read_only_enforced = true
 memory_isolated = true
 dormant = false
 instruction_file = "AGENTS.md"
 version_args = ["--version"]
+# codex exec ends with `tokens used\n228,704` — ONE cumulative figure, no
+# in/out split. tokens_total records it honestly; tokens_in/out stay NULL.
+usage_line = 'tokens used\s*(?P<tokens_total>[0-9,]+)'
+tokens_cumulative = true
 
 # `holon enter codex` — governed interactive session. `codex [PROMPT]` forwards
 # the positional prompt to the interactive CLI (verified flag surface).

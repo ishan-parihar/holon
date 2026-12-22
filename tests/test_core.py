@@ -2040,6 +2040,66 @@ class TheUsageLineMayCarryACost(KernelCase):
         self.assertAlmostEqual(got["cost"], 0.0323, places=6)
 
 
+class AUsageLineMayReportOneTotal(KernelCase):
+    """A harness that prints ONE cumulative figure gets `tokens_total`, not a faked split.
+
+    Measured live 2026-12-22: a `codex exec` run ends with `tokens used\\n228,704` — one
+    session total, no in/out split — and `runs.tokens_in`/`tokens_out` stayed NULL forever,
+    so every token surface read the run as unmeasured. `tokens_total` (migration 0051)
+    records the harness's own figure; `tokens_in`/`tokens_out` stay honestly NULL rather
+    than being invented by splitting the total.
+    """
+
+    def test_a_single_total_line_records_tokens_total_alone(self):
+        from holon.execution import drivers
+        text = "working...\ndone\ntokens used\n228,704\n"
+        got = drivers.usage_from_lines(
+            r"tokens used\s*(?P<tokens_total>[0-9,]+)", text, cumulative=True)
+        self.assertEqual(got["tokens_total"], 228704)
+        self.assertIsNone(got["tokens_in"], "no split is reported; none is invented")
+        self.assertIsNone(got["tokens_out"])
+
+    def test_a_split_plus_total_line_records_all_three(self):
+        """The stream-json terminal event carries the harness's own total alongside the split."""
+        from holon.execution import drivers
+        line = ('{"type": "result", "session_id": "s", "exit_code": 0, "text": "...", '
+                '"tokens": {"input": 1200, "output": 300, "total": 1500, '
+                '"cache_read": 0, "cache_write": 0}, "duration_ms": 5}')
+        got = drivers.usage_from_lines(
+            r'"type":\s*"result".*"tokens":\s*\{\s*"input":\s*(?P<tokens_in>[0-9]+)\s*,'
+            r'\s*"output":\s*(?P<tokens_out>[0-9]+)\s*,\s*"total":\s*(?P<tokens_total>[0-9]+)',
+            "noise\n" + line + "\n")
+        self.assertEqual((got["tokens_in"], got["tokens_out"], got["tokens_total"]),
+                         (1200, 300, 1500))
+
+    def test_a_total_only_pattern_needs_no_split_groups(self):
+        """`from_toml` accepts tokens_total alone — and still refuses a pattern with no usage."""
+        from holon.execution.drivers import Driver, DriverError
+        base = ('name = "t"\ncommand = "x {briefing}"\n'
+                'usage_line = \'tokens used\\s*(?P<tokens_total>[0-9,]+)\'\n')
+        self.assertEqual(Driver.from_toml(base, "t").usage_line,
+                         r"tokens used\s*(?P<tokens_total>[0-9,]+)")
+        with self.assertRaises(DriverError):
+            Driver.from_toml(base.replace("tokens_total", "other"), "t")
+
+    def test_posture_args_take_the_same_placeholders_as_the_command(self):
+        """`--add-dir {brief_dir}` inside act_args must resolve per-run, not sit literal."""
+        from holon.execution import drivers
+        d = drivers.Driver.from_toml(
+            'name = "t"\ncommand = "x {read_only}{act_args} {briefing}"\n'
+            'act_args = "--sandbox workspace-write --add-dir {brief_dir}"\n', "t")
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "brief.md").write_text("do it")
+        brief = {"stage": "execute", "brief_md": str(tmp / "brief.md"),
+                 "context_md": str(tmp / "c.md"), "identity_md": None,
+                 "result_path": str(tmp / "result.json"), "workdir": str(tmp),
+                 "run_id": "run_1", "task_id": "task_1", "holon": "/bin/holon",
+                 "employee_id": "e", "employee_slug": "e", "scope": {"name": "org"}}
+        cmd, _ = drivers.render(d, brief)
+        self.assertIn(f"--add-dir {tmp}", cmd)
+        self.assertNotIn("{brief_dir}", cmd)
+
+
 class AnAbsentLogSaysSo(KernelCase):
     """A run with no log must read differently from a log that says nothing.
 
