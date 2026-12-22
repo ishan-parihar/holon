@@ -58,6 +58,7 @@ Environment in push mode:
 | `HOLON_RUN_TOKEN` | authenticates this employee for this run only (§6) |
 | `HOLON_WORKER` | set to `1` for spawned bodies; blocks recursive orchestration commands (`tick`, `dispatch`, `work add`) unless explicitly permitted by the parent environment |
 | `HOLON_BROKER` | set under isolation (BYLAWS §11): the broker's address; `holon` sends every call there |
+| `HOLON_SCOPE` | set on a scoped run (`venture:<slug>`, `service:<slug>`, `plugin:<slug>`): the work-DB shard the run lives on, so `holon` resolves `HOLON_RUN_TOKEN` against it; an explicit `--scope`/`--shard` flag wins |
 | `PYTHONUNBUFFERED` | set for the child: a harness that buffers its stdout loses everything it had written when it is stopped, which is the output a stopped run is judged on |
 | `PATH` | the kernel's own base path, so an isolated spawn finds the commands it is fenced to (`~/.local/bin` included, where every granted harness lives) without inheriting the dispatcher's |
 

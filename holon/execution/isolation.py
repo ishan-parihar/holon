@@ -664,6 +664,20 @@ def _client_files(argv: list[str]) -> dict[str, str]:
     return files
 
 
+def _scope_argv(argv: list[str]) -> list[str]:
+    """HOLON_SCOPE (stamped on a scoped run's env by `drivers.run_env`) becomes the
+    universal `--scope` selector, unless the caller already named one — an explicit
+    `--scope`/`--shard` flag or a command-owned `--scope` (`permit propose`) keeps its
+    own meaning and is never overridden."""
+    scope = os.environ.get("HOLON_SCOPE")
+    if not scope:
+        return argv
+    for a in argv:
+        if a in ("--scope", "--shard") or a.startswith(("--scope=", "--shard=")):
+            return argv
+    return ["--scope", scope, *argv]
+
+
 def forward(argv: list[str], address: str) -> int:
     """The client: what `holon …` does when HOLON_BROKER is set (an agent under isolation)."""
     token = None
@@ -673,7 +687,7 @@ def forward(argv: list[str], address: str) -> int:
         elif a.startswith("--token="):
             token = a[len("--token="):]
     token = env_run_token(token)
-    req = {"argv": argv, "token": token, "key": env_employee_key(), "files": _client_files(argv),
+    req = {"argv": _scope_argv(argv), "token": token, "key": env_employee_key(), "files": _client_files(argv),
            "stdin": sys.stdin.read() if "-" in argv else "",
            # The causal id only — never the environment: the broker logs it against the
            # call so a run's organization mutations join back to `runs.trace_id` (0046).

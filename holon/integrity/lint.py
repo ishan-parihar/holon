@@ -631,7 +631,10 @@ def pack_ref(k, f: Findings) -> None:
     contract_doc = DIST / "docs" / "CONTRACT.md"
     if contract_doc.exists():
         from holon.execution import drivers
-        brief = {"stage": "plan", "run_id": "r", "task_id": "t", "brief_md": "/x/BRIEF.md", "result_path": "/x/r"}
+        # `shard` names a scoped work DB so `run_env` also yields HOLON_SCOPE — the
+        # conditional variable CONTRACT §1 documents for scoped runs (2026-12-22).
+        brief = {"stage": "plan", "run_id": "r", "task_id": "t", "brief_md": "/x/BRIEF.md",
+                 "result_path": "/x/r", "shard": "venture:example"}
         # 2026-10-31: the isolated environment is `run_env` + `driver_env` + the unbuffered
         # flag, and the contract documents all three. Comparing against `run_env` alone left
         # `PYTHONUNBUFFERED` documented-but-unexpected (the reverse rule fired) and left `PATH`
