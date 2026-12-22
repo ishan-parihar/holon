@@ -176,6 +176,60 @@ class DirectoryRootIsRefused(SecretStore):
                         "an ancestor of the store cannot be granted recursively")
 
 
+class RefusedRootKeepsItsParentTraversable(SecretStore):
+    """Measured live 2026-12-22: `var/harnesses/hermes/home` — a declared
+    write root (a driver home) holding credential-shaped files — was refused
+    by `_screen_secret_targets`, and because refused targets never joined the
+    chain walk, the deny sweep fenced its PARENT `var/harnesses/hermes` with
+    `---`. The agent could not traverse to its own harness home and every
+    hermes run died on EACCES. A refused root is still a declared target:
+    traversal is not access (the refused tree itself stays `---`), so its
+    ancestors keep the same `x` grant a symlink hop gets."""
+
+    def _access_perms(self, cmds, path: Path) -> list[str]:
+        """The agent's permission fields in non-default (`-d`-less) `-m` specs
+        naming `path` — default-ACL denies are expected on chain dirs."""
+        out = []
+        for cmd in cmds:
+            if not cmd or cmd[0] != "setfacl" or "-m" not in cmd or "-d" in cmd:
+                continue
+            i = list(cmd).index("-m")
+            for p in cmd[i + 2:]:
+                if str(p) == str(path):
+                    out += _agent_perms(str(cmd[i + 1]))
+        return out
+
+    def test_parent_of_a_refused_root_is_traverse_only(self):
+        home_dir = self.tmp / "var" / "harnesses" / "hermes" / "home"
+        (home_dir / "keys").mkdir(parents=True)
+        (home_dir / "keys" / "session.chair").write_text("fixture\n")
+        parent = home_dir.parent
+        self.reconfigure(f'[isolation]\nagent_user = "{USER}"\n'
+                         f'grants = ["{home_dir}"]\n')
+        plan = self.plan()
+        refused = [r for r in plan["refusals"]
+                   if r["code"] == "ISOLATION_REFUSED_SECRET_ROOT"
+                   and r["path"] == str(home_dir)]
+        self.assertTrue(refused, f"the credential-shaped home is refused: {plan['refusals']}")
+        perms = self._access_perms(plan["acl"], parent)
+        self.assertTrue(perms, f"the parent must appear in the plan: {self.acl_text(plan)}")
+        for p in perms:
+            self.assertEqual(set(p) - {"X"}, {"x"},
+                             f"parent grant `{p}` must be traverse-only")
+
+    def test_the_refused_tree_itself_stays_denied(self):
+        home_dir = self.tmp / "var" / "harnesses" / "hermes" / "home"
+        (home_dir / "keys").mkdir(parents=True)
+        (home_dir / "keys" / "session.chair").write_text("fixture\n")
+        self.reconfigure(f'[isolation]\nagent_user = "{USER}"\n'
+                         f'grants = ["{home_dir}"]\n')
+        plan = self.plan()
+        # the only specs naming the refused dir are denies — never a grant
+        for p in self._access_perms(plan["acl"], home_dir):
+            self.assertEqual(set(p), {"-"},
+                             f"the refused tree must only ever be denied, got `{p}`")
+
+
 class AssertPlanSafe(SecretStore):
     def _plan(self, acl):
         return {"acl": acl, "agent_repairs": [], "root_grants": [], "root_script": "",
