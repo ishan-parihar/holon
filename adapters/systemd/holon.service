@@ -26,6 +26,11 @@ Environment=HOLON_HOME=%h/holon
 Environment=PATH=%h/bin:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 # `holon supervisor` is a kernel command: it authenticates with the Chair key file
 # created by `holon init`. Set HOLON_CHAIR_KEY_FILE if you keep it elsewhere.
+# Before any child launches, `supervisor run` snapshots + migrates any shard whose
+# schema is behind this checkout (var/backups/pre-migrate/<ts>/, last 5 kept) —
+# the Phase 24A guard against the 0050/0051 SchemaBehind crash-loop; a failed
+# backup or migration refuses the start (exit 1, db_migrate_failed record)
+# rather than looping. Opt out with [supervisor] prestart_migrate = false.
 ExecStart=/usr/bin/env holon supervisor run
 Restart=always
 RestartSec=5
