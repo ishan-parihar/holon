@@ -68,8 +68,10 @@ class CliTiers(unittest.TestCase):
         fams = data.get("families") if isinstance(data, dict) else data
         self.assertTrue(fams)
         for f in fams:
-            self.assertIn("tier", f, f.get("line") or f.get("command"))
-            self.assertIn(f["tier"], vocab.CLI_TIERS)
+            # `_compact_payload` omits `tier` when it is the `ops` default (the
+            # 7,200 B index budget); a missing key reads as `ops`, never as unset.
+            self.assertIn(f.get("tier", "ops"), vocab.CLI_TIERS,
+                          f.get("line") or f.get("command"))
 
 
 class McpTiers(unittest.TestCase):
