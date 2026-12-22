@@ -1,5 +1,57 @@
 # Changelog
 
+## v2.1.0 — 2026-12-22
+
+Wave 3 (`v2.1.0`): universal multi-venture scope, mediated sessions + optional
+bubblewrap sandbox, memory.db v2 + R2 backup + lint gate, plus the Wave-1/2
+hardening line merged since `v2.0.0`.
+
+### Wave 3 — scope, sandbox, storage
+
+- **Universal `--scope`**: `task list`, `lint`, `topology` and friends take
+  `holding`, `venture:<slug>`, `service:<slug>` or `plugin:<slug>`; cross-shard
+  delegation routes work to the owning shard (`target_shard`/`origin_shard`
+  columns, migration `0050`) and `plugin:` scopes get first-class governance
+  (`plugin:lifeos` lints and drills down like any venture).
+- **Mediation & sandbox**: `/as` sessions mediate through the governance
+  surface; drivers can opt into `sandbox_backend = "bwrap"` and the kernel wraps
+  runs in bubblewrap (read-only posture for observe stages, writable set for act
+  stages with denied governance paths re-bound read-only). Isolated bodies now
+  get the agent user's `HOME`, not the operator's.
+- **Storage**: `memory migrate-to-v2` moves the legacy memory.db into the
+  canonical `var/db/memory/memory.db` layout (legacy file retained as quarantine
+  fallback); `gc` enforces a 60-day memory-log retention floor; `backup-r2`
+  ships a fail-closed SigV4 client for R2 free-tier backups (dry-run verified,
+  credentials never logged); `approval reroute-legacy` re-derives starved
+  approvals after `0050`.
+- **Lint gate**: `holon/integrity/lint_gate.py` is wired into execute
+  acceptance — a `LintBaseline` is captured at claim for repo-backed execute
+  stages and `diff_lint_post_run` rejects the run only on NEW dept-lint errors
+  (pre-existing repo errors pass untouched), with `{rule_id, path, why,
+  fix_hint}` evidence on the failure.
+
+### Wave 1–2 hardening (merged since v2.0.0)
+
+- Workdir single-flight claim guard, guardrail preimage keyed per root,
+  write-attribution for housekeeping-under-isolation, kernel-only memory seal +
+  holding-shard incident routing, doctor `intentional_kernel_only` classification,
+  isolation ACL credential-store refusal, broker socket orphan fix, fingerprint
+  gate, complete-backup truthfulness (sockets skipped, WAL snapshots
+  self-contained, secrets restored 0700), phase-19 plugin panes, phase-20/21
+  isolation and noise fixes.
+
+### Cutover fixes found by the live sweep
+
+- `backup-r2 load_config` keyed its cfg by the full env name — every call raised
+  `KeyError` before the fail-closed `R2Error`; now strips `R2_` and names the
+  real env vars.
+- `/api/v1/topology/<scope>` never percent-decoded the scope — every colon scope
+  (`plugin:lifeos`, `venture:*`) 404'd; now `unquote`d before lookup.
+- `backup-r2` added to the grouped `--help` task index; `ad` index accepts
+  module-level guard citations; `service` re-exports the Wave-1 snapshot helpers;
+  stale tests updated for the workdir mutex, the chair-routed approve contract,
+  and the 0050 task columns.
+
 ## v2.0.0 — 2026-12-21
 
 The Holon v2 re-architecture: kernel hardening, genome v3 estate rollout, and a new
