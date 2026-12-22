@@ -6,8 +6,10 @@ Does not collide with existing `holon contract schemas`.
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from holon.cli._core import _out, arg, command
 from holon.core.topology import TopologyPaths, validate_slug
 from holon.planes.governance import (
     CONTRACT_FILENAME,
+    ContractAuditFinding,
     audit_workspace_contracts,
     compute_entry_sha256,
     default_gate_db_path,
@@ -26,7 +29,16 @@ from holon.planes.governance import (
     sign_clause,
     verify_external_action,
 )
-from holon.planes.governance.contracts import _write_atomic, find_clause, resolve_chair_key
+from holon.planes.governance.contracts import (
+    _parse_iso,
+    _write_atomic,
+    audit_entry_pins,
+    clause_entry_path,
+    find_clause,
+    pin_draft_entry_hashes,
+    resolve_chair_key,
+    validate_entry_rel_path,
+)
 
 
 def _resolve_repo(home: Path, slug: str) -> tuple[str, Path]:
@@ -48,6 +60,149 @@ def _infer_entry_for_process(home: Path, slug: str, process_id: str) -> str | No
             if entry:
                 return entry
     return None
+
+
+def _workspace_graph(home: Path, slug: str):
+    from holon.graph import loader
+    return loader.load_workspace_graph(home, venture=slug)
+
+
+def _guard_ids(home: Path, slug: str) -> set[str]:
+    """Ids of `kind=guard` entities in the venture's workspace graph (read-only)."""
+    graph = _workspace_graph(home, slug)
+    return {n.id for n in graph.entities.values() if getattr(n, "kind", "") == "guard"}
+
+
+def _process_entry_fallbacks(home: Path, slug: str, clause: dict[str, Any]) -> str:
+    """Infer an entry path for a clause from its first allowed process (read-only)."""
+    procs = [str(p).strip() for p in (clause.get("allowed_processes") or []) if str(p).strip()]
+    for pid in procs:
+        entry = _infer_entry_for_process(home, slug, pid)
+        if entry:
+            return entry
+    return ""
+
+
+def _pin_audit_repo(home: Path, slug: str, repo_root: Path) -> tuple[list, dict[str, Any] | None]:
+    """Run the entry-pin audit for one repo; returns (findings, contract-or-None)."""
+    contract_path = repo_root / CONTRACT_FILENAME
+    if not contract_path.is_file():
+        return [], None
+    try:
+        contract = load_contract(contract_path)
+    except Exception as exc:
+        from holon.planes.governance.contracts import EntryPinFinding
+        return [EntryPinFinding(
+            code="ENTRY_HASH_DRIFT", severity="error", repo=slug,
+            clause_id=CONTRACT_FILENAME, entry="",
+            message=f"contract TOML parse error: {exc}",
+            remediation=f"Fix syntax errors in {CONTRACT_FILENAME}.",
+        )], None
+    # Draft clauses may not declare `entry:` yet — fall back to the process spec's entry.
+    fallbacks: dict[str, str] = {}
+    try:
+        graph = _workspace_graph(home, slug)
+        proc_entries = {
+            n.id: str(n.fields.get("entry", "")).strip()
+            for n in graph.entities.values()
+            if getattr(n, "kind", "") == "process"
+        }
+        for clause in contract.get("clauses") or []:
+            if not isinstance(clause, dict):
+                continue
+            if clause_entry_path(clause):
+                continue
+            for pid in clause.get("allowed_processes") or []:
+                ent = proc_entries.get(str(pid).strip(), "")
+                if ent:
+                    fallbacks[str(clause.get("id", "")).strip()] = ent
+                    break
+    except Exception:
+        pass
+    return audit_entry_pins(contract, repo_root, repo_name=slug, entry_fallbacks=fallbacks), contract
+
+
+def _iter_workspace_repos(home: Path, venture: str | None) -> list[tuple[str, Path]]:
+    if venture:
+        slug, repo_root = _resolve_repo(home, venture)
+        return [(slug, repo_root)]
+    repos: list[tuple[str, Path]] = []
+    for ns, p in sorted(TopologyPaths(home).all_repos().items()):
+        if ns == "holding":
+            continue
+        repos.append((ns.split(":", 1)[-1], p))
+    return repos
+
+
+def _enforce_external_sign_guards(
+    home: Path, slug: str, repo_root: Path, clause: dict[str, Any], args: Any,
+) -> tuple[str, str]:
+    """Fail-closed pre-sign checks for non-`internal` clauses.
+
+    Returns `(live_entry_sha256, expires_at)`. Raises `ValueError` on any violation:
+    missing/unresolvable/unsafe `entry`, blank `entry_sha256` on a clause that declares
+    `entry` (run `permit verify --pin` first), hash drift vs live disk bytes, missing
+    `expires_at` (or `--ttl-days`), or `validator_guards` with no guard entity.
+    """
+    cid = str(clause.get("id", "")).strip() or "<unnamed>"
+    problems: list[str] = []
+    declared_entry = clause_entry_path(clause)
+    entry = declared_entry
+    if args.entry_rel_path:
+        try:
+            arg_entry = validate_entry_rel_path(repo_root, args.entry_rel_path)
+        except Exception as exc:
+            raise ValueError(f"refusing to sign {slug}:{cid}: --entry rejected: {exc}") from exc
+        if declared_entry and Path(arg_entry).as_posix() != Path(declared_entry).as_posix():
+            raise ValueError(
+                f"refusing to sign {slug}:{cid}: --entry {arg_entry!r} does not match "
+                f"declared clause entry {declared_entry!r}")
+        entry = entry or arg_entry
+    if not entry:
+        for pid in [str(p).strip() for p in (clause.get("allowed_processes") or []) if str(p).strip()]:
+            cand = _infer_entry_for_process(home, slug, pid)
+            if cand:
+                entry = cand
+                break
+    live_sha = ""
+    if not entry:
+        problems.append(
+            "missing entry: declare `entry` on the clause, pass --entry, or give an "
+            "allowed process spec an entry")
+    else:
+        try:
+            entry = validate_entry_rel_path(repo_root, entry)
+        except Exception as exc:
+            problems.append(f"invalid entry {entry!r}: {exc}")
+        else:
+            live_sha = compute_entry_sha256(repo_root, entry)
+            pinned = str(clause.get("entry_sha256", "") or "").strip().lower()
+            if declared_entry and not re.fullmatch(r"[0-9a-f]{64}", pinned):
+                problems.append(
+                    f"blank entry_sha256 for declared entry {entry!r}; run "
+                    f"`holon permit verify --pin --repo {slug}` to pin the draft first")
+            elif re.fullmatch(r"[0-9a-f]{64}", pinned) and not hmac.compare_digest(pinned, live_sha):
+                problems.append(
+                    f"entry_sha256 mismatch for {entry!r}: clause pin differs from live disk bytes")
+    expires_at = str(args.expires_at or clause.get("expires_at", "") or "").strip()
+    if not expires_at and args.ttl_days:
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=int(args.ttl_days))).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+    if not expires_at:
+        problems.append("missing expires_at: pass --expires-at or --ttl-days")
+    req_guards = [str(g).strip() for g in (clause.get("validator_guards") or []) if str(g).strip()]
+    if req_guards:
+        try:
+            known = _guard_ids(home, slug)
+        except Exception as exc:
+            problems.append(f"cannot resolve validator_guards (workspace graph unavailable: {exc})")
+        else:
+            missing = sorted(g for g in req_guards if g not in known)
+            if missing:
+                problems.append(f"non-existent validator_guards {missing} (no guard entity in the workspace graph)")
+    if problems:
+        raise ValueError(f"refusing to sign {slug}:{cid}: " + "; ".join(problems))
+    return live_sha, expires_at
 
 
 @command("permit status", "any",
@@ -120,10 +275,15 @@ def cmd_permit_status(args, k):
 
 
 @command("permit verify", "any",
-         "verify an external action against its signed repo contract (fail-closed dry-run by default)",
-         arg("--venture", required=True, help="venture or service slug"),
-         arg("--process", dest="process_id", required=True, help="process ID (e.g. P-001)"),
-         arg("--channel", required=True, help="external channel name"),
+         "verify an external action against its signed repo contract (fail-closed dry-run by default); "
+         "--pin writes live entry_sha256 onto unsigned draft clauses and audits entry pins",
+         arg("--venture", default=None, help="venture or service slug"),
+         arg("--process", dest="process_id", default=None, help="process ID (e.g. P-001)"),
+         arg("--channel", default=None, help="external channel name"),
+         arg("--repo", dest="repo", default=None,
+             help="repo slug to pin/audit (with --pin); defaults to --venture or all repos"),
+         arg("--pin", action="store_true",
+             help="pin draft clause entry_sha256 from live disk bytes, then audit UNPINNED_ENTRY/ENTRY_HASH_DRIFT"),
          arg("--clause", dest="clause_id", default=None, help="explicit clause ID (e.g. EA-001)"),
          arg("--entry", dest="entry_rel_path", default=None, help="entry file path relative to repo root"),
          arg("--spend", dest="spend_usd", type=float, default=0.0, help="estimated spend in USD"),
@@ -134,6 +294,54 @@ def cmd_permit_status(args, k):
          mutates=False, readonly=True)
 def cmd_permit_verify(args, k):
     home = Path(k.home.root)
+    if args.pin:
+        repos = _iter_workspace_repos(home, args.repo or args.venture)
+        results: list[dict[str, Any]] = []
+        error_count = 0
+        for slug, repo_root in repos:
+            cp = repo_root / CONTRACT_FILENAME
+            updated: list[str] = []
+            if cp.is_file():
+                try:
+                    contract = load_contract(cp)
+                    updated = pin_draft_entry_hashes(contract, repo_root)
+                    if updated:
+                        _write_atomic(cp, dump_contract_toml(contract))
+                except Exception as exc:
+                    results.append({"repo": slug, "pinned": [], "findings": [{
+                        "code": "ENTRY_HASH_DRIFT", "severity": "error", "repo": slug,
+                        "clause_id": CONTRACT_FILENAME, "entry": "",
+                        "message": f"entry pin failed: {exc}",
+                        "remediation": f"Fix {CONTRACT_FILENAME} and retry `permit verify --pin`.",
+                    }]})
+                    error_count += 1
+                    continue
+            findings, _ = _pin_audit_repo(home, slug, repo_root)
+            fd = [f.to_dict() for f in findings]
+            error_count += sum(1 for f in fd if f.get("severity") == "error")
+            results.append({"repo": slug, "pinned": updated, "findings": fd})
+        payload = {
+            "mode": "pin",
+            "repos": results,
+            "pinned_count": sum(len(r["pinned"]) for r in results),
+            "error_count": error_count,
+        }
+        lines = [
+            f"permit verify --pin: {payload['pinned_count']} clause(s) pinned, "
+            f"{error_count} error finding(s) across {len(results)} repo(s)"]
+        for r in results:
+            lines.append(f"  {r['repo']}: pinned={r['pinned'] or '-'} findings={len(r['findings'])}")
+            for f in r["findings"]:
+                lines.append(f"    [{str(f.get('severity', '')).upper()}] {f.get('code')} "
+                             f"{f.get('clause_id')}: {f.get('message')}")
+        _out(args, payload, "\n".join(lines))
+        if error_count:
+            raise SystemExit(1)
+        return
+    missing = [n for n, v in (("--venture", args.venture), ("--process", args.process_id),
+                              ("--channel", args.channel)) if not v]
+    if missing:
+        raise ValueError(f"permit verify requires {', '.join(missing)} (or use --pin to audit/pin entries)")
     slug, repo_root = _resolve_repo(home, args.venture)
     guards = json.loads(args.guards_json) if args.guards_json else None
     entry = args.entry_rel_path or _infer_entry_for_process(home, slug, args.process_id)
@@ -187,19 +395,30 @@ def cmd_permit_audit(args, k):
     home = Path(k.home.root)
     venture = None if args.all else args.venture
     report = audit_workspace_contracts(home, venture=venture, key_file=args.key_file)
+    pin_findings: list[dict[str, str]] = []
+    for slug, repo_root in _iter_workspace_repos(home, venture):
+        fs, _ = _pin_audit_repo(home, slug, repo_root)
+        pin_findings.extend(f.to_dict() for f in fs)
+    pin_errors = sum(1 for f in pin_findings if f.get("severity") == "error")
     payload = report.to_dict()
+    payload["entry_pin_findings"] = pin_findings
+    payload["summary"]["entry_pin_errors"] = pin_errors
+    payload["summary"]["entry_pin_warnings"] = len(pin_findings) - pin_errors
     if args.fmt == "json":
         text = json.dumps(payload, indent=2)
     else:
         lines = [
             f"home: {report.home}  repos: {len(report.repos)}",
-            f"findings: {report.error_count} error(s), {report.warning_count} warning(s)",
+            f"findings: {report.error_count} error(s), {report.warning_count} warning(s) "
+            f"(+{pin_errors} entry-pin error(s), {len(pin_findings) - pin_errors} entry-pin warning(s))",
         ]
         for f in report.findings:
             lines.append(f"  [{f.severity.upper()}] {f.code} {f.entity_id} ({f.owner_altitude}): {f.message}")
+        for f in pin_findings:
+            lines.append(f"  [{f['severity'].upper()}] {f['code']} {f['repo']}:{f['clause_id']}: {f['message']}")
         text = "\n".join(lines)
     _out(args, payload, text)
-    if args.strict and report.error_count > 0:
+    if args.strict and (report.error_count > 0 or pin_errors > 0):
         raise SystemExit(1)
 
 
@@ -210,7 +429,9 @@ def cmd_permit_audit(args, k):
          arg("--entry", dest="entry_rel_path", default=None, help="entry file path relative to repo root"),
          arg("--key-file", dest="key_file", default=None, help="Chair HMAC key path (outside repo)"),
          arg("--allow-spend", action="store_true", help="approve max_spend_usd > 0 override"),
-         arg("--expires-at", dest="expires_at", default=None, help="optional ISO-8601 expiry timestamp"))
+         arg("--expires-at", dest="expires_at", default=None, help="optional ISO-8601 expiry timestamp"),
+         arg("--ttl-days", dest="ttl_days", type=int, default=90,
+             help="default expiry window in days when the clause has none (0 = require explicit --expires-at)"))
 def cmd_permit_sign(args, k):
     home = Path(k.home.root)
     slug, repo_root = _resolve_repo(home, args.venture)
@@ -224,10 +445,14 @@ def cmd_permit_sign(args, k):
         raise ValueError(
             f"clause {args.clause_id} sets max_spend_usd={max_spend:.2f} > 0; pass --allow-spend to approve",
         )
+    channel = str(clause.get("channel", "")).strip()
+    expires_at = args.expires_at
+    if channel != "internal":
+        live_sha, expires_at = _enforce_external_sign_guards(home, slug, repo_root, clause, args)
     key_bytes, key_err = resolve_chair_key(key_file=args.key_file, repo_root=repo_root)
     if key_bytes is None:
         raise PermissionError(f"cannot sign without Chair key: {key_err}")
-    entry = args.entry_rel_path
+    entry = clause_entry_path(clause) or args.entry_rel_path
     if not entry:
         procs = [str(p).strip() for p in (clause.get("allowed_processes") or [])]
         if procs:
@@ -246,7 +471,7 @@ def cmd_permit_sign(args, k):
         signed_by="chair",
         entry_sha256=entry_sha,
         allow_spend=bool(args.allow_spend) if max_spend > 0.0 else False,
-        expires_at=args.expires_at,
+        expires_at=expires_at,
         status="active",
     )
     clauses = contract.get("clauses") or []

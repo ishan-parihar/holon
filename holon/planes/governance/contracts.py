@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from holon.core.db import BUSY_TIMEOUT_MS, apply_pragmas
+from holon.core.secrets import is_sensitive_path
 
 CONTRACT_FILENAME = "external_actions.contract.toml"
 SCHEMA_VERSION = 1
@@ -36,6 +37,9 @@ DENY_SCOPE_MISMATCH = "SCOPE_MISMATCH"
 DENY_PIPELINE_HASH_DRIFT = "PIPELINE_HASH_DRIFT"
 DENY_GUARD_FAILED_OR_MISSING = "GUARD_FAILED_OR_MISSING"
 DENY_RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED"
+
+PIN_UNPINNED_ENTRY = "UNPINNED_ENTRY"
+PIN_ENTRY_HASH_DRIFT = "ENTRY_HASH_DRIFT"
 
 CONTRACT_STATUSES = ("draft", "active", "suspended")
 CLAUSE_STATUSES = ("draft", "active", "revoked", "expired")
@@ -148,6 +152,15 @@ def resolve_chair_key(
     return raw, None
 
 
+def clause_entry_path(clause: dict[str, Any]) -> str:
+    """Return the clause's declared repo-relative entry path (`entry`, legacy `entry_path`/`entrypoint`)."""
+    for key in ("entry", "entry_path", "entrypoint"):
+        val = str(clause.get(key, "") or "").strip()
+        if val:
+            return val
+    return ""
+
+
 def _canonical_clause_payload(repo: str, clause: dict[str, Any]) -> dict[str, Any]:
     allowed_procs = sorted({str(p).strip() for p in (clause.get("allowed_processes") or []) if str(p).strip()})
     guards = sorted({str(g).strip() for g in (clause.get("validator_guards") or []) if str(g).strip()})
@@ -158,6 +171,7 @@ def _canonical_clause_payload(repo: str, clause: dict[str, Any]) -> dict[str, An
         "name": str(clause.get("name", "")).strip(),
         "channel": str(clause.get("channel", "")).strip(),
         "allowed_processes": allowed_procs,
+        "entry": clause_entry_path(clause),
         "entry_sha256": str(clause.get("entry_sha256", "")).strip().lower(),
         "max_per_day": int(clause.get("max_per_day", 0)),
         "max_spend_usd": float(clause.get("max_spend_usd", 0.0)),
@@ -252,6 +266,140 @@ def compute_entry_sha256(repo_root: Path | str, entry_rel_path: str) -> str:
     return h.hexdigest()
 
 
+def validate_entry_rel_path(repo_root: Path | str, entry_rel_path: str) -> str:
+    """Validate a clause `entry` path: repo-relative, no traversal, not sensitive, file exists.
+
+    Returns the cleaned relative path. Raises `ValueError`/`FileNotFoundError` (fail closed).
+    """
+    rel = str(entry_rel_path or "").strip()
+    if not rel:
+        raise ValueError("entry path is empty")
+    rel_path = Path(rel)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        raise ValueError(f"path traversal rejected in entry path: {entry_rel_path!r}")
+    hit, reason = is_sensitive_path(rel)
+    if hit:
+        raise ValueError(f"sensitive entry path refused: {rel!r} ({reason})")
+    compute_entry_sha256(repo_root, rel)  # containment + existence, fail closed
+    return rel
+
+
+@dataclass(frozen=True)
+class EntryPinFinding:
+    """One entry-pinning finding (`UNPINNED_ENTRY` / `ENTRY_HASH_DRIFT`)."""
+
+    code: str
+    severity: str        # error | warning
+    repo: str
+    clause_id: str
+    entry: str
+    message: str
+    remediation: str
+
+    def to_dict(self) -> dict[str, str]:
+        return asdict(self)
+
+
+def audit_entry_pins(
+    contract: dict[str, Any],
+    repo_root: Path | str,
+    *,
+    repo_name: str = "",
+    entry_fallbacks: dict[str, str] | None = None,
+) -> list[EntryPinFinding]:
+    """Audit every non-internal clause's `entry`/`entry_sha256` pin against live disk bytes.
+
+    `UNPINNED_ENTRY` = draft warning / active-signed error. `ENTRY_HASH_DRIFT` = hard error on
+    active or signed clauses, warning on unsigned drafts. `channel == "internal"` clauses are
+    exempt (they pin no external entrypoint).
+    """
+    findings: list[EntryPinFinding] = []
+    root = Path(repo_root)
+    fallbacks = entry_fallbacks or {}
+    for clause in contract.get("clauses") or []:
+        if not isinstance(clause, dict):
+            continue
+        status = str(clause.get("status", "draft")).strip()
+        if status in ("revoked", "expired"):
+            continue
+        if str(clause.get("channel", "")).strip() == "internal":
+            continue
+        if str(clause.get("entry_status", "")).strip() == "missing_script":
+            continue  # honestly declared: no posting script exists yet (draft-only)
+        cid = str(clause.get("id", "")).strip() or "<unnamed>"
+        signed = bool(str(clause.get("signature", "") or "").strip())
+        hard = status == "active" or signed
+        entry = clause_entry_path(clause) or str(fallbacks.get(cid, "")).strip()
+        pinned = str(clause.get("entry_sha256", "") or "").strip().lower()
+
+        def _finding(code: str, message: str) -> EntryPinFinding:
+            return EntryPinFinding(
+                code=code,
+                severity="error" if hard else "warning",
+                repo=repo_name,
+                clause_id=cid,
+                entry=entry,
+                message=message,
+                remediation=(
+                    f"Run `holon permit verify --pin --repo {repo_name or '<slug>'}` to pin draft "
+                    f"clauses, then Chair-sign via `holon permit sign --venture {repo_name or '<slug>'} "
+                    f"--clause {cid}`."
+                ),
+            )
+
+        if not entry or not pinned:
+            findings.append(_finding(
+                PIN_UNPINNED_ENTRY,
+                f"clause {cid} has {'no declared entry' if not entry else 'blank entry_sha256'} "
+                f"(entry={entry or 'none'!r}, pinned={pinned[:12] or 'none'})",
+            ))
+            continue
+        try:
+            live = compute_entry_sha256(root, entry)
+        except (ValueError, FileNotFoundError) as exc:
+            findings.append(_finding(
+                PIN_ENTRY_HASH_DRIFT,
+                f"clause {cid} entry {entry!r} unreadable or unsafe: {exc}",
+            ))
+            continue
+        if not hmac.compare_digest(pinned, live):
+            findings.append(_finding(
+                PIN_ENTRY_HASH_DRIFT,
+                f"clause {cid} entry_sha256 drifted for {entry}: pinned={pinned[:12]} live={live[:12]}",
+            ))
+    return findings
+
+
+def pin_draft_entry_hashes(contract: dict[str, Any], repo_root: Path | str) -> list[str]:
+    """Fill `entry_sha256` from live disk bytes on unsigned draft clauses only.
+
+    Never modifies `status`, `signed_by`, `signed_at`, `expires_at`, or `signature`.
+    Returns the ids of clauses whose pin was written.
+    """
+    updated: list[str] = []
+    root = Path(repo_root)
+    for clause in contract.get("clauses") or []:
+        if not isinstance(clause, dict):
+            continue
+        if str(clause.get("status", "")).strip() != "draft":
+            continue
+        if str(clause.get("signature", "") or "").strip():
+            continue
+        if str(clause.get("channel", "")).strip() == "internal":
+            continue
+        entry = clause_entry_path(clause)
+        if not entry:
+            continue
+        try:
+            live = compute_entry_sha256(root, entry)
+        except (ValueError, FileNotFoundError):
+            continue
+        if str(clause.get("entry_sha256", "") or "").strip().lower() != live:
+            clause["entry_sha256"] = live
+            updated.append(str(clause.get("id", "")).strip())
+    return updated
+
+
 def load_contract(contract_path: Path | str) -> dict[str, Any]:
     """Load and parse an `external_actions.contract.toml` file."""
     path = Path(contract_path)
@@ -282,7 +430,7 @@ def dump_contract_toml(contract: dict[str, Any]) -> str:
         lines.append("")
         lines.append("[[clauses]]")
         ordered_keys = (
-            "id", "name", "channel", "allowed_processes", "entry_sha256",
+            "id", "name", "channel", "allowed_processes", "entry", "entry_sha256",
             "max_per_day", "max_spend_usd", "validator_guards",
             "rollback_or_kill_switch", "status", "signed_by", "signed_at",
             "expires_at", "spend_override_approved", "signature",
@@ -562,7 +710,17 @@ def verify_external_action(
             "Re-sign clause with the live entry file SHA-256.",
             cid,
         )
-    if not entry_rel_path:
+    declared_entry = clause_entry_path(clause)
+    if declared_entry and entry_rel_path:
+        if Path(entry_rel_path).as_posix() != Path(declared_entry).as_posix():
+            return _deny(
+                DENY_SCOPE_MISMATCH,
+                f"entry_rel_path {entry_rel_path!r} does not match clause {cid} entry {declared_entry!r}",
+                "Verify against the entry path declared and signed on the clause.",
+                cid,
+            )
+    target_entry = entry_rel_path or declared_entry
+    if not target_entry:
         return _deny(
             DENY_PIPELINE_HASH_DRIFT,
             "entry_rel_path is required to verify entry_sha256",
@@ -570,7 +728,7 @@ def verify_external_action(
             cid,
         )
     try:
-        actual_sha = compute_entry_sha256(root, entry_rel_path)
+        actual_sha = compute_entry_sha256(root, target_entry)
     except (ValueError, FileNotFoundError) as exc:
         return _deny(
             DENY_PIPELINE_HASH_DRIFT,
@@ -581,7 +739,7 @@ def verify_external_action(
     if not hmac.compare_digest(expected_sha, actual_sha):
         return _deny(
             DENY_PIPELINE_HASH_DRIFT,
-            f"entry_sha256 drifted for {entry_rel_path}: expected {expected_sha[:12]}, got {actual_sha[:12]}",
+            f"entry_sha256 drifted for {target_entry}: expected {expected_sha[:12]}, got {actual_sha[:12]}",
             f"Review diff and re-sign clause {cid} if the change is approved.",
             cid,
             sha=actual_sha,
