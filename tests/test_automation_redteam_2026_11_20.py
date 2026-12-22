@@ -267,7 +267,7 @@ class ResolveMethodCase(KernelCase):
                          "a second `return shutil.which(token)` below the real one is dead code "
                          "naming a name that is not in scope")
         self.assertNotIn("shutil.which", src)
-        self.assertIn("command_resolves(cmd)", src)
+        self.assertIn("command_resolves(cmd", src)
 
 class StepPreFlightCase(KernelCase):
     """THE SEAM THE ROUND FOUND: a steps operation's step commands, checked before the fire.

@@ -860,7 +860,7 @@ class OperationsMixin:
         admit_fail = None
         try:
             from holon.execution.kernel_lib import script_file_digests
-            for _p in script_file_digests(cmd):
+            for _p in script_file_digests(cmd, self.home):
                 _v = _admit.verdict_for(self, "script", Path(_p))
                 if _v is not None and not _v.get("ok"):
                     admit_fail = _p

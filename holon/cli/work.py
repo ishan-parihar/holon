@@ -1308,7 +1308,7 @@ def cmd_schedule_command(args, k):
         workdir=args.workdir, workdir_provided=args.workdir is not None,
         note=(f"command repointed: {old or '(none)'} -> {args.command}"
               + (f"; workdir -> {args.workdir}" if args.workdir is not None else "")))
-    if not command_resolves(args.command):
+    if not command_resolves(args.command, k.home):
         print(f"holon: warning: `{args.command}` does not resolve on this machine yet — the next "
               f"firing will still be refused", file=sys.stderr)
     _out(args, k.schedules.get(args.schedule_id),
