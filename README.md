@@ -9,6 +9,10 @@ Every piece of work leaves the organization smarter: lessons accumulate in emplo
 across colleagues, and are promoted into department and company knowledge that every later brief
 carries. Authority to approve is earned from verified results and lost on failures.
 
+![Holon architecture](assets/readme/hero.svg)
+
+**60-second start:** `curl -fsSL https://raw.githubusercontent.com/ishan-parihar/holon/main/install.sh | bash` — Python ≥3.11 + SQLite, zero dependencies. Then `holon init`.
+
 [![CI](https://github.com/ishan-parihar/holon/actions/workflows/ci.yml/badge.svg)](https://github.com/ishan-parihar/holon/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
