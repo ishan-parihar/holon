@@ -503,6 +503,56 @@ class SkipSensorCase(KernelCase):
         self._skip(5)
         self.assertEqual(self._skipping_findings(), [])
 
+    def _wake_row(self):
+        from holon.core.db import now, write_txn
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT OR REPLACE INTO schedules (id, kind, cron, employee_id, enabled, "
+                "failure_streak, created_at) VALUES (?,?,?,?,?,0,?)",
+                (self.SID, "wake", "*/30 * * * *", self.dev1, 1, now()))
+
+    def _dispatch(self, when, run_id="run_w1"):
+        from holon.core.db import write_txn
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT INTO dispatches (id, schedule_id, employee_id, spawned_at, outcome, "
+                "run_id) VALUES (?,?,?,?,?,?)",
+                ("dsp_" + run_id, self.SID, self.dev1, when, "dispatched", run_id))
+
+    def test_a_wake_that_dispatched_after_its_skips_is_not_reported(self):
+        """A WAKE'S RECOVERY EVIDENCE IS A DISPATCH THAT HAPPENED — the comment above the
+        check already says so, but the code only anchored recurring schedules on a succeeded
+        run and left `_since` None for every wake, so the count covered the row's WHOLE
+        LIFE. MEASURED LIVE 2026-12-22: Uma's wake carried 3 lifetime `skipped:` refusals
+        from empty-queue windows while it had dispatched and succeeded a dozen runs since —
+        "skipped 3 windows and started none" was false on both counts."""
+        import datetime
+        from holon.core.db import now
+        self._wake_row()
+        old = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(hours=5)).isoformat()
+        with __import__("holon.core.db", fromlist=["write_txn"]).write_txn(self.k.wconn):
+            for _ in range(3):
+                self.k.wconn.execute(
+                    "INSERT INTO events (ts, entity, entity_id, actor, note) VALUES (?,?,?,?,?)",
+                    (old, "schedule", self.SID, "kernel", "skipped: no claimable work"))
+        self._dispatch(now())
+        self.assertEqual(self._skipping_findings(), [],
+                         "skips older than the last dispatch are history, not the live condition")
+
+    def test_a_wake_still_refusing_after_its_last_dispatch_is_reported(self):
+        """The other half: skips that keep arriving AFTER the wake last claimed work are the
+        live condition, and they still fire."""
+        import datetime
+        from holon.core.db import now
+        self._wake_row()
+        old = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(hours=5)).isoformat()
+        self._dispatch(old, run_id="run_old")
+        self._skip(3)                      # skips AFTER the last dispatch
+        found = self._skipping_findings()
+        self.assertTrue(found, "refusals after the last dispatch are the live condition")
+        self.assertIn("skipped 3", found[0]["message"])
 
 
 class TheSkippingCauseNamesTheApproverItRead(KernelCase):

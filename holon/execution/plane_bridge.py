@@ -393,7 +393,7 @@ def enforce_script_run_gate(kernel: Any, node: dict, run: dict, cmd: str) -> dic
     Returns `None` when allowed (or inactive), or the blocked denial dict when refused.
     """
     dept_slug = kernel._dept_slug(node["dept_id"])
-    plan_body = (kernel.work.approved_plan(node["parent_id"]) or {}).get("output", {}).get("body") or {}
+    plan_body = ((kernel.work.approved_plan(node["parent_id"]) or {}).get("output") or {}).get("body") or {}
     parent_work = kernel.work.get(node["parent_id"])
     ak = classify_action_kind(
         command=cmd,

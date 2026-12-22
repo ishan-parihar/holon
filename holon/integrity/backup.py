@@ -644,7 +644,13 @@ def _restore_dbs(k, src_p: Path, dbs_dir: Path) -> list[str]:
 # stores. `web_auth.json` is the dashboard's credential store. Both ride `secrets/` at
 # 0700/0600 — or encrypted at rest when HOLON_BACKUP_SECRETS_RECIPIENT names a recipient.
 
-def _secrets_home() -> Path:
+def _secrets_home(k=None) -> Path:
+    """The secrets home THIS instance uses — `home.secrets_home`, so a scratch
+    home's backup/restore reads and writes `<home>/.secrets`, never the live
+    `~/.config/holon` (the same leak `chair_key_path` had, measured 2026-12-22).
+    `k=None` keeps the historical default for callers with no kernel handle."""
+    if k is not None:
+        return k.home.secrets_home
     return Path("~/.config/holon").expanduser()
 
 
@@ -658,7 +664,7 @@ def _stage_secrets(k, out: Path, *, include: bool,
     """
     if not include:
         return "excluded"
-    src_home = (secrets_home or _secrets_home()).expanduser()
+    src_home = (secrets_home or _secrets_home(k)).expanduser()
     pieces: list[tuple[Path, str]] = []
     if src_home.is_dir():
         for p in sorted(src_home.rglob("*")):
@@ -741,7 +747,7 @@ def _extract_secrets(src_p: Path, k, *,
     import tarfile
     import tempfile
 
-    home = (secrets_home or _secrets_home()).expanduser()
+    home = (secrets_home or _secrets_home(k)).expanduser()
     restored: list[str] = []
     notes: list[str] = []
     bundle = src_p / "secrets"

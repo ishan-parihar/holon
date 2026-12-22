@@ -147,7 +147,10 @@ class Auth:
         env = os.environ.get("HOLON_CHAIR_KEY_FILE")
         if env:
             return Path(env).expanduser()
-        return Path("~/.config/holon/keys").expanduser() / f"{self.instance_id}.chair"
+        # `home.secrets_home` keeps a scratch home's key inside that home — a bare
+        # `holon init` on a throwaway HOLON_HOME used to mint a stray `.chair`
+        # into the LIVE `~/.config/holon/keys/` (measured 2026-12-22: 185 files).
+        return self.home.secrets_home / "keys" / f"{self.instance_id}.chair"
 
     # ── the Chair key ─────────────────────────────────────────────────────
     def init_chair_key(self, rotate: bool = False) -> Path | None:

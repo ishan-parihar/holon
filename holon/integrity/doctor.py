@@ -2610,6 +2610,17 @@ def run(k) -> list[dict]:
             _ok = q("SELECT max(r.started_at) FROM runs r JOIN tasks t ON t.id=r.task_id "
                     "WHERE t.requested_by=? AND r.status='succeeded'", f"recurring:{_tpl}")
             _since = _ok[0][0] if _ok and _ok[0][0] else None
+        else:
+            # A WAKE HAS NO TEMPLATE, so the run anchor above cannot see it — but the comment
+            # above already names its recovery evidence: "a dispatch that happened". Its
+            # dispatches ARE schedule-keyed rows, so anchor on the last one that claimed a
+            # run. MEASURED LIVE 2026-12-22: Uma's wake carried 3 lifetime `skipped:` refusals
+            # from empty-queue windows while it had dispatched and succeeded more than a
+            # dozen runs since — "skipped 3 windows and started none" was false on both
+            # counts, because `_since` stayed None and the count covered the row's whole life.
+            _ok = q("SELECT max(spawned_at) FROM dispatches WHERE schedule_id=? "
+                    "AND run_id IS NOT NULL", sid)
+            _since = _ok[0][0] if _ok and _ok[0][0] else None
         # `q(sql, *args)` takes each parameter as its OWN argument (it forwards `*a`), so passing a
         # tuple binds a 5-tuple into one slot and sqlite raises "type 'tuple' is not supported".
         if _since:

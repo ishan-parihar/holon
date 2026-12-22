@@ -3098,11 +3098,11 @@ class KeysList(KernelCase):
     names them — deletion stays the Chair's, by hand."""
 
     def test_keys_list_names_orphans(self):
-        d = Path("~/.config/holon/keys").expanduser()
+        d = Path(self.k.auth.chair_key_path()).expanduser().parent
         d.mkdir(parents=True, exist_ok=True)
         stray = d / "conformance-scratch-123.chair"
         stray.write_text("hck_orphan")
-        self.addCleanup(stray.unlink)
+        self.addCleanup(lambda: stray.unlink(missing_ok=True))
         args = types.SimpleNamespace(orphans=True, json=True)
         buf, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
@@ -3121,28 +3121,29 @@ class KeysGcOrphans(KernelCase):
     kernel actor class (you are anonymous)" — 64 of them — and nothing said so, because the operant
     gateway's clock organ ticks the live home independently and stamps `.clock/last_tick` from there.
 
-    The gc rule keeps only the running home's own key, and every scratch instance mints its key into
-    the one shared `~/.config/holon/keys` (a scratch install has no HOLON_CHAIR_KEY_FILE), so a gc
-    run from any home reads every other instance's key as an orphan. The key file's stem is that
-    instance's id and its database records it, so "no local instance claims it" is checkable in a
-    way the keep-set rule never was."""
+    The gc rule keeps only the running home's own key, and scratch instances used to mint into the
+    one shared `~/.config/holon/keys` — since v2.1.4 each non-primary home keeps `<home>/.secrets`,
+    so the shared-dir hazard now only exists through an explicit `HOLON_SECRETS_DIR` (or the
+    legacy strays the primary home still collects), which `_shared_secrets` reproduces. The key
+    file's stem is that instance's id and its database records it, so "no local instance claims
+    it" is checkable in a way the keep-set rule never was."""
 
-    def _sandbox_home(self) -> Path:
-        """A private HOME whose `~/.config/holon/keys` is the shared key dir, so the unsets below
-        reproduce a scratch install's real behaviour without writing into the operator's key dir
-        (which `KeyHygiene` holds as a floor). The real HOME is captured first, because a restore
-        that expands `~` after HOME has been overwritten restores the sandbox."""
-        real_home = str(Path.home())
-        home = self.tmp / "sandbox-home"
-        keys = home / ".config" / "holon" / "keys"
+    def _shared_secrets(self) -> Path:
+        """A shared secrets dir every kernel in this test resolves through `HOLON_SECRETS_DIR`,
+        returning its `keys/` — the post-v2.1.4 way two instances can still share a key dir.
+        Since the scratch-home leak fix each non-primary home keeps `<home>/.secrets`, so the
+        old HOME-sandbox premise ("every scratch mints into `~/.config/holon/keys`") no longer
+        reproduces the hazard; an explicit shared secrets dir does, which is exactly what the
+        gc's live-instance guard exists for."""
+        shared = self.tmp / "shared-secrets"
+        keys = shared / "keys"
         keys.mkdir(parents=True, exist_ok=True)
-        os.environ["HOME"] = str(home)
-        self.addCleanup(os.environ.__setitem__, "HOME", real_home)
+        os.environ["HOLON_SECRETS_DIR"] = str(shared)
         return keys
 
     def test_a_live_instances_key_is_not_an_orphan(self):
         from holon.integrity import keys as ikeys
-        keys = self._sandbox_home()
+        keys = self._shared_secrets()
         os.environ.pop("HOLON_CHAIR_KEY_FILE", None)   # a scratch install has none: the shared dir
         other = Kernel(self.home.__class__(self.tmp / "other"))
         self.addCleanup(other.close)
@@ -3161,7 +3162,7 @@ class KeysGcOrphans(KernelCase):
         from its own home and read as an orphan from a sibling home, so a live key's fate depended on
         which home ran the gc. Both homes must classify a live instance's key identically."""
         from holon.integrity import keys as ikeys
-        self._sandbox_home()
+        self._shared_secrets()
         os.environ.pop("HOLON_CHAIR_KEY_FILE", None)   # a scratch install has none: the shared dir
         other = Kernel(self.home.__class__(self.tmp / "other"))
         self.addCleanup(other.close)
@@ -3198,7 +3199,7 @@ class KeysGcOrphans(KernelCase):
         what the next test will see — the process floor, not this test's tmpdir."""
         from holon.integrity import keys as ikeys
         from tests import helpers
-        self._sandbox_home()
+        self._shared_secrets()
         os.environ.pop("HOLON_CHAIR_KEY_FILE", None)
         other = Kernel(self.home.__class__(self.tmp / "other"))
         self.addCleanup(other.close)
