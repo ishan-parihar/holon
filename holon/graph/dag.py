@@ -349,14 +349,10 @@ def compute_attainment(
     """Evidence-grounded attainment rollup. `None` attainment is honest N/A —
     a leaf with zero live KPI probe readings is NEVER reported as 100.0 or 0.0."""
     readings = readings or {}
-    probes_of: dict[str, list[str]] = {}
+    probes_of = _probe_map(idx)
     aligned_of: dict[str, set[str]] = {}
     for e in idx.graph.edges:
-        if e.rel == "measures" and e.src in idx.graph.entities and idx.graph.entities[e.src].kind == "probe":
-            probes_of.setdefault(e.dst, []).append(e.src)
-        elif e.rel == "measured_by" and e.dst in idx.graph.entities and idx.graph.entities[e.dst].kind == "probe":
-            probes_of.setdefault(e.src, []).append(e.dst)
-        elif e.rel == "aligns_to" and e.src in idx.graph.entities and e.dst in idx.graph.entities:
+        if e.rel == "aligns_to" and e.src in idx.graph.entities and e.dst in idx.graph.entities:
             # An initiative (holding IN-*) aggregates attainment from the goal-kind
             # nodes aligned to it — the link may be declared on either endpoint
             # (venture OBs declare `aligns_to: holding:IN-*`).  Objectives never
@@ -372,6 +368,13 @@ def compute_attainment(
     def _probe_score(p: GraphNode) -> float | None:
         actual = readings.get(p.qid, readings.get(p.id, None))
         if actual is None:
+            # Phase 23A honesty: only a FRESH persisted reading (`ok`/`miss`)
+            # feeds attainment. `stale`/`error`/`unconfigured`/`paused` probes
+            # contribute honest N/A — an expired `kpi_actual` must never coast
+            # a rollup at 100%. An explicit `readings` override is fresh
+            # caller-supplied evidence and bypasses the persisted-state gate.
+            if kpi_probe_status(p) not in _KPI_MEASURED_STATES:
+                return None
             actual = _parse_float(p.fields.get("kpi_actual"))
         if actual is None:
             return None
@@ -447,6 +450,11 @@ def compute_attainment(
         else:
             status = "on_track"
 
+        kpi_states: dict[str, int] = {}
+        for p in probes:
+            s = kpi_probe_status(p)
+            kpi_states[s] = kpi_states.get(s, 0) + 1
+
         return {
             "attainment": attainment,
             "status": status,
@@ -457,6 +465,7 @@ def compute_attainment(
             "aligned_measured": aligned_measured,
             "probes_linked": len(probes),
             "probes_measured": len(probe_scores),
+            "kpi_states": kpi_states,
             "label": "N/A (no KPI data)" if attainment is None else f"{attainment:.1f}/100",
         }
 
@@ -648,6 +657,63 @@ def _kpi_count(idx: DagIndex, qid: str) -> int:
         if (e.rel == "measures" and e.dst == qid and idx.graph.entities.get(e.src, GraphNode("", "", "", "", "", "", "")).kind == "probe")
         or (e.rel == "measured_by" and e.src == qid and idx.graph.entities.get(e.dst, GraphNode("", "", "", "", "", "", "")).kind == "probe")
     )
+
+
+# ── KPI probe honesty (Phase 23A) ──────────────────────────────────────────
+#
+# A probe node's measurement state is read from what `kpi_runner` persisted:
+# `kpi_status` frontmatter (`ok|miss|stale|error|unconfigured`), `state:
+# paused`, or — when nothing was ever written — `unmeasured`. `stale`/`error`/
+# `unconfigured`/`paused` readings never feed attainment: an expired or failed
+# probe is honest N/A, not a coasting 100%.
+
+_KPI_MEASURED_STATES = frozenset({"ok", "miss"})
+_KPI_UNMEASURED_STATES = frozenset({"paused", "unmeasured"})
+
+
+def kpi_probe_status(node: GraphNode) -> str:
+    """Honest measurement state of one `KPI-*` probe node.
+
+    Returns `ok | miss | stale | error | unconfigured | paused | unmeasured`.
+    `unmeasured` means no `kpi_actual` reading was ever persisted.
+    """
+    state = str(node.state or "").strip().lower()
+    st = str(node.fields.get("kpi_status") or "").strip().lower()
+    if state == "paused" or st == "paused":
+        return "paused"
+    if st in ("ok", "miss", "stale", "error", "unconfigured"):
+        return st
+    if _parse_float(node.fields.get("kpi_actual")) is None:
+        return "unmeasured"
+    return "ok"
+
+
+def probe_metric_role(node: GraphNode) -> str | None:
+    """`outcome | leading | counter` triad role declared on a probe, or None."""
+    r = str(node.fields.get("metric_role") or node.fields.get("kpi_role") or "").strip().lower()
+    return r if r in ("outcome", "leading", "counter") else None
+
+
+def objective_track(node: GraphNode) -> str:
+    """Outcome vs hygiene/reliability class for an `OB-*` objective.
+
+    Reads the optional `ob_track:`/`track:` frontmatter; undeclared objectives
+    are `outcome` — an objective IS the outcome layer, and hygiene/reliability
+    guardrails are the declared exception.
+    """
+    t = str(node.fields.get("ob_track") or node.fields.get("track") or "").strip().lower()
+    return t if t in ("outcome", "hygiene", "reliability") else "outcome"
+
+
+def _probe_map(idx: DagIndex) -> dict[str, list[str]]:
+    """goal qid -> qids of linked `probe` nodes (`measures`/`measured_by`)."""
+    probes_of: dict[str, list[str]] = {}
+    for e in idx.graph.edges:
+        if e.rel == "measures" and e.src in idx.graph.entities and idx.graph.entities[e.src].kind == "probe":
+            probes_of.setdefault(e.dst, []).append(e.src)
+        elif e.rel == "measured_by" and e.dst in idx.graph.entities and idx.graph.entities[e.dst].kind == "probe":
+            probes_of.setdefault(e.src, []).append(e.dst)
+    return probes_of
 
 
 def _risk_count(idx: DagIndex, qid: str) -> int:
@@ -887,6 +953,47 @@ def dag_findings(idx: DagIndex) -> list[GapFinding]:
             f"inverse check: name the RK-* that would prove `{node.id}` was never real.",
             "hod",
         )
+
+    # GAP_UNMEASURED: an approved/active OB-* whose KPIs are ALL paused or never
+    # measured (or which has none) is a commitment without instrumentation.
+    # `draft`/`proposed` objectives are excluded — they are not yet commitments.
+    # A second, info-level surface notes `metric_triad_gaps`: an outcome-class
+    # OB with probes but no `metric_role: counter` guardrail can be gamed by
+    # moving the wrong number.
+    probe_map = _probe_map(idx)
+    for qid in sorted(idx.graph.entities):
+        node = idx.graph.entities[qid]
+        if node.kind != "objective" or node.state not in ("approved", "active"):
+            continue
+        if idx.children.get(qid):
+            continue  # decomposed parents are measured through their children
+        probes = [idx.graph.entities[p] for p in probe_map.get(qid, ())
+                  if p in idx.graph.entities]
+        states = [kpi_probe_status(p) for p in probes]
+        lacks_counter = bool(probes) and not any(
+            probe_metric_role(p) == "counter" for p in probes)
+        triad_note = (" metric_triad_gaps: no `metric_role: counter` guardrail KPI linked."
+                      if lacks_counter else "")
+        if not probes or all(s in _KPI_UNMEASURED_STATES for s in states):
+            detail = ("0 KPI-* probes linked" if not probes else
+                      f"{len(probes)} KPI-* probe(s), all paused/unmeasured "
+                      f"({', '.join(sorted(set(states)))})")
+            _emit(
+                "GAP_UNMEASURED", "warning", "gap_unmeasured", node.ns, qid,
+                f"approved/active objective `{node.id}` is unmeasured: {detail}",
+                "An approved objective with no live KPI reading is a commitment without instrumentation.",
+                f"Attach a `KPI-*` probe via `measures:`/`measured_by:` and run `holon graph probe --apply`."
+                f"{triad_note}",
+                "hod",
+            )
+        elif lacks_counter and objective_track(node) == "outcome":
+            _emit(
+                "GAP_UNMEASURED", "info", "metric_triad_gaps", node.ns, qid,
+                f"outcome objective `{node.id}` has KPI probes but no `metric_role: counter` guardrail",
+                "An outcome metric without a counter guardrail can be gamed by moving the wrong number.",
+                f"Tag a guardrail KPI measuring `{node.id}` with `metric_role: counter`.",
+                "hod",
+            )
     return findings
 
 
@@ -904,7 +1011,10 @@ __all__ = [
     "depth_violations",
     "execution_frontier",
     "impact_of",
+    "kpi_probe_status",
     "missing_process_proposals",
+    "objective_track",
+    "probe_metric_role",
     "resolve_node",
     "top_bottlenecks",
 ]
