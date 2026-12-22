@@ -1086,7 +1086,10 @@ DEFAULT_CONFIG = {
                    # semaphore for non-supervised ticks, the unhealthy-child incident
                    # delay, and the inline integrity probe cadence (0 = off).
                    "max_tick_stale_s": 300, "detached_spawn_cap": 4,
-                   "unhealthy_escalate_s": 300, "watch_probe_interval_s": 300},
+                   "unhealthy_escalate_s": 300, "watch_probe_interval_s": 300,
+                   # Phase 24A: snapshot+ migrate any behind shard before the daemon's
+                   # children launch (the 0050/0051 SchemaBehind crash-loop fix).
+                   "prestart_migrate": True},
     # Phase 16A inline integrity probe (`planes/platform/watch_probe`): which
     # EXTERNAL host units it observes passively (`is-active` only — it reports,
     # never manages; `BRIDGE_EXTERNAL_SYSTEM`).

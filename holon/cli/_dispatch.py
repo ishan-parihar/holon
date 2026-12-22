@@ -574,6 +574,23 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         # itself in its own refusal, and no test in the suite ran the command to find out.
         # One verb, one flag, and the flag is derived from the command path rather than trustable.
         allow_behind = getattr(cmd, "path", None) == ("migrate",)
+        if cmd.path == ("supervisor", "run") and not ro:
+            # Phase 24A: `supervisor run` is the one entrypoint that opens the WHOLE
+            # shard fleet (its Kernel plus the KernelPool fan-out), so it is where a
+            # behind shard used to kill the process before a single child launched —
+            # measured live twice on 2026-12-22 (0050, 0051): SchemaBehind → exit 1 →
+            # Restart=always crash-loop. The guard snapshots each behind shard to
+            # var/backups/pre-migrate/<ts>/, migrates it, quick-checks it, and on any
+            # failure refuses the start (one db_migrate_failed record, non-zero exit)
+            # instead of looping. R7 is untouched: every OTHER path still refuses.
+            from holon.execution import premigrate
+            _pre = premigrate.ensure(home)
+            if not _pre.get("ok", True):
+                print(f"holon: supervisor start refused — pre-start migration failed on "
+                      f"{_pre.get('shard', '?')}: {_pre.get('error')}", file=sys.stderr)
+                print("holon: next: inspect var/backups/pre-migrate/ and run `holon migrate`",
+                      file=sys.stderr)
+                return 1
         k = Kernel(
             home,
             actor="anonymous",
