@@ -79,6 +79,15 @@ def compile_policy(node: dict, work: dict | None, scope: dict | None, plan: dict
     commands = (scope or {}).get("commands") or []
     if posture == "act":
         commands += (scope or {}).get("act_commands") or []
+        # EVERY RUN MAY INSPECT. A plan's own verify step runs inside the execute run —
+        # posture `act` — and an allowlist naming only the department's act tools refuses
+        # the read-only probes the approved plan itself declared (measured live on
+        # oss-growth, v2.1.2: `commands` carried `gh`+`git` while the plan verified with
+        # `find`/`sort`/`xargs`/`sha256sum`/`test`/`diff`/`grep`/`wc`). The baseline is the
+        # SAME read-only vocabulary the observe posture carries — one list, so the two
+        # postures can never drift on what "may only look" means. Mutating tools stay out:
+        # no `rm`/`mv`/`chmod`, no network fetchers, no `python -c`/`sh -c`.
+        commands += list(READ_ONLY_COMMANDS)
     else:
         commands = observe_commands()
     writes = list((plan or {}).get("writes") or []) if posture == "act" else []

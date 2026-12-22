@@ -325,7 +325,7 @@ class AuthorityMixin:
         except Exception:
             return
         for cmd in operation_commands(body):
-            files = script_file_digests(cmd)
+            files = script_file_digests(cmd, self.home)
             if not files:
                 continue
             key = "script_hash:" + script_command_key(cmd)
@@ -352,7 +352,7 @@ class AuthorityMixin:
         refusal either: this is an integrity check, not the availability path — but it IS
         recorded so the gap is visible.
         """
-        files = script_file_digests(cmd)
+        files = script_file_digests(cmd, self.home)
         if not files:
             return True, None
         key = "script_hash:" + script_command_key(cmd)
