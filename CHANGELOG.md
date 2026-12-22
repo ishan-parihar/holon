@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.1.2 — 2026-12-22
+
+Kernel fixes for self-running schedules found by the `career-pipeline` shard
+going dark and the first `oss-growth` body-lane verify.
+
+- **`schedule.dead` false positives**: the command-resolution gate dropped
+  every quoted segment wholesale, so `cd "$HOLON_HOME/departments/..." &&
+  python3 scripts/x.py` resolved the script against the wrong cwd and three
+  live recurring schedules were marked dead. `_command_positions` now parses
+  quoted segments with `shlex`, expands `$HOLON_HOME`/`${HOLON_HOME}` against
+  the live home root (threaded through `command_resolves`,
+  `unresolved_command_token`, `script_file_digests`, `admit_command` and
+  `gate_command`), and a genuinely missing script still fails closed. See
+  `tests/test_schedule_command_resolve.py`.
+- **Read-only verify baseline**: `compile_policy` now unions
+  `READ_ONLY_COMMANDS` (`find`, `sort`, `xargs`, `sha256sum`, `test`, `diff`,
+  `grep`, `wc`, …) into `act`-posture command sets, so an execute run whose
+  approved plan verifies with read-only inspection tools is not refused when
+  the shard scope only grants `gh`+`git`. Mutating and network tools stay out.
+- **`[breaker] class_checks` stays unset by design**: the Chair's autonomy
+  grant is documented in BYLAWS §6 — the kernel ships no default check set,
+  and the `unbound_probe_max` sweep remains the built-in recovery. Separately,
+  the live `memory:project-memory` smoke manifest was repointed from the
+  legacy `capabilities/memory/memory.db` to the canonical
+  `var/db/memory/memory.db` shard.
+
 ## v2.1.1 — 2026-12-22
 
 Live agentic-loop unblockers found by the first real `execute → verify → retro`
