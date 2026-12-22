@@ -1899,10 +1899,23 @@ class DispatchMixin:
         # opens it, or a long-lived append target outgrows the cap between writes.
         runtime_log.rotate(log, self.home)
         self.home.runtime_dir.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, **kernel_env(self.home)}
+        # A SHARD KERNEL'S DETACHED CHILD INHERITS ITS SCOPE. Measured live 2026-12-22:
+        # `KernelPool.tick_all` ticks every shard kernel, each `_spawn_dispatch` forked a
+        # bare `holon dispatch` with NO scope — the child resolved holding.db while its
+        # dispatch row lived on the venture shard. The employees exist on both sides
+        # (synced), so the child did not fail fast: it claimed HOLDING work under a
+        # venture schedule's dispatch-id, the shard row sat unfinished until the reaper
+        # called it `crashed`, and the venture got nothing. `HOLON_SCOPE` is the same
+        # selector `drivers.run_env` stamps for bodies and the CLI already honours
+        # (`_dispatch.py`); holding/legacy/None stay unscoped exactly as before.
+        sid = str(getattr(self, "shard_id", None) or "")
+        if sid not in ("", "holding", "legacy") and ":" in sid:
+            env["HOLON_SCOPE"] = sid
         with open(log, "a") as fh:
             procs.append(subprocess.Popen(
                 cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 start_new_session=True,
-                env={**os.environ, **kernel_env(self.home)}))
+                env=env))
         return True
 
