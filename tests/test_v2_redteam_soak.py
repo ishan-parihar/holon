@@ -179,15 +179,22 @@ class SseSoak(_ServerCase):
         # other `/api/v1/*` read (see test_web_sse_and_alerts for both modes).
         old = os.environ.get("HOLON_WEB_LOCKSCREEN_MODE")
         os.environ["HOLON_WEB_LOCKSCREEN_MODE"] = "always"
-        self.addCleanup(
-            lambda: os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None)
-            if old is None else os.environ.__setitem__(
-                "HOLON_WEB_LOCKSCREEN_MODE", old))
-        c = self._conn()
-        c.request("GET", "/api/v1/events")
-        r = c.getresponse()
-        body = r.read()
-        c.close()
+        try:
+            c = self._conn()
+            c.request("GET", "/api/v1/events")
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+        finally:
+            # NOT addCleanup: cleanups run AFTER tearDown, which has already
+            # restored the process-original value — re-setting `old` ("off",
+            # this class's setUp value) there leaks lockscreen-off into every
+            # later module in the process (measured: deck/events auth tests
+            # 200'd in the same chunk run).
+            if old is None:
+                os.environ.pop("HOLON_WEB_LOCKSCREEN_MODE", None)
+            else:
+                os.environ["HOLON_WEB_LOCKSCREEN_MODE"] = old
         self.assertIn(r.status, (401, 403))
         self.assertNotIn("text/event-stream",
                          r.getheader("Content-Type") or "")
