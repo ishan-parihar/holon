@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import tomllib
@@ -118,13 +119,48 @@ _SHELL_KEYWORDS = frozenset("""
 
 _SEGMENT_SPLIT = ("&&", "||", ";", "|", "\n")
 
+# A `cd` whose target still names an unexpanded variable leaves the command's cwd UNKNOWN —
+# not the kernel's, and not a guess. `_resolves_in` reads this sentinel as "the shell decides"
+# for relative paths, the same verdict an unreadable segment already gets.
+_CWD_UNKNOWN = object()
 
-def _command_positions(cmd: str) -> list[tuple[list[str], str]]:
+_HOME_REF = re.compile(r"\$(?:\{HOLON_HOME\}|HOLON_HOME\b)")
+
+
+def _home_root(home) -> str | None:
+    """The instance root a caller holds — a `Home`, a raw path, or the env fallback.
+
+    `$HOLON_HOME` in an approved command means THIS instance's root at fire time, so the gate
+    expands it against the home the kernel/doctor/CLI actually resolved, not against whatever
+    the process environment happens to carry.
+    """
+    if home is None:
+        raw = os.environ.get("HOLON_HOME")
+    elif hasattr(home, "root"):
+        raw = str(home.root)
+    else:
+        raw = str(home)
+    return str(Path(raw).expanduser()) if raw else None
+
+
+def _expand_cmd_vars(text: str, home_root: str | None) -> str:
+    """Expand `$HOLON_HOME`/`${HOLON_HOME}` against the live home, then the rest best-effort.
+
+    What stays unexpanded keeps its `$`, and the resolvers read that as "the shell decides" —
+    this gate disables schedules, so an unanswerable path is never a refusal.
+    """
+    if home_root:
+        text = _HOME_REF.sub(lambda _m: home_root, text)
+    return os.path.expandvars(text)
+
+
+def _command_positions(cmd: str, home=None) -> list[tuple[list[str], object]]:
     """(tokens, cwd) per command position, splitting the shell's own separators.
 
     `cwd` is the directory a `cd` in an earlier segment moved to, because the gate's cwd is not the
     command's: `cd <dir> && python3 tools/x.py` names a script under `<dir>`, and resolving it
-    against the kernel's cwd refuses commands whose files exist.
+    against the kernel's cwd refuses commands whose files exist. It is a string, None (no `cd`
+    seen), or `_CWD_UNKNOWN` (a `cd` whose target still holds an unexpanded variable).
 
     A segment the splitter cannot read cleanly -- a redirection, a broken quote, a `$(...)` -- is
     dropped rather than guessed at. This gate DISABLES schedules, so anything ambiguous resolves to
@@ -137,6 +173,12 @@ def _command_positions(cmd: str) -> list[tuple[list[str], str]]:
     refused a command that runs correctly -- `command_resolves` returned False for a body that
     exits 0 -- and the error message named `mkdir`, which was never the offender. A `|` inside a
     quoted string is data, not a pipe.
+
+    QUOTED SEGMENTS ARE PARSED, NOT DROPPED (v2.1.2). The old safety valve skipped any segment
+    holding a quote, which silently swallowed `cd "$HOLON_HOME/departments/x"` -- the `cd` never
+    moved the cwd, the following `python3 scripts/y.py` resolved against the wrong directory, and
+    three live career-pipeline schedules read `schedule.dead` on scripts that exist. `shlex`
+    tokenizes the segment the way the firing shell will; a segment it cannot read still drops.
     """
     segments, buf, i = [], "", 0
     quote = None
@@ -161,15 +203,19 @@ def _command_positions(cmd: str) -> list[tuple[list[str], str]]:
         buf += ch; i += 1
     segments.append(buf)
 
+    home_root = _home_root(home)
     out, cwd = [], None
     for seg in segments:
-        # THE SAFETY VALVES. A quote, a redirection or a substitution is a shape the whitespace
-        # split breaks: `"/path with space/prog"` yields `"/path`, and reporting that as missing
-        # would disable a schedule whose program is fine. This gate cancels work when it is wrong,
-        # so an unreadable segment resolves to "the shell decides".
-        if any(c in seg for c in "\"'`") or ">" in seg or "<" in seg:
+        # THE SAFETY VALVES. A redirection, a substitution or a quote `shlex` cannot balance is a
+        # shape the tokenizer breaks: `"/path with space/prog"` used to yield `"/path`, and
+        # reporting that as missing would disable a schedule whose program is fine. This gate
+        # cancels work when it is wrong, so an unreadable segment resolves to "the shell decides".
+        if "`" in seg or ">" in seg or "<" in seg:
             continue
-        toks = seg.strip().split()
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            continue
         if not toks:
             continue
         # drop `VAR=value` prefixes; the program follows them
@@ -177,42 +223,63 @@ def _command_positions(cmd: str) -> list[tuple[list[str], str]]:
             toks.pop(0)
         if not toks:
             continue
+        toks = [_expand_cmd_vars(t, home_root) for t in toks]
         if toks[0] in ("cd",) and len(toks) > 1:
             nxt = toks[1]
             if nxt.startswith("-"):
                 continue
-            base = Path(cwd) if cwd else Path.cwd()
-            cwd = str((base / nxt).expanduser())
+            if "$" in nxt:
+                cwd = _CWD_UNKNOWN
+                continue
+            nxt = str(Path(nxt).expanduser())
+            if cwd is _CWD_UNKNOWN and not Path(nxt).is_absolute():
+                continue                    # a relative cd under an unreadable cwd stays unknown
+            base = Path(cwd) if isinstance(cwd, str) and cwd else Path.cwd()
+            cwd = str(base / nxt)
             continue
         if toks[0] in _SHELL_KEYWORDS:
             continue
-        out.append((toks, str(cwd) if cwd else None))
+        out.append((toks, cwd))
     return out
 
 
-def _resolves_in(toks: list[str], cwd: str | None) -> str | None:
+def _resolves_in(toks: list[str], cwd) -> str | None:
     """The token in `toks` that does not resolve, or None. `cwd` is where it would run."""
     prog = toks[0]
-    if prog.startswith("$") or "$(" in prog:
+    if "$" in prog:
         return None                      # the shell decides
     if "/" in prog:
         target = Path(prog).expanduser()
-        if not target.is_absolute() and cwd:
-            target = Path(cwd) / target
-        if not target.exists():
-            return prog
+        if target.is_absolute():
+            if not target.exists():
+                return prog
+        elif cwd is _CWD_UNKNOWN:
+            pass                         # relative under an unreadable cd: the shell decides
+        else:
+            if cwd:
+                target = Path(cwd) / target
+            if not target.exists():
+                return prog
     elif shutil.which(prog) is None:
         return prog
     if len(toks) > 1 and Path(prog).name in _INTERPRETERS and "/" in toks[1]:
+        if "$" in toks[1]:
+            return None                  # the shell decides
         script = Path(toks[1]).expanduser()
-        if not script.is_absolute() and cwd:
-            script = Path(cwd) / script
-        if not script.exists():
-            return toks[1]
+        if script.is_absolute():
+            if not script.exists():
+                return toks[1]
+        elif cwd is _CWD_UNKNOWN:
+            pass
+        else:
+            if cwd:
+                script = Path(cwd) / script
+            if not script.exists():
+                return toks[1]
     return None
 
 
-def command_resolves(cmd: str) -> bool:
+def command_resolves(cmd: str, home=None) -> bool:
     """Does EVERY command position in this body resolve -- its program, its interpreter's script?
 
     The command a schedule runs is a path the operator wrote when the operation was
@@ -248,11 +315,16 @@ def command_resolves(cmd: str) -> bool:
     A module-level function, not a method, because the doctor runs it over every enabled
     schedule as a pre-flight and has no Kernel method to borrow — and a check that skips the
     gate it is meant to mirror is the defect this one was added to close.
+
+    `home` is the instance the command will fire under: `$HOLON_HOME`/`${HOLON_HOME}` expand
+    against it (and quoted `cd` arguments are parsed), so `cd "$HOLON_HOME/dept" && python3
+    scripts/x.py` resolves the script under the real department tree instead of reading
+    `schedule.dead` on a file that exists. None falls back to the process env.
     """
-    return unresolved_command_token(cmd) is None
+    return unresolved_command_token(cmd, home) is None
 
 
-def unresolved_command_token(cmd: str) -> str | None:
+def unresolved_command_token(cmd: str, home=None) -> str | None:
     """The token that does not resolve, or None when every command position is sound.
 
     `command_resolves` answers yes/no, and a schedule it disables needs more than that: "a command
@@ -268,7 +340,7 @@ def unresolved_command_token(cmd: str) -> str | None:
     """
     if not (cmd or "").strip():
         return ""            # an empty body names no program; the gate must refuse it, not wave it through
-    for toks, cwd in _command_positions(cmd):
+    for toks, cwd in _command_positions(cmd, home):
         bad = _resolves_in(toks, cwd)
         if bad:
             return bad
@@ -316,7 +388,7 @@ def _is_system_path(p: Path) -> bool:
     return any(s == pre or s.startswith(pre + "/") for pre in _SCRIPT_SYSTEM_PREFIXES)
 
 
-def script_file_digests(cmd: str) -> dict[str, str]:
+def script_file_digests(cmd: str, home=None) -> dict[str, str]:
     """`{resolved_path: sha256}` for every mutable file `cmd` will execute.
 
     Two shapes carry department code: an interpreter's script argument
@@ -325,7 +397,7 @@ def script_file_digests(cmd: str) -> dict[str, str]:
     the script beside them is hashed instead, and a venv's `bin/python` must not bind.
     """
     out: dict[str, str] = {}
-    for toks, cwd in _command_positions(cmd or ""):
+    for toks, cwd in _command_positions(cmd or "", home):
         prog = toks[0]
         base = Path(prog).name
         if base in _INTERPRETERS and len(toks) > 1 and "/" in toks[1]:

@@ -884,7 +884,8 @@ def admit_command(k, command: str, *, dept: str | None = None,
     targets: list[Path] = []
     try:
         from holon.execution.kernel_lib import script_file_digests
-        targets = [Path(p) for p in script_file_digests(command or "")]
+        targets = [Path(p) for p in script_file_digests(
+            command or "", getattr(getattr(k, "home", None), "root", None))]
     except Exception:
         targets = []
     if not targets:
@@ -1177,7 +1178,8 @@ def gate_command(k, command: str, *, dept: str | None = None, force_new: bool = 
                 "enforcement": "disabled", "envelope": None, "files": []}
     try:
         from holon.execution.kernel_lib import script_file_digests
-        files = [Path(p) for p in script_file_digests(command or "")]
+        files = [Path(p) for p in script_file_digests(
+            command or "", getattr(getattr(k, "home", None), "root", None))]
     except Exception:
         files = []
     if not files:

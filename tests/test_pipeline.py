@@ -742,6 +742,24 @@ class RunPolicy(KernelCase):
         self.assertIn("git", policy["commands"], "act commands reach the act posture")
         self.assertIn("ls", policy["commands"])
 
+    def test_an_act_run_may_always_run_the_read_only_inspection_vocabulary(self):
+        """v2.1.2 (measured live on oss-growth): an execute run's own verify step runs under
+        the `act` posture, and a scope that granted only `gh`+`git` refused the plan's
+        `find`/`sort`/`xargs`/`sha256sum`/`test`/`diff`/`grep`/`wc` probes. The act posture
+        now carries the same read-only baseline the observe posture does — and still no
+        mutating or fetching tool."""
+        self.configure('[scope]\ncommands = ["gh"]\nact_commands = ["git"]\n')
+        w = self.add(dept="eng")
+        self.plan_and_approve(w)
+        claimed = self.k.claim("execute", self.dev1)
+        policy = json.loads((claimed.brief_dir / "policy.json").read_text())
+        self.assertEqual(policy["posture"], "act")
+        for probe in ("find", "sort", "xargs", "sha256sum", "test", "diff", "grep", "wc"):
+            self.assertIn(probe, policy["commands"], f"{probe} verifies; it is not an act")
+        self.assertIn("git", policy["commands"], "the department's act tools still reach it")
+        for mutator in ("rm", "mv", "chmod", "curl", "wget", "ssh", "python", "sh"):
+            self.assertNotIn(mutator, policy["commands"], f"{mutator} is not read-only")
+
     def test_observe_stages_never_see_act_commands(self):
         self.configure('[scope]\nact_commands = ["git"]\n')
         w = self.add(dept="eng")
