@@ -1,0 +1,14 @@
+-- `runs.tokens_total`: a harness that reports ONE cumulative figure (no in/out
+-- split) gets an honest column instead of a fabricated split or a NULL row.
+--
+-- Measured live 2026-12-22 on the Chair's instance: a `codex exec` run ends
+-- with `tokens used\n228,704` — a single session total — while `tokens_in` /
+-- `tokens_out` stayed NULL forever, so cost-per-verified-result and every
+-- token surface read the run as unmeasured. `tokens_in`/`tokens_out` keep
+-- their meaning (the split, when the harness reports one); `tokens_total` is
+-- the harness's own total, populated only when it says so — never derived by
+-- adding the split (a total that includes cache reads is NOT in+out, and
+-- summing would silently double-count).
+--
+-- Additive and NULL on every existing row: zero breaking change.
+ALTER TABLE runs ADD COLUMN tokens_total INTEGER DEFAULT NULL;

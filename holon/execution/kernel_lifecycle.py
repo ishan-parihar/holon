@@ -570,12 +570,12 @@ class LifecycleMixin:
             if text:
                 f = json.loads(text)
                 if isinstance(f, dict):
-                    u = {k: f[k] for k in ("tokens_in", "tokens_out", "cost", "tool_calls", "duration_s", "build", "model")
+                    u = {k: f[k] for k in ("tokens_in", "tokens_out", "tokens_total", "cost", "tool_calls", "duration_s", "build", "model")
                          if f.get(k) is not None}
         except (json.JSONDecodeError, isolation.IsolationError, ValueError):
             pass
         e = env.get("usage") if isinstance(env.get("usage"), dict) else {}
-        for k in ("tokens_in", "tokens_out", "cost", "tool_calls", "duration_s", "build", "model"):
+        for k in ("tokens_in", "tokens_out", "tokens_total", "cost", "tool_calls", "duration_s", "build", "model"):
             if u.get(k) is None and e.get(k) is not None:
                 u[k] = e[k]
         # A run that reached collect_output but never submit — crash-close, lease sweep —
@@ -592,7 +592,7 @@ class LifecycleMixin:
                         d.usage_line, text,
                         cumulative=bool(getattr(d, "tokens_cumulative", False)))
                     if u_line:
-                        for k in ("tokens_in", "tokens_out", "cost"):
+                        for k in ("tokens_in", "tokens_out", "tokens_total", "cost"):
                             if u.get(k) is None and u_line.get(k) is not None:
                                 u[k] = u_line[k]
             except Exception:
@@ -878,7 +878,8 @@ class LifecycleMixin:
             cost = (u or {}).get("cost")
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
-                                         u.get("tool_calls"), u.get("duration_s"), u.get("build"))
+                                         u.get("tool_calls"), u.get("duration_s"), u.get("build"),
+                                         tokens_total=u.get("tokens_total"))
             self._persist_run_telemetry(run_id)
             if not self.readonly:
                 if u:
@@ -1001,7 +1002,8 @@ class LifecycleMixin:
             cost = (u or {}).get("cost")
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
-                                        u.get("tool_calls"), u.get("duration_s"), u.get("build"))
+                                        u.get("tool_calls"), u.get("duration_s"), u.get("build"),
+                                        tokens_total=u.get("tokens_total"))
             self._persist_run_telemetry(run_id)
             if not self.readonly:
                 if u:

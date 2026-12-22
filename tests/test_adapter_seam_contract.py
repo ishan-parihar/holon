@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import sys
 import tempfile
@@ -115,8 +116,11 @@ def _load(name: str, stub: Path | None = None) -> drivers.Driver:
             "{ohome}", str(DIST / "adapters" / "operant" / "home"))
     d = drivers.Driver.from_toml(text, f"adapters/{name}/driver.toml")
     if stub is not None:
-        _, _, rest = d.command.partition(" ")
-        d.command = f"{stub} {rest}" if rest else str(stub)
+        # A command may lead with shell setup (`umask 0077; exec hermes …`), so the
+        # swap targets the declared `binary` token when the template names one,
+        # else the first token as before.
+        target = d.binary or d.command.partition(" ")[0]
+        d.command = re.sub(rf"(?<!\S){re.escape(target)}(?!\S)", str(stub), d.command, count=1)
     return d
 
 

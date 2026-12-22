@@ -221,7 +221,8 @@ class SurfaceMixin:
                     u["cost"] = est
             self.work.set_run_usage(claimed.run["id"], u.get("tokens_in"), u.get("tokens_out"),
                                     u.get("cost"), tool_calls=u.get("tool_calls"),
-                                    duration_s=u.get("duration_s"))
+                                    duration_s=u.get("duration_s"),
+                                    tokens_total=u.get("tokens_total"))
         # POST-RUN WALL: diff the surface, revert + quarantine every denied write,
         # then fail the run closed. Runs BEFORE the read-only/self-submit checks so
         # a body that submitted its own envelope cannot launder a breach through

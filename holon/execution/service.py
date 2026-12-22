@@ -386,7 +386,8 @@ class Kernel(
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"),
                                         u.get("cost"), tool_calls=u.get("tool_calls"),
-                                        duration_s=u.get("duration_s"), build=u.get("build"))
+                                        duration_s=u.get("duration_s"), build=u.get("build"),
+                                        tokens_total=u.get("tokens_total"))
         except Exception:
             pass
 

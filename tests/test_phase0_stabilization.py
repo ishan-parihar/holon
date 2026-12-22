@@ -71,9 +71,9 @@ class TelemetryAndPricingTests(KernelCase):
         cfg = tomllib.loads((REPO / "adapters" / "jcode" / "driver.toml").read_text())
         pat = cfg["usage_line"]
         u_no_cost = drivers.usage_from_lines(pat, "token_usage input=1000 output=200\n", cumulative=True)
-        self.assertEqual(u_no_cost, {"tokens_in": 1000, "tokens_out": 200, "cost": None})
+        self.assertEqual(u_no_cost, {"tokens_in": 1000, "tokens_out": 200, "tokens_total": None, "cost": None})
         u_cost = drivers.usage_from_lines(pat, "token_usage input=1000 output=200 cost=0.042\n", cumulative=True)
-        self.assertEqual(u_cost, {"tokens_in": 1000, "tokens_out": 200, "cost": 0.042})
+        self.assertEqual(u_cost, {"tokens_in": 1000, "tokens_out": 200, "tokens_total": None, "cost": 0.042})
 
     def test_run_usage_parses_stderr_and_pricing_fallback(self):
         self._write_jcode_driver()
