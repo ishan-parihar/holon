@@ -1,5 +1,30 @@
 # Changelog
 
+## v2.1.3 — 2026-12-22
+
+Two wake-dispatch defects found by the first self-running waves on
+`holding` + `venture:oss-growth`.
+
+- **Needs-less works crashed every stage-link resolution**: works imported
+  before `task_needs` existed carry stages with no needs rows (and no
+  outputs rows) at all — 61 approve stages on holding, hundreds across the
+  venture shards. Vik's wake claimed verify `tsk_01M9X8PP29514Z364A4REM3JK5`,
+  then `approved_plan` indexed `needs(approve)[0]` on an empty list:
+  `IndexError` after the run row was already open (`dispatch.crashed` ×1,
+  orphaned `running` run, no run dir). `Work.linked_stage` now resolves the
+  judged stage through `task_needs` first and falls back to stage order;
+  all seven indexing sites (claim, approve review, verify submit,
+  post_execute, regrade, self-decision) go through it, and
+  `_render_output` reports "no output was recorded" instead of crashing.
+- **Venture wake children ran against holding**: `KernelPool.tick_all`
+  ticks every shard kernel, but `_spawn` forked a bare `holon dispatch`
+  with no `HOLON_SCOPE` — the child resolved `holding.db` while its
+  dispatch row lived on the venture shard. Synced employees exist on both
+  sides, so the child claimed HOLDING work under a venture schedule's
+  dispatch-id; all three `oss-growth` rows were reaped `crashed` and the
+  venture got nothing. `_spawn` now stamps `HOLON_SCOPE=<shard_id>` for
+  `kind:slug` shard kernels; holding/legacy stay unscoped.
+
 ## v2.1.2 — 2026-12-22
 
 Kernel fixes for self-running schedules found by the `career-pipeline` shard
