@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.1.4 — 2026-12-22
+
+- **`holon init` on a scratch `HOLON_HOME` leaked its Chair key into the
+  live `~/.config/holon/keys/`**: `Auth.chair_key_path` and
+  `backup._secrets_home` hardcoded the shared config dir for EVERY home, so
+  each throwaway instance minted a credential-shaped stray beside the real
+  key (185 files measured). `Home.secrets_home` is now the single resolver —
+  `HOLON_SECRETS_DIR` wins, the primary `~/holon` keeps `~/.config/holon`,
+  every other home keeps `<home>/.secrets` — and `chair_key_path`,
+  `backup._secrets_home`, `backup_r2._stage_secret_pieces`, `_extract_secrets`
+  and `keys list` all resolve through it.
+- **Needs-less works with no plan output crashed `AttributeError`**: the
+  sibling of the v2.1.3 `IndexError` — `approved_plan` returns
+  `output=None` when the plan stage has no `outputs` row, and the execute
+  brief plus the script/execute claim gates read `output.get("body")` on
+  `None`. Measured live as `dispatch.crashed` on a holding wake
+  (`dsp_01MAEZ71GP8C71ZEFR690B1QWF`) and again on the first scoped
+  `oss-growth` wake (`dsp_01MAF4BXXTPRD13F17V3CZZDCR`, Nyx). Both sites now
+  tolerate a missing output row.
+- **`schedule.skipping` false positive on wake schedules**: the doctor rule
+  anchored its skip count on a succeeded RUN, which only recurring
+  schedules have — every wake kept `_since=None` and counted lifetime
+  `skipped:` events, so Uma's wake reported "skipped 3 windows" while it
+  had dispatched and succeeded more than a dozen runs since. Wake
+  schedules now anchor on their last dispatch that claimed a run
+  (`dispatches.spawned_at WHERE run_id IS NOT NULL`), matching the
+  recovery evidence the rule's own comment names.
+
 ## v2.1.3 — 2026-12-22
 
 Two wake-dispatch defects found by the first self-running waves on

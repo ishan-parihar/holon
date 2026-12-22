@@ -625,7 +625,7 @@ def cmd_approval_reroute_legacy(args, k):
          arg("--orphans", action="store_true", help="only the files this instance does not claim"),
          mutates=False, readonly=True)
 def cmd_keys_list(args, k):
-    d = Path("~/.config/holon/keys").expanduser()
+    d = Path(k.auth.chair_key_path()).expanduser().parent
     mine = Path(k.auth.chair_key_path()).name
     files = sorted(d.glob("*.chair")) if d.is_dir() else []
     rows = [{"file": f.name, "instance": f.stem, "size": f.stat().st_size,
